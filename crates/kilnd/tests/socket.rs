@@ -119,3 +119,82 @@ fn socket_gets_the_requested_mode() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o660);
 }
+
+/// Starts a daemon whose configuration lives in `dir/etc`.
+fn start_with_config(dir: &Path) -> (Client, oneshot::Sender<()>) {
+    let path = dir.join("kilnd.sock");
+    let std_listener = listener::bind_socket(&path, 0o600, None).unwrap();
+    let policy = AccessPolicy {
+        daemon_uid: my_uid(),
+        group: None,
+        allowed_uids: vec![],
+    };
+    let listener = PeerListener::new(std_listener, policy).unwrap();
+    let daemon = kilnd::Daemon::with_config_dir(dir.join("etc"));
+    let (tx, rx) = oneshot::channel::<()>();
+    tokio::spawn(kilnd::serve_with(listener, daemon, async {
+        let _ = rx.await;
+    }));
+    (Client::new(path), tx)
+}
+
+const VM: &str = "# demo\nschema = 1\nname = \"demo\"\n[guest]\nos = \"linux\"\n[cpu]\ncores = 1\npin = \"none\"\n[memory]\nsize = \"512M\"\n[display]\ntype = \"none\"\n";
+
+#[tokio::test]
+async fn vm_configurations_round_trip_and_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _stop) = start_with_config(dir.path());
+
+    assert!(client.list_vms().await.unwrap().is_empty());
+    assert!(matches!(client.get_vm("demo").await, Err(Error::Api { status, .. }) if status == 404));
+    assert!(matches!(
+        client.get_vm("../etc").await,
+        Err(Error::InvalidName(_))
+    ));
+
+    // Invalid files are refused with field-level issues and nothing is stored.
+    match client
+        .put_vm(
+            "demo",
+            "schema = 1\nname = \"demo\"\n[cpu]\ncores = 0\n[memory]\nsize = \"1G\"",
+        )
+        .await
+    {
+        Err(Error::Api { status, body }) => {
+            assert_eq!(status, 422);
+            assert_eq!(body.code, "invalid_config");
+            assert_eq!(body.issues[0].path, "cpu.cores");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(client.list_vms().await.unwrap().is_empty());
+
+    let doc = client.put_vm("demo", VM).await.unwrap();
+    assert!(doc.text.starts_with("# demo\n"), "comments are kept");
+    assert!(doc.spec.unwrap().identity.seed.is_some(), "a seed is added");
+    let stored = std::fs::read_to_string(dir.path().join("etc/vms/demo.toml")).unwrap();
+    assert_eq!(stored, doc.text);
+    assert_eq!(client.list_vms().await.unwrap()[0].name, "demo");
+
+    let plan = client.plan_vm("demo").await.unwrap();
+    assert_eq!(plan.vm, "demo");
+    assert!(!plan.identity.temporary);
+    assert!(plan.qemu.argv.iter().any(|a| a == "-nodefaults"));
+
+    // An unsaved edit can be planned too; without a seed its identity is temporary.
+    let preview = client
+        .plan_toml(&VM.replace("cores = 1", "cores = 2"))
+        .await
+        .unwrap();
+    assert!(preview.identity.temporary);
+    assert!(
+        preview
+            .qemu
+            .argv
+            .iter()
+            .any(|a| a.starts_with("2,sockets=1,cores=2"))
+    );
+
+    let host = client.host().await.unwrap();
+    assert!(!host.cpu.cpus.is_empty());
+}

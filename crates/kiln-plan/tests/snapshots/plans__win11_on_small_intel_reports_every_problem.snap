@@ -1,0 +1,72 @@
+---
+source: crates/kiln-plan/tests/plans.rs
+expression: p.notes
+---
+[
+  {
+    "level": "warn",
+    "code": "memory.near_host",
+    "message": "内存 8192M 接近宿主机总内存 8192M，宿主机可能内存不足",
+    "source": "kiln"
+  },
+  {
+    "level": "warn",
+    "code": "placement.too_many_vcpus",
+    "message": "需要 8 个物理核，宿主机只有 2 个，至少要给宿主机留一个核；不自动绑核",
+    "source": "kiln"
+  },
+  {
+    "level": "error",
+    "code": "firmware.not_found",
+    "message": "宿主机上没有适用于 pc-q35-latest 的支持安全启动的 UEFI 固件（查找 /usr/share/qemu/firmware 与 /etc/qemu/firmware）；请安装 edk2-ovmf，或在配置里指定 firmware.code",
+    "source": "kiln"
+  },
+  {
+    "level": "warn",
+    "code": "tuning.cpu_pm_unpinned",
+    "message": "cpu_pm 让客户机自己让 CPU 空闲，没有绑核时会拖慢宿主机上的其他程序",
+    "source": "kiln"
+  },
+  {
+    "level": "info",
+    "code": "network.disabled",
+    "message": "网卡 net1 已停用，不加入",
+    "source": "kiln"
+  },
+  {
+    "level": "error",
+    "code": "pci.no_iommu",
+    "message": "宿主机没有启用 IOMMU，无法直通 PCI 设备；请在 BIOS 打开 IOMMU（AMD-Vi / VT-d）",
+    "source": "kiln"
+  },
+  {
+    "level": "error",
+    "code": "pci.not_found",
+    "message": "宿主机上没有 PCI 设备 0000:01:00.0",
+    "source": "kiln"
+  },
+  {
+    "level": "error",
+    "code": "pci.not_found",
+    "message": "宿主机上没有 PCI 设备 0000:01:00.1",
+    "source": "kiln"
+  },
+  {
+    "level": "info",
+    "code": "usb.absent_optional",
+    "message": "USB 设备 0x258a:0x01b6（usb0）未插入，按可选设备跳过",
+    "source": "kiln"
+  },
+  {
+    "level": "info",
+    "code": "usb.absent_optional",
+    "message": "USB 设备 0x373b:0x101b（usb1）未插入，按可选设备跳过",
+    "source": "kiln"
+  },
+  {
+    "level": "warn",
+    "code": "tuning.unpinned",
+    "message": "没有绑核，isolate_host、migrate_irqs、cpu_performance 不生效",
+    "source": "kiln"
+  }
+]

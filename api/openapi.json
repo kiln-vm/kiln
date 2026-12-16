@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.0.2"
+    "version": "0.1.0"
   },
   "paths": {
     "/v1/health": {
@@ -27,6 +27,68 @@
         }
       }
     },
+    "/v1/host": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "What kilnd knows about the host: CPU topology, memory, KVM, IOMMU,\nPCI and USB devices, firmware.",
+        "operationId": "host",
+        "responses": {
+          "200": {
+            "description": "Host facts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/plan": {
+      "post": {
+        "tags": [
+          "plan"
+        ],
+        "summary": "The plan for a configuration that is not stored, e.g. to preview an edit.",
+        "operationId": "plan_text",
+        "requestBody": {
+          "content": {
+            "application/toml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The plan; `ok` is false when it has errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/version": {
       "get": {
         "tags": [
@@ -41,6 +103,174 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VersionInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "VM configurations.",
+        "operationId": "list_vms",
+        "responses": {
+          "200": {
+            "description": "All configuration files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VmSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "One VM configuration: the file and its parsed form.",
+        "operationId": "get_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmDocument"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Creates or replaces a VM configuration. The body is the TOML file; an\nidentity seed is added when missing, comments are kept.",
+        "operationId": "put_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/toml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmDocument"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/plan": {
+      "get": {
+        "tags": [
+          "plan"
+        ],
+        "summary": "The start plan for a stored VM, with its plugins applied.",
+        "operationId": "vm_plan",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan; `ok` is false when it has errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -94,9 +324,45 @@
             "type": "string",
             "description": "Stable, machine-readable code such as `forbidden` or `not_found`."
           },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "description": "Problems in a submitted configuration, field by field."
+          },
           "message": {
             "type": "string",
             "description": "Human-readable explanation."
+          }
+        }
+      },
+      "Arg": {
+        "type": "object",
+        "description": "One `-flag [value]` pair.",
+        "required": [
+          "id",
+          "flag",
+          "source"
+        ],
+        "properties": {
+          "flag": {
+            "type": "string",
+            "description": "`-device`, `-machine`, …"
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique within the plan; what plugins refer to. QEMU device IDs are\nused as is; other kinds are prefixed (`netdev:net0`, `blockdev:disk0-file`)\nor named after the flag (`machine`, `cpu`)."
+          },
+          "source": {
+            "type": "string",
+            "description": "`kiln`, `config` (from `qemu.extra_args`) or `plugin:<name>`."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -108,6 +374,371 @@
           "daemon_user",
           "allowed_user",
           "group"
+        ]
+      },
+      "CacheMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "host",
+          "emulated"
+        ]
+      },
+      "Cpu": {
+        "type": "object",
+        "required": [
+          "cores"
+        ],
+        "properties": {
+          "cache": {
+            "$ref": "#/components/schemas/CacheMode",
+            "description": "Cache description the guest sees."
+          },
+          "cores": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "emulator_cpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host CPUs for QEMU's other threads. Defaults to the CPUs not given to\nvCPUs when pinning."
+          },
+          "model": {
+            "type": "string",
+            "description": "`host` passes the host CPU through; anything else is a QEMU CPU model."
+          },
+          "pin": {
+            "type": "string",
+            "description": "`auto`, `none`, or a host CPU list such as `0-15` with one CPU per\nvCPU: vCPU *i* runs on the *i*-th lowest CPU of the list."
+          },
+          "sockets": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "threads": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CpuInfo": {
+        "type": "object",
+        "required": [
+          "vendor",
+          "model_name",
+          "flags",
+          "cpus"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogicalCpu"
+            }
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The CPU flags Kiln's decisions depend on (see [`INTERESTING_FLAGS`])."
+          },
+          "model_name": {
+            "type": "string"
+          },
+          "scaling_driver": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "cpufreq scaling driver, e.g. `amd-pstate-epp`."
+          },
+          "vendor": {
+            "$ref": "#/components/schemas/CpuVendor"
+          }
+        }
+      },
+      "CpuVendor": {
+        "type": "string",
+        "enum": [
+          "amd",
+          "intel",
+          "other"
+        ]
+      },
+      "Disk": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "aio": {
+            "$ref": "#/components/schemas/DiskAio"
+          },
+          "boot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Boot order, lowest first.",
+            "minimum": 0
+          },
+          "bus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiskBus",
+                "description": "Defaults to NVMe for Windows guests and virtio otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cache": {
+            "$ref": "#/components/schemas/DiskCache"
+          },
+          "discard": {
+            "type": "boolean",
+            "description": "Pass discard (TRIM) requests to the image."
+          },
+          "format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiskFormat",
+                "description": "Guessed from the extension when left out (`.qcow2`, `.raw`, `.img`, `.iso`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to `disk0`, `disk1`, … in file order."
+          },
+          "media": {
+            "$ref": "#/components/schemas/DiskMedia"
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path to an image file or a block device."
+          },
+          "readonly": {
+            "type": "boolean"
+          },
+          "serial": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Serial number the guest sees; generated from the identity seed when\nleft out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DiskAio": {
+        "type": "string",
+        "enum": [
+          "io_uring",
+          "native",
+          "threads"
+        ]
+      },
+      "DiskBus": {
+        "type": "string",
+        "enum": [
+          "nvme",
+          "virtio",
+          "sata"
+        ]
+      },
+      "DiskCache": {
+        "type": "string",
+        "enum": [
+          "none",
+          "writeback",
+          "unsafe"
+        ]
+      },
+      "DiskFormat": {
+        "type": "string",
+        "enum": [
+          "qcow2",
+          "raw"
+        ]
+      },
+      "DiskMedia": {
+        "type": "string",
+        "enum": [
+          "disk",
+          "cdrom"
+        ]
+      },
+      "Display": {
+        "type": "object",
+        "properties": {
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Initial resolution: `1920x1080`."
+          },
+          "tablet": {
+            "type": "boolean",
+            "description": "A USB tablet, so the remote pointer lines up with the guest's."
+          },
+          "type": {
+            "$ref": "#/components/schemas/DisplayKind"
+          },
+          "vga": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VgaModel",
+                "description": "Virtual graphics card; defaults to `std` for Windows guests and\n`virtio` otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DisplayKind": {
+        "type": "string",
+        "enum": [
+          "none",
+          "vnc"
+        ]
+      },
+      "Firmware": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "UEFI code image; normally chosen from the host's firmware descriptors."
+          },
+          "secure_boot": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Defaults to on for Windows guests with UEFI."
+          },
+          "type": {
+            "$ref": "#/components/schemas/FirmwareKind"
+          },
+          "vars_template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "UEFI variable store template; normally from the same descriptor."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FirmwareDescriptor": {
+        "type": "object",
+        "description": "One x86_64 firmware image.",
+        "required": [
+          "descriptor",
+          "description",
+          "interface",
+          "device",
+          "machines",
+          "features"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "descriptor": {
+            "type": "string",
+            "description": "The descriptor file it came from."
+          },
+          "device": {
+            "type": "string",
+            "description": "`flash` (pflash, with a variable store), `memory` or `kernel`."
+          },
+          "executable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Executable image."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`secure-boot`, `requires-smm`, `enrolled-keys`, `amd-sev`, …"
+          },
+          "interface": {
+            "$ref": "#/components/schemas/FirmwareInterface"
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Machine-type patterns, e.g. `pc-q35-*`."
+          },
+          "nvram_template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Variable store template to copy per VM."
+          }
+        }
+      },
+      "FirmwareInterface": {
+        "type": "string",
+        "enum": [
+          "uefi",
+          "bios",
+          "other"
+        ]
+      },
+      "FirmwareKind": {
+        "type": "string",
+        "enum": [
+          "uefi",
+          "bios"
+        ]
+      },
+      "Guest": {
+        "type": "object",
+        "properties": {
+          "os": {
+            "$ref": "#/components/schemas/GuestOs",
+            "description": "Picks defaults that suit the guest: clock, Hyper-V, device models."
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestOs": {
+        "type": "string",
+        "enum": [
+          "windows",
+          "linux",
+          "other"
         ]
       },
       "Health": {
@@ -127,6 +758,676 @@
         "enum": [
           "ok"
         ]
+      },
+      "Helper": {
+        "type": "object",
+        "required": [
+          "name",
+          "argv"
+        ],
+        "properties": {
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "HostChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Rebind a PCI function to vfio-pci.",
+            "required": [
+              "address",
+              "kind"
+            ],
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "from_driver": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "vfio_bind"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Set a KVM module parameter.",
+            "required": [
+              "name",
+              "to",
+              "kind"
+            ],
+            "properties": {
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "kvm_param"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Set the cpufreq governor of these CPUs.",
+            "required": [
+              "cpus",
+              "to",
+              "kind"
+            ],
+            "properties": {
+              "cpus": {
+                "type": "string"
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cpu_governor"
+                ]
+              },
+              "to": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Restrict these systemd units to `allowed_cpus`.",
+            "required": [
+              "allowed_cpus",
+              "units",
+              "kind"
+            ],
+            "properties": {
+              "allowed_cpus": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "isolate_host"
+                ]
+              },
+              "units": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move host IRQs to `cpus`; IRQs of VFIO devices stay where they are.",
+            "required": [
+              "cpus",
+              "kind"
+            ],
+            "properties": {
+              "cpus": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "irq_affinity"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it."
+      },
+      "HostInfo": {
+        "type": "object",
+        "description": "What Kiln knows about the host.",
+        "required": [
+          "cpu",
+          "memory",
+          "kvm",
+          "iommu",
+          "pci",
+          "usb",
+          "firmware",
+          "kernel",
+          "bridge_allow",
+          "problems"
+        ],
+        "properties": {
+          "bridge_allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf`; `*` stands for `allow all`."
+          },
+          "cpu": {
+            "$ref": "#/components/schemas/CpuInfo"
+          },
+          "firmware": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FirmwareDescriptor"
+            },
+            "description": "UEFI and BIOS images described by QEMU firmware descriptors, in\npriority order."
+          },
+          "iommu": {
+            "$ref": "#/components/schemas/IommuInfo"
+          },
+          "kernel": {
+            "$ref": "#/components/schemas/KernelInfo"
+          },
+          "kvm": {
+            "$ref": "#/components/schemas/KvmInfo"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryInfo"
+          },
+          "pci": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PciDevice"
+            }
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Pieces that could not be read, for diagnostics."
+          },
+          "usb": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsbDevice"
+            }
+          }
+        }
+      },
+      "HyperV": {
+        "type": "object",
+        "properties": {
+          "enable": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Hyper-V enlightenments. Defaults to on for Windows guests."
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Enlightenments to leave out of the recommended set, e.g. `stimer-direct`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Identity": {
+        "type": "object",
+        "description": "Hardware identity. Unique identifiers are derived from `seed`, so each\nVM gets its own and keeps it; any of them can be set explicitly.",
+        "properties": {
+          "board_serial": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "64 hexadecimal digits. Kiln fills it in when the file is saved."
+          },
+          "serial": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "System and chassis serial number."
+          },
+          "uuid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IommuInfo": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "groups"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "The kernel has IOMMU groups, so VFIO passthrough is possible."
+          },
+          "groups": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "description": "One problem in a configuration file.",
+        "required": [
+          "path",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Where: `cpu.pin`, `disk[1].path`; empty for the file as a whole."
+          }
+        }
+      },
+      "KernelInfo": {
+        "type": "object",
+        "required": [
+          "release",
+          "cmdline"
+        ],
+        "properties": {
+          "cmdline": {
+            "type": "object",
+            "description": "Command-line options that matter for VMs (isolcpus, nohz_full,\nIOMMU, huge pages). The rest, such as the root device, is not kept.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "release": {
+            "type": "string"
+          }
+        }
+      },
+      "KvmInfo": {
+        "type": "object",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "apicv": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "AMD AVIC / Intel APICv enabled in the KVM module."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "`/dev/kvm` exists."
+          },
+          "halt_poll_ns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "module": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`kvm_amd` or `kvm_intel`, when loaded."
+          },
+          "nested": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "Level": {
+        "type": "string",
+        "enum": [
+          "info",
+          "warn",
+          "error"
+        ]
+      },
+      "LogicalCpu": {
+        "type": "object",
+        "required": [
+          "id",
+          "online",
+          "package",
+          "die",
+          "core",
+          "siblings",
+          "l3"
+        ],
+        "properties": {
+          "core": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "die": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "governor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "l3": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "CPUs sharing this CPU's last-level (L3) cache."
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "package": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rank": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Preferred-core ranking from the firmware (higher is faster), if any.",
+            "minimum": 0
+          },
+          "siblings": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "SMT siblings, this CPU included, in ascending order."
+          }
+        }
+      },
+      "Memory": {
+        "type": "object",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "hugepages": {
+            "type": "boolean",
+            "description": "Back guest memory with 2 MiB huge pages reserved on the host."
+          },
+          "prealloc": {
+            "type": "boolean",
+            "description": "Allocate all guest memory before the guest starts."
+          },
+          "size": {
+            "type": "string",
+            "description": "Size with a binary unit: `8G`, `512M`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MemoryInfo": {
+        "type": "object",
+        "required": [
+          "total_mib",
+          "hugepages_2m_total",
+          "hugepages_2m_free"
+        ],
+        "properties": {
+          "hugepages_2m_free": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "hugepages_2m_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_mib": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NetMode": {
+        "type": "string",
+        "enum": [
+          "user",
+          "bridge",
+          "tap"
+        ]
+      },
+      "Network": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "bridge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host bridge, for `mode = \"bridge\"`."
+          },
+          "enable": {
+            "type": "boolean",
+            "description": "Leave the adapter out without deleting its settings."
+          },
+          "forward": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Port forwards for `mode = \"user\"`: `tcp:127.0.0.1:2222-22`."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to `net0`, `net1`, … in file order."
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Generated from the identity seed when left out."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NetMode"
+          },
+          "model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NicModel",
+                "description": "Defaults to e1000e for Windows guests and virtio otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tap": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Existing tap interface, for `mode = \"tap\"`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NicModel": {
+        "type": "string",
+        "enum": [
+          "virtio",
+          "e1000e"
+        ]
+      },
+      "Note": {
+        "type": "object",
+        "required": [
+          "level",
+          "code",
+          "message",
+          "source"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable identifier, e.g. `pci.group_incomplete`."
+          },
+          "level": {
+            "$ref": "#/components/schemas/Level"
+          },
+          "message": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "`kiln` or `plugin:<name>`."
+          }
+        }
+      },
+      "PciDevice": {
+        "type": "object",
+        "required": [
+          "address",
+          "vendor",
+          "device",
+          "class",
+          "boot_vga"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`0000:01:00.0`"
+          },
+          "boot_vga": {
+            "type": "boolean",
+            "description": "The firmware used this device as the boot display."
+          },
+          "class": {
+            "type": "string",
+            "description": "`0x030000`"
+          },
+          "device": {
+            "type": "string"
+          },
+          "driver": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iommu_group": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "subsystem_device": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subsystem_vendor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vendor": {
+            "type": "string",
+            "description": "`0x10de`"
+          }
+        }
+      },
+      "PciPassthrough": {
+        "type": "object",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Host PCI address: `0000:01:00.0` or `01:00.0`."
+          },
+          "rom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Option ROM file to present instead of the device's own."
+          }
+        },
+        "additionalProperties": false
       },
       "Peer": {
         "type": "object",
@@ -159,6 +1460,423 @@
           }
         }
       },
+      "Placement": {
+        "type": "object",
+        "required": [
+          "vcpus",
+          "l3_domains"
+        ],
+        "properties": {
+          "emulator": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host CPUs for QEMU's other threads (I/O, emulation)."
+          },
+          "l3_domains": {
+            "type": "integer",
+            "description": "How many L3 cache domains the vCPUs span.",
+            "minimum": 0
+          },
+          "nice": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Nice value for vCPU threads."
+          },
+          "vcpus": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Host CPU for each vCPU, in vCPU order; empty when vCPUs float."
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "description": "Everything needed to start one VM, computed before anything is touched.",
+        "required": [
+          "vm",
+          "ok",
+          "qemu",
+          "helpers",
+          "prepare",
+          "host_changes",
+          "placement",
+          "identity",
+          "plugins",
+          "notes"
+        ],
+        "properties": {
+          "helpers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Helper"
+            },
+            "description": "Helper processes started before QEMU, e.g. swtpm."
+          },
+          "host_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostChange"
+            },
+            "description": "Host changes, each undone in reverse order when the VM stops."
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ResolvedIdentity"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            }
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "No error notes: the plan can be applied."
+          },
+          "placement": {
+            "$ref": "#/components/schemas/Placement"
+          },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Plugins still to run, in order."
+          },
+          "prepare": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prepare"
+            },
+            "description": "Directories and files to create before starting."
+          },
+          "qemu": {
+            "$ref": "#/components/schemas/QemuCommand"
+          },
+          "vm": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginRef": {
+        "type": "object",
+        "description": "A plan plugin to run after Kiln builds the plan.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Passed to the plugin unchanged."
+          },
+          "name": {
+            "type": "string",
+            "description": "Executable name under the plugin directory."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Prepare": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Create the directory (and parents) with this mode if missing.",
+            "required": [
+              "path",
+              "mode",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dir"
+                ]
+              },
+              "mode": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Copy `from` to `to` unless `to` already exists, e.g. a UEFI\nvariable store from its template.",
+            "required": [
+              "from",
+              "to",
+              "kind"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "copy_if_missing"
+                ]
+              },
+              "to": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "QemuCommand": {
+        "type": "object",
+        "required": [
+          "binary",
+          "args",
+          "argv"
+        ],
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Arg"
+            }
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`binary` and `args` rendered, ready for exec."
+          },
+          "binary": {
+            "type": "string"
+          }
+        }
+      },
+      "QemuOptions": {
+        "type": "object",
+        "properties": {
+          "binary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "QEMU executable; defaults to the daemon's."
+          },
+          "extra_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Appended to the command line as given."
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Machine type: `q35` (latest) or a versioned one such as `pc-q35-11.1`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResolvedIdentity": {
+        "type": "object",
+        "description": "The identity the guest sees.",
+        "required": [
+          "uuid",
+          "serial",
+          "board_serial",
+          "macs",
+          "disk_serials",
+          "temporary"
+        ],
+        "properties": {
+          "board_serial": {
+            "type": "string"
+          },
+          "disk_serials": {
+            "type": "object",
+            "description": "Disk ID → serial number.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "macs": {
+            "type": "object",
+            "description": "Network adapter ID → MAC.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "serial": {
+            "type": "string"
+          },
+          "temporary": {
+            "type": "boolean",
+            "description": "The seed was missing, so these values are temporary."
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "Tpm": {
+        "type": "object",
+        "properties": {
+          "enable": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A software TPM 2.0 (swtpm). Defaults to on for Windows guests."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Tuning": {
+        "type": "object",
+        "description": "Host-side tuning. Every change here is recorded and undone when the VM\nstops.",
+        "properties": {
+          "cpu_performance": {
+            "type": "boolean",
+            "description": "Switch the vCPUs' CPUs to the `performance` cpufreq governor."
+          },
+          "cpu_pm": {
+            "type": "boolean",
+            "description": "Let the guest idle its CPUs itself (`-overcommit cpu-pm=on`). Only\nsensible when its CPUs are dedicated."
+          },
+          "halt_poll_ns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "KVM `halt_poll_ns` while the VM runs.",
+            "minimum": 0
+          },
+          "isolate_host": {
+            "type": "boolean",
+            "description": "Keep host processes (init, system, user slices) off the vCPUs' CPUs."
+          },
+          "migrate_irqs": {
+            "type": "boolean",
+            "description": "Move host interrupts off the vCPUs' CPUs."
+          },
+          "vcpu_nice": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Nice value for vCPU threads, −20 to 19."
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsbDevice": {
+        "type": "object",
+        "required": [
+          "bus",
+          "device",
+          "port_path",
+          "vendor",
+          "product"
+        ],
+        "properties": {
+          "bus": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "device": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "manufacturer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port_path": {
+            "type": "string",
+            "description": "Physical port path, e.g. `3-2.1`."
+          },
+          "product": {
+            "type": "string"
+          },
+          "product_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "speed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Link speed in Mbit/s."
+          },
+          "vendor": {
+            "type": "string",
+            "description": "`0x258a`"
+          }
+        }
+      },
+      "UsbPassthrough": {
+        "type": "object",
+        "required": [
+          "vendor",
+          "product"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to `usb0`, `usb1`, … in file order."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "Start without the device when it is not plugged in."
+          },
+          "port": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Guest port on the USB controller: `1`–`8`, or `1.2` behind a hub."
+          },
+          "product": {
+            "type": "string"
+          },
+          "vendor": {
+            "type": "string",
+            "description": "USB vendor ID, hexadecimal: `0x258a` or `258a`."
+          }
+        },
+        "additionalProperties": false
+      },
       "VersionInfo": {
         "type": "object",
         "description": "Answer of `GET /v1/version`.",
@@ -179,6 +1897,155 @@
           "version": {
             "type": "string",
             "description": "The daemon's crate version."
+          }
+        }
+      },
+      "VgaModel": {
+        "type": "string",
+        "enum": [
+          "std",
+          "virtio",
+          "bochs"
+        ]
+      },
+      "VmDocument": {
+        "type": "object",
+        "description": "One VM configuration file with its parsed form.",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "description": "Why it is not valid."
+          },
+          "name": {
+            "type": "string"
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VmSpec",
+                "description": "The parsed configuration, when valid."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "The file as stored, comments included."
+          }
+        }
+      },
+      "VmSpec": {
+        "type": "object",
+        "description": "One virtual machine.",
+        "required": [
+          "schema",
+          "name",
+          "cpu",
+          "memory"
+        ],
+        "properties": {
+          "cpu": {
+            "$ref": "#/components/schemas/Cpu"
+          },
+          "description": {
+            "type": "string"
+          },
+          "disk": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Disk"
+            }
+          },
+          "display": {
+            "$ref": "#/components/schemas/Display"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/Firmware"
+          },
+          "guest": {
+            "$ref": "#/components/schemas/Guest"
+          },
+          "hyperv": {
+            "$ref": "#/components/schemas/HyperV"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/Memory"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name, also the file name: lower-case letters, digits, `-` and `_`."
+          },
+          "network": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Network"
+            }
+          },
+          "pci": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PciPassthrough"
+            }
+          },
+          "plugin": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginRef"
+            }
+          },
+          "qemu": {
+            "$ref": "#/components/schemas/QemuOptions"
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Schema version of this file; see [`CURRENT_SCHEMA`].",
+            "minimum": 0
+          },
+          "tpm": {
+            "$ref": "#/components/schemas/Tpm"
+          },
+          "tuning": {
+            "$ref": "#/components/schemas/Tuning"
+          },
+          "usb": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsbPassthrough"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "VmSummary": {
+        "type": "object",
+        "description": "One VM configuration file, as listed.",
+        "required": [
+          "name",
+          "valid"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "The file parses and validates."
           }
         }
       }

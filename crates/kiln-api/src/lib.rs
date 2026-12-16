@@ -4,6 +4,10 @@
 //! the OpenAPI schema that the web UI's TypeScript types are generated from.
 
 use serde::{Deserialize, Serialize};
+
+pub use kiln_hostinfo::HostInfo;
+pub use kiln_plan::Plan;
+pub use kiln_spec::{Issue, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
 /// Version segment of every daemon route (`/v1/...`).
@@ -66,6 +70,9 @@ pub struct ApiError {
     pub code: String,
     /// Human-readable explanation.
     pub message: String,
+    /// Problems in a submitted configuration, field by field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
 }
 
 impl ApiError {
@@ -73,8 +80,37 @@ impl ApiError {
         Self {
             code: code.into(),
             message: message.into(),
+            issues: Vec::new(),
         }
     }
+
+    pub fn with_issues(mut self, issues: Vec<Issue>) -> Self {
+        self.issues = issues;
+        self
+    }
+}
+
+/// One VM configuration file, as listed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmSummary {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The file parses and validates.
+    pub valid: bool,
+}
+
+/// One VM configuration file with its parsed form.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmDocument {
+    pub name: String,
+    /// The file as stored, comments included.
+    pub text: String,
+    /// The parsed configuration, when valid.
+    pub spec: Option<VmSpec>,
+    /// Why it is not valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
 }
 
 #[cfg(test)]

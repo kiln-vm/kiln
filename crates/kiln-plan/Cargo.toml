@@ -1,0 +1,21 @@
+[package]
+name = "kiln-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The plan engine: configuration + host facts -> QEMU command, host changes and placement. Pure functions."
+
+[dependencies]
+kiln-hostinfo.workspace = true
+kiln-spec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

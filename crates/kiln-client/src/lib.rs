@@ -7,12 +7,12 @@ use std::error::Error as StdError;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{HOST, HeaderValue};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use kiln_api::{ApiError, Health, Peer, VersionInfo};
+use kiln_api::{ApiError, Health, HostInfo, Peer, Plan, VersionInfo, VmDocument, VmSummary};
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
@@ -25,14 +25,20 @@ pub enum Error {
     Connect { path: PathBuf, source: io::Error },
     #[error("HTTP error talking to kilnd: {0}")]
     Http(#[from] hyper::Error),
-    #[error("kilnd answered {status}: {} ({})", .body.message, .body.code)]
+    #[error("kilnd answered {status}: {} ({}){}", .body.message, .body.code, issues(&.body.issues))]
     Api { status: StatusCode, body: ApiError },
+    #[error("「{0}」is not a VM name")]
+    InvalidName(String),
     #[error("kilnd answered {status} with an unreadable body")]
     Status { status: StatusCode },
     #[error("could not decode kilnd's answer: {0}")]
     Decode(#[from] serde_json::Error),
     #[error("invalid request: {0}")]
     Request(#[from] hyper::http::Error),
+}
+
+fn issues(list: &[kiln_api::Issue]) -> String {
+    list.iter().map(|i| format!("\n  {i}")).collect()
 }
 
 fn connect_hint(e: &io::Error) -> &'static str {
@@ -95,7 +101,25 @@ impl Client {
     /// `GET path`, decoding a JSON answer; non-2xx answers become [`Error::Api`].
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let req = Request::get(path).body(Empty::<Bytes>::new())?;
-        let resp = self.send(req).await?;
+        Self::decode(self.send(req).await?).await
+    }
+
+    /// Sends a TOML body with `method`, decoding a JSON answer.
+    pub async fn send_toml<T: DeserializeOwned>(
+        &self,
+        method: hyper::Method,
+        path: &str,
+        toml: &str,
+    ) -> Result<T, Error> {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(hyper::header::CONTENT_TYPE, "application/toml")
+            .body(Full::new(Bytes::from(toml.to_string())))?;
+        Self::decode(self.send(req).await?).await
+    }
+
+    async fn decode<T: DeserializeOwned>(resp: Response<Incoming>) -> Result<T, Error> {
         let status = resp.status();
         let body = resp.into_body().collect().await?.to_bytes();
         if !status.is_success() {
@@ -117,6 +141,47 @@ impl Client {
 
     pub async fn whoami(&self) -> Result<Peer, Error> {
         self.get_json("/v1/whoami").await
+    }
+
+    pub async fn host(&self) -> Result<HostInfo, Error> {
+        self.get_json("/v1/host").await
+    }
+
+    pub async fn list_vms(&self) -> Result<Vec<VmSummary>, Error> {
+        self.get_json("/v1/vms").await
+    }
+
+    pub async fn get_vm(&self, name: &str) -> Result<VmDocument, Error> {
+        self.get_json(&format!("/v1/vms/{}", checked(name)?)).await
+    }
+
+    /// Stores a configuration; the daemon adds an identity seed if missing.
+    pub async fn put_vm(&self, name: &str, toml: &str) -> Result<VmDocument, Error> {
+        self.send_toml(
+            hyper::Method::PUT,
+            &format!("/v1/vms/{}", checked(name)?),
+            toml,
+        )
+        .await
+    }
+
+    pub async fn plan_vm(&self, name: &str) -> Result<Plan, Error> {
+        self.get_json(&format!("/v1/vms/{}/plan", checked(name)?))
+            .await
+    }
+
+    /// Plans a configuration without storing it.
+    pub async fn plan_toml(&self, toml: &str) -> Result<Plan, Error> {
+        self.send_toml(hyper::Method::POST, "/v1/plan", toml).await
+    }
+}
+
+/// VM names go into the URL path, so only valid names are sent.
+fn checked(name: &str) -> Result<&str, Error> {
+    if kiln_api::valid_vm_name(name) {
+        Ok(name)
+    } else {
+        Err(Error::InvalidName(name.to_string()))
     }
 }
 

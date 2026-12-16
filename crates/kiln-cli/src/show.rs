@@ -1,0 +1,306 @@
+//! Text renderings for the terminal.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use kiln_hostinfo::HostInfo;
+use kiln_plan::{HostChange, Level, Plan, Prepare};
+
+/// Quotes one shell word when needed.
+fn quote(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:=,@%+".contains(&b));
+    if plain {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+/// argv as a shell command line; `sep` goes between an option and the next one.
+pub fn command_line(argv: &[String], sep: &str) -> String {
+    let mut out = String::new();
+    for (i, a) in argv.iter().enumerate() {
+        if i > 0 {
+            let next_is_flag = a.starts_with('-');
+            out.push_str(if next_is_flag { sep } else { " " });
+        }
+        out.push_str(&quote(a));
+    }
+    out
+}
+
+fn cpus(list: &[u32]) -> String {
+    kiln_spec::CpuList::new(list.iter().copied()).to_string()
+}
+
+pub fn host(h: &HostInfo) -> String {
+    let mut o = String::new();
+    let online: Vec<u32> = h
+        .cpu
+        .cpus
+        .iter()
+        .filter(|c| c.online)
+        .map(|c| c.id)
+        .collect();
+    let _ = writeln!(
+        o,
+        "cpu       {} ({:?}), {} CPUs online: {}",
+        h.cpu.model_name,
+        h.cpu.vendor,
+        online.len(),
+        cpus(&online)
+    );
+    // L3 domains with their best preferred-core rank.
+    let mut l3: BTreeMap<Vec<u32>, Option<u32>> = BTreeMap::new();
+    for c in &h.cpu.cpus {
+        let e = l3.entry(c.l3.clone()).or_insert(None);
+        *e = (*e).max(c.rank);
+    }
+    for (dom, rank) in &l3 {
+        let rank = rank.map(|r| format!(", best rank {r}")).unwrap_or_default();
+        let _ = writeln!(o, "  L3      CPUs {}{rank}", cpus(dom));
+    }
+    if let Some(d) = &h.cpu.scaling_driver {
+        let _ = writeln!(o, "  cpufreq {d}");
+    }
+    let _ = writeln!(
+        o,
+        "memory    {} MiB, 2M huge pages {}/{} free",
+        h.memory.total_mib, h.memory.hugepages_2m_free, h.memory.hugepages_2m_total
+    );
+    let k = &h.kvm;
+    let _ = writeln!(
+        o,
+        "kvm       {}{}{}",
+        if k.available {
+            "available"
+        } else {
+            "NOT available"
+        },
+        k.module
+            .as_deref()
+            .map(|m| format!(", {m}"))
+            .unwrap_or_default(),
+        k.halt_poll_ns
+            .map(|n| format!(", halt_poll_ns {n}"))
+            .unwrap_or_default(),
+    );
+    let _ = writeln!(
+        o,
+        "iommu     {}",
+        if h.iommu.enabled {
+            format!("{} groups", h.iommu.groups)
+        } else {
+            "off".into()
+        }
+    );
+    let _ = writeln!(o, "kernel    {}", h.kernel.release);
+    let _ = writeln!(o, "pci");
+    for d in &h.pci {
+        let class = match d.base_class() {
+            Some(0x01) => "storage",
+            Some(0x02) => "network",
+            Some(0x03) => "display",
+            Some(0x04) => "multimedia",
+            Some(0x06) => "bridge",
+            Some(0x0c) => "serial bus",
+            _ => "other",
+        };
+        if class == "bridge" {
+            continue;
+        }
+        let _ = writeln!(
+            o,
+            "  {}  {}:{}  {:<10} group {:<4} {}{}",
+            d.address,
+            d.vendor.trim_start_matches("0x"),
+            d.device.trim_start_matches("0x"),
+            class,
+            d.iommu_group
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "-".into()),
+            d.driver.as_deref().unwrap_or("(no driver)"),
+            if d.boot_vga { "  [boot display]" } else { "" },
+        );
+    }
+    let _ = writeln!(o, "usb");
+    for u in &h.usb {
+        let _ = writeln!(
+            o,
+            "  {:03}:{:03}  {}:{}  {}",
+            u.bus,
+            u.device,
+            u.vendor.trim_start_matches("0x"),
+            u.product.trim_start_matches("0x"),
+            u.product_name.as_deref().unwrap_or(""),
+        );
+    }
+    let _ = writeln!(o, "firmware");
+    for f in &h.firmware {
+        let _ = writeln!(
+            o,
+            "  {}  [{}]",
+            f.executable.as_deref().unwrap_or("?"),
+            f.features.join(", ")
+        );
+    }
+    for p in &h.problems {
+        let _ = writeln!(o, "problem   {p}");
+    }
+    o
+}
+
+pub fn plan(p: &Plan) -> String {
+    let mut o = String::new();
+    let state = if p.ok {
+        "ok"
+    } else {
+        "HAS ERRORS — cannot start"
+    };
+    let _ = writeln!(o, "plan for {}: {state}\n", p.vm);
+
+    let _ = writeln!(o, "qemu");
+    let _ = writeln!(o, "  {}\n", command_line(&p.qemu.argv, " \\\n    "));
+
+    let pl = &p.placement;
+    let _ = writeln!(o, "placement");
+    if pl.pinned() {
+        let _ = writeln!(
+            o,
+            "  vCPUs 0-{} → host CPUs {}",
+            pl.vcpus.len() - 1,
+            cpus(&pl.vcpus)
+        );
+    } else {
+        let _ = writeln!(o, "  vCPUs not pinned");
+    }
+    if let Some(e) = &pl.emulator {
+        let _ = writeln!(o, "  other QEMU threads → host CPUs {e}");
+    }
+    if let Some(n) = pl.nice {
+        let _ = writeln!(o, "  vCPU nice {n}");
+    }
+
+    if !p.host_changes.is_empty() {
+        let _ = writeln!(
+            o,
+            "\nhost changes (undone in reverse order when the VM stops)"
+        );
+        for c in &p.host_changes {
+            let line = match c {
+                HostChange::VfioBind {
+                    address,
+                    from_driver,
+                } => {
+                    format!(
+                        "bind {address} to vfio-pci (now {})",
+                        from_driver.as_deref().unwrap_or("no driver")
+                    )
+                }
+                HostChange::KvmParam { name, from, to } => {
+                    format!("kvm {name}: {} → {to}", from.as_deref().unwrap_or("?"))
+                }
+                HostChange::CpuGovernor { cpus, from, to } => {
+                    format!(
+                        "cpufreq governor of CPUs {cpus}: {} → {to}",
+                        from.as_deref().unwrap_or("mixed")
+                    )
+                }
+                HostChange::IsolateHost {
+                    allowed_cpus,
+                    units,
+                } => {
+                    format!("keep {} on CPUs {allowed_cpus}", units.join(", "))
+                }
+                HostChange::IrqAffinity { cpus } => {
+                    format!("move host IRQs (not VFIO) to CPUs {cpus}")
+                }
+            };
+            let _ = writeln!(o, "  {line}");
+        }
+    }
+
+    if !p.prepare.is_empty() || !p.helpers.is_empty() {
+        let _ = writeln!(o, "\nbefore start");
+        for s in &p.prepare {
+            let line = match s {
+                Prepare::Dir { path, mode } => format!("create {path} ({mode})"),
+                Prepare::CopyIfMissing { from, to } => {
+                    format!("copy {from} → {to} unless it exists")
+                }
+            };
+            let _ = writeln!(o, "  {line}");
+        }
+        for h in &p.helpers {
+            let _ = writeln!(o, "  run {}: {}", h.name, command_line(&h.argv, " "));
+        }
+    }
+
+    let id = &p.identity;
+    let _ = writeln!(
+        o,
+        "\nidentity{}",
+        if id.temporary {
+            " (temporary: no seed yet)"
+        } else {
+            ""
+        }
+    );
+    let _ = writeln!(
+        o,
+        "  uuid {}  serial {}  board {}",
+        id.uuid, id.serial, id.board_serial
+    );
+    for (nic, mac) in &id.macs {
+        let _ = writeln!(o, "  {nic} mac {mac}");
+    }
+    for (disk, serial) in &id.disk_serials {
+        let _ = writeln!(o, "  {disk} serial {serial}");
+    }
+
+    if !p.plugins.is_empty() {
+        let _ = writeln!(o, "\nplugins not run: {}", p.plugins.join(", "));
+    }
+
+    if !p.notes.is_empty() {
+        let _ = writeln!(o, "\nnotes");
+        let mut notes: Vec<_> = p.notes.iter().collect();
+        notes.sort_by_key(|n| std::cmp::Reverse(n.level));
+        for n in notes {
+            let level = match n.level {
+                Level::Error => "error",
+                Level::Warn => "warn ",
+                Level::Info => "info ",
+            };
+            let src = if n.source == "kiln" {
+                String::new()
+            } else {
+                format!(" [{}]", n.source)
+            };
+            let _ = writeln!(o, "  {level} {}{src}", n.message);
+        }
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote("-device"), "-device");
+        assert_eq!(quote("a b"), "'a b'");
+        assert_eq!(quote("it's"), r"'it'\''s'");
+        let argv: Vec<String> = ["qemu", "-S", "-name", "guest=x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            command_line(&argv, " \\\n  "),
+            "qemu \\\n  -S \\\n  -name guest=x"
+        );
+    }
+}

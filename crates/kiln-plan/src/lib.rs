@@ -1,0 +1,204 @@
+//! The plan engine: a VM configuration plus host facts become a plan — the
+//! QEMU command line, helper processes, files to prepare, host changes with
+//! their current values, and vCPU placement — together with notes on
+//! anything wrong or worth knowing.
+//!
+//! [`plan`] is a pure function: no I/O, no clock, no randomness, no root.
+//! The same inputs always give the same plan, which is what the snapshot
+//! tests rely on. Applying a plan is `kiln-exec`'s job (M3).
+
+mod build;
+mod identity;
+mod placement;
+mod plugin;
+pub mod qemu;
+
+use std::collections::BTreeMap;
+
+use kiln_hostinfo::HostInfo;
+use kiln_spec::{CpuList, VmSpec};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+pub use placement::Placement;
+pub use plugin::{PLUGIN_PROTOCOL, PluginInput, PluginOp, PluginOutput, apply_plugin};
+pub use qemu::{Arg, Opts};
+
+/// Daemon-side settings the plan depends on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PlanContext {
+    /// Default QEMU executable.
+    pub qemu_binary: String,
+    pub swtpm_binary: String,
+    /// Persistent state root; each VM gets `<state_dir>/vms/<name>`.
+    pub state_dir: String,
+    /// Runtime root for sockets; each VM gets `<run_dir>/vms/<name>`.
+    pub run_dir: String,
+}
+
+impl Default for PlanContext {
+    fn default() -> Self {
+        PlanContext {
+            qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
+            swtpm_binary: "/usr/bin/swtpm".into(),
+            state_dir: "/var/lib/kiln".into(),
+            run_dir: "/run/kiln".into(),
+        }
+    }
+}
+
+/// Everything needed to start one VM, computed before anything is touched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Plan {
+    pub vm: String,
+    /// No error notes: the plan can be applied.
+    pub ok: bool,
+    pub qemu: QemuCommand,
+    /// Helper processes started before QEMU, e.g. swtpm.
+    pub helpers: Vec<Helper>,
+    /// Directories and files to create before starting.
+    pub prepare: Vec<Prepare>,
+    /// Host changes, each undone in reverse order when the VM stops.
+    pub host_changes: Vec<HostChange>,
+    pub placement: Placement,
+    pub identity: ResolvedIdentity,
+    /// Plugins still to run, in order.
+    pub plugins: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct QemuCommand {
+    pub binary: String,
+    pub args: Vec<Arg>,
+    /// `binary` and `args` rendered, ready for exec.
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Helper {
+    pub name: String,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Prepare {
+    /// Create the directory (and parents) with this mode if missing.
+    Dir { path: String, mode: String },
+    /// Copy `from` to `to` unless `to` already exists, e.g. a UEFI
+    /// variable store from its template.
+    CopyIfMissing { from: String, to: String },
+}
+
+/// A change to host state. `from` is the value seen when planning; the
+/// executor records the actual value before changing it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HostChange {
+    /// Rebind a PCI function to vfio-pci.
+    VfioBind {
+        address: String,
+        from_driver: Option<String>,
+    },
+    /// Set a KVM module parameter.
+    KvmParam {
+        name: String,
+        from: Option<String>,
+        to: String,
+    },
+    /// Set the cpufreq governor of these CPUs.
+    CpuGovernor {
+        #[schema(value_type = String)]
+        cpus: CpuList,
+        from: Option<String>,
+        to: String,
+    },
+    /// Restrict these systemd units to `allowed_cpus`.
+    IsolateHost {
+        #[schema(value_type = String)]
+        allowed_cpus: CpuList,
+        units: Vec<String>,
+    },
+    /// Move host IRQs to `cpus`; IRQs of VFIO devices stay where they are.
+    IrqAffinity {
+        #[schema(value_type = String)]
+        cpus: CpuList,
+    },
+}
+
+/// The identity the guest sees.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedIdentity {
+    pub uuid: String,
+    pub serial: String,
+    pub board_serial: String,
+    /// Network adapter ID → MAC.
+    pub macs: BTreeMap<String, String>,
+    /// Disk ID → serial number.
+    pub disk_serials: BTreeMap<String, String>,
+    /// The seed was missing, so these values are temporary.
+    pub temporary: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Note {
+    pub level: Level,
+    /// Stable identifier, e.g. `pci.group_incomplete`.
+    pub code: String,
+    pub message: String,
+    /// `kiln` or `plugin:<name>`.
+    pub source: String,
+}
+
+/// Collects notes while planning.
+#[derive(Debug, Default)]
+pub(crate) struct Notes(Vec<Note>);
+
+impl Notes {
+    fn push(&mut self, level: Level, code: &str, message: impl Into<String>) {
+        self.0.push(Note {
+            level,
+            code: code.into(),
+            message: message.into(),
+            source: "kiln".into(),
+        });
+    }
+    pub fn info(&mut self, code: &str, message: impl Into<String>) {
+        self.push(Level::Info, code, message);
+    }
+    pub fn warn(&mut self, code: &str, message: impl Into<String>) {
+        self.push(Level::Warn, code, message);
+    }
+    pub fn error(&mut self, code: &str, message: impl Into<String>) {
+        self.push(Level::Error, code, message);
+    }
+}
+
+/// Builds the plan for `spec` on `host`.
+///
+/// `spec` must have passed [`kiln_spec::parse`]. When it has no identity
+/// seed, a fixed placeholder is used and the identity is marked temporary.
+pub fn plan(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
+    build::build(spec, host, ctx)
+}
+
+impl Plan {
+    /// Recomputes `ok` and `qemu.argv` after the args or notes changed.
+    pub(crate) fn refresh(&mut self) {
+        self.ok = !self.notes.iter().any(|n| n.level == Level::Error);
+        self.qemu.argv = qemu::render(&self.qemu.binary, &self.qemu.args);
+    }
+
+    pub fn arg(&self, id: &str) -> Option<&Arg> {
+        self.qemu.args.iter().find(|a| a.id == id)
+    }
+}

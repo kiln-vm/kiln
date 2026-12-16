@@ -1,0 +1,108 @@
+# Kiln 架构
+
+本文档说明 Kiln 的系统设计：进程与信任边界、crate 划分与依赖方向、启动数据流、前后端契约。每一节都标明哪些**已实现**、哪些是**目标**。已实现部分的细节以 [PROJECT_SPEC.md](PROJECT_SPEC.md) 为准，排期见 [ROADMAP.md](ROADMAP.md)。
+
+---
+
+## 1. 进程与信任边界（已实现）
+
+```text
+浏览器 ──HTTP 127.0.0.1:8730──▶ kiln-gateway（普通用户）
+                                  │ ① Host 校验（防 DNS 重绑定）
+                                  │ ② 令牌登录 → 会话 Cookie / Bearer
+                                  │ ③ Origin 校验（防跨站请求伪造）
+                                  │ ④ 去掉网关自己的凭据后转发 /api/*
+                                  ▼
+kiln（普通用户）──Unix socket──▶ kilnd（root）
+               /run/kiln/kilnd.sock
+               0660 root:kiln     │ ⑤ SO_PEERCRED + 附加组二次校验
+                                  ▼
+                       qemu-next · sysfs · cgroup · /dev/vfio（M2 起）
+```
+
+- **唯一的特权进程**：只有 `kilnd` 以 root 运行，而且它不监听网络。
+- **网关和命令行都是普通调用者**：`kilnd` 只认内核报告的对端身份，不认请求内容里声称的身份。
+- **两道权限关卡**：
+  - 第一道是 socket 文件本身的权限和属组；
+  - 第二道是每个连接的对端凭据检查。
+
+  即使 socket 权限被改松，陌生用户也进不来。
+- **网关不做授权**：它只负责「这个浏览器是不是这台机器的这个用户」，能做什么由 `kilnd` 决定。
+- **能连上 kilnd 就等于 root**：配置里可以写任意磁盘路径、直通任意设备、追加任意 QEMU 参数。所以 `kiln` 组只给可以信任为管理员的用户。插件也一样，只有 root 才能安装。
+
+## 2. crate 划分与依赖方向
+
+### 已实现
+
+| crate | 职责 | 引入于 |
+| :--- | :--- | :--- |
+| `kiln-api` | 网络上传输的数据类型（serde + OpenAPI schema）；配置、宿主机信息、计划的类型从下面三个 crate 引出 | M0 |
+| `kiln-client` | Unix socket 上的 HTTP 客户端 | M0 |
+| `kilnd` | 守护进程：socket、对端校验、API 路由、配置存储、插件运行 | M0 |
+| `kiln-gateway` | Web 网关 | M0 |
+| `kiln-cli` | 命令行，可执行文件名为 `kiln` | M0 |
+| `xtask` | 项目任务（`cargo xtask codegen`） | M0 |
+| `kiln-spec` | TOML 配置结构、校验、版本迁移（纯数据） | M1 |
+| `kiln-hostinfo` | 只读宿主机探测：CPU 拓扑 / L3 / 首选核、IOMMU、PCI / USB、KVM、固件描述文件 | M1 |
+| `kiln-plan` | 计划引擎：配置 + 宿主机信息 → 计划；纯函数，不依赖 tokio，不需要 root，用快照测试；插件协议 | M1 |
+
+### 待建
+
+| crate | 职责 | 何时建立 |
+| :--- | :--- | :--- |
+| `kiln-qmp` | QMP 客户端 | M2 |
+| `kiln-exec` | 宿主机改动的执行与回滚日志 | M3 |
+
+`kilnd` 只负责组装：API 路由、进程管理、调用以上各 crate。
+
+### 依赖方向
+
+只能从左往右依赖，禁止反向：
+
+```text
+kilnd ──▶ kiln-exec · kiln-qmp · kiln-plan · kiln-hostinfo · kiln-spec · kiln-api
+kiln-plan ──▶ kiln-spec、kiln-hostinfo 的数据类型
+kiln-api ──▶ kiln-spec · kiln-hostinfo · kiln-plan（只用数据类型）
+kiln-gateway · kiln-cli ──▶ kiln-client ──▶ kiln-api
+```
+
+- `kiln-spec`、`kiln-hostinfo`、`kiln-plan` 不依赖 `kilnd`，也不依赖任何异步运行时。这样它们能在普通用户、无 root 的 CI 里完整测试。
+- 网关和命令行只通过 `kiln-client` 访问守护进程，不直接依赖 `kilnd`（测试除外）。
+
+## 3. 启动数据流：配置 → 计划 → 应用
+
+```text
+vms/<名字>.toml ──解析/校验/迁移──▶ VmSpec            (kiln-spec, M1 ✅)
+宿主机 sysfs/proc ──只读探测──────▶ HostInfo          (kiln-hostinfo, M1 ✅)
+VmSpec + HostInfo ──纯函数────────▶ Plan              (kiln-plan, M1 ✅)
+                                     ├─ QEMU 参数
+                                     ├─ 宿主机改动列表（每项带原值与还原方式）
+                                     └─ 提醒
+Plan ──可选插件（独立进程，JSON 进/出，标注来源）──▶ Plan'  (kilnd, M1 ✅)
+Plan' ──逐项执行并写回滚日志──▶ 宿主机状态           (kiln-exec, M3)
+      ──pre_exec 启动 qemu-next（-S 暂停）──▶ 绑核 ──▶ QMP cont   (kiln-qmp, M2)
+退出 / 启动失败 / kilnd 重启 ──▶ 按回滚日志逆序还原
+```
+
+- 计划是纯数据：可以在开机前完整预览（`kiln plan <vm>`、网页的「启动计划预览」），可以导出 JSON，也可以写成快照测试。
+- QEMU 参数在计划里是结构化的：每个参数有唯一 ID 和来源（`kiln`、`config`、`plugin:<名称>`），插件按 ID 修改；渲染成 argv 是最后一步。
+- 宿主机改动在计划里只是「要做什么」和「规划时看到的当前值」。真正执行时，`kiln-exec` 会再读一次当前值，写进回滚日志后才修改（M3）。
+- 硬件身份的随机种子存在配置里，因此同一份配置永远生成同一套身份。
+
+## 4. 前后端契约
+
+- 守护进程的 API 用 utoipa 在代码里声明，`cargo xtask codegen` 生成 `api/openapi.json`（已实现）。
+- 前端放在 `web/`（Svelte 5，M4），TypeScript 类型由同一条命令生成到 `web/src/lib/api/`（目标）。
+- 测试和 CI 都会检查生成文件是否和代码一致，API 改动不会悄悄偏离前端。
+- 网关在编译时嵌入 `web/dist`；前端还没有构建产物时，使用网关自带的临时页面（已实现）。
+
+## 5. 目录布局
+
+```text
+crates/        各 crate（见第 2 节）
+api/           openapi.json（生成文件，纳入版本库）
+web/           前端（M4）
+packaging/     systemd 单元、sysusers 配置；PKGBUILD（M5）
+docs/          项目说明、更新日志、项目规划、架构
+.cargo/        cargo xtask 别名
+```

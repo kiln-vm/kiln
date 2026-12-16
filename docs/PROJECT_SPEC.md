@@ -1,8 +1,8 @@
 # Kiln 项目说明
 
-本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.0.2**（里程碑 M0：骨架）
+当前版本：**v0.1.0**（M0 骨架 + M1 配置与计划引擎）
 
 ---
 
@@ -12,7 +12,7 @@
 | :--- | :--- |
 | 是什么 | 面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台，vm-studio 的重写版 |
 | 执行引擎 | [qemu-next](https://github.com/Renolis-Lyle/qemu-next)，通过 QMP 直接驱动，不使用 libvirt |
-| 当前能力 | 守护进程、Web 网关、命令行三者已打通，包含认证与 API 描述；**尚不能创建或启动虚拟机** |
+| 当前能力 | 守护进程、Web 网关、命令行已打通，包含认证与 API 描述；可以保存虚拟机配置、探测宿主机、生成并预览启动计划；**还不能真正启动虚拟机** |
 
 ## 2. 技术栈
 
@@ -22,6 +22,9 @@
 | 异步与 HTTP | tokio、axum 0.8、hyper 1 |
 | API 描述 | utoipa 6，生成 OpenAPI 3.1（`api/openapi.json`） |
 | 系统调用 | nix（用户组、chown、fcntl） |
+| 配置 | toml（解析）、toml_edit（保留注释的修改） |
+| 硬件身份 | sha2（由种子派生） |
+| 快照测试 | insta |
 | 网关静态资源 | rust-embed，编译时嵌入 |
 | 工程规范 | 依赖版本统一写在根 `Cargo.toml` 的 `[workspace.dependencies]`；`rustfmt.toml`（edition 2024，行宽 100）；`.editorconfig`（Rust 4 空格，其余 2 空格，LF，文件末尾换行） |
 | 生成文件 | `cargo xtask codegen` 生成 `api/openapi.json`（`--check` 只检查不写入） |
@@ -35,7 +38,10 @@
 | `crates/kiln-gateway` | `kiln-gateway` | 普通用户 | Web 网关：网页、登录、把 `/api/*` 转发给 kilnd |
 | `crates/kiln-cli` | `kiln` | 普通用户 | 命令行，直连 kilnd 的 socket |
 | `crates/kiln-client` | 库 | — | Unix socket 上的 HTTP 客户端，CLI 与网关共用 |
-| `crates/kiln-api` | 库 | — | 三方共用的数据类型 |
+| `crates/kiln-api` | 库 | — | 三方共用的数据类型（含配置、宿主机信息、计划的类型） |
+| `crates/kiln-spec` | 库 | — | 虚拟机配置：TOML 结构、字段校验、格式版本迁移、保留注释写入种子 |
+| `crates/kiln-hostinfo` | 库 | — | 只读宿主机探测 |
+| `crates/kiln-plan` | 库 | — | 计划引擎（纯函数）与插件协议 |
 | `crates/xtask` | `cargo xtask` | — | 项目任务（目前只有 `codegen`） |
 
 ```text
@@ -59,6 +65,27 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   其他调用者的所有请求都返回 403。
 - **退出**：收到 SIGTERM 或 SIGINT 后优雅退出。
 - **子命令**：`kilnd openapi` 打印 OpenAPI 文档。
+- **路径与程序参数**：
+
+  | 参数 | 默认值 | 用途 |
+  | :--- | :--- | :--- |
+  | `--config-dir`（`KILN_CONFIG_DIR`） | `/etc/kiln` | 下有 `vms/`、`plugins/` |
+  | `--state-dir` | `/var/lib/kiln` | 每台虚拟机的持久状态（UEFI 变量、TPM） |
+  | `--run-dir` | `/run/kiln` | 每台虚拟机的 socket |
+  | `--qemu`（`KILN_QEMU`） | `/usr/bin/qemu-system-x86_64` | QEMU 程序 |
+  | `--swtpm` | `/usr/bin/swtpm` | 软件 TPM 程序 |
+  | `--plugin-user` | `nobody` | 插件以这个用户运行（kilnd 为 root 时）；用户不存在时插件不运行 |
+
+- **配置存储**：
+  - 写入时先写临时文件再改名，权限 644。
+  - 缺少身份种子时，用 getrandom 生成并写入 `[identity]`，其余文本和注释不变。
+  - 旧格式版本的文件迁移后再保存。
+  - 文件名与 `name` 不一致的文件按无效处理。
+- **插件运行**：
+  - 插件文件和插件目录必须属于 root（或守护进程自己的用户），且不能被组或其他用户写入；插件文件必须可执行。
+  - 运行时清空环境变量（只留 `PATH` 和 `KILN_PLUGIN_PROTOCOL`），工作目录为 `/`；kilnd 为 root 时切换到插件用户。
+  - 10 秒超时，stdout 上限 1 MiB，stderr 保留 16 KiB 用于报错。
+  - 插件失败时计划带上错误（`plugin.failed`），后面的插件不再运行。
 
 ## 5. kiln-gateway
 
@@ -85,7 +112,11 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 ## 6. kiln（命令行）
 
 - 源码在 `crates/kiln-cli`，生成的可执行文件名为 `kiln`。
-- 子命令：`status`（健康状态 + 版本 + 调用者身份）、`version`、`whoami`。
+- 子命令：
+  - `status`（健康状态 + 版本 + 调用者身份）、`version`、`whoami`；
+  - `host`：宿主机信息摘要（CPU 与 L3 域、内存、KVM、IOMMU、PCI、USB、固件）；
+  - `vm list`、`vm show <名称>`、`vm apply <文件>`（名称取自文件）；
+  - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；计划有错误时退出码为 2。
 - 通用参数：`--socket`（或环境变量 `KILN_SOCKET`）、`--json`。
 - 连接失败时给出原因提示：socket 不存在、没有权限（需要加入 `kiln` 组）、socket 已失效。
 
@@ -96,23 +127,91 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/health` | `{"status":"ok"}` |
 | `GET /v1/version` | `{"name":"kilnd","version":…,"api_version":"v1"}` |
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
+| `GET /v1/host` | 宿主机信息（`HostInfo`） |
+| `GET /v1/vms` | 配置列表：名称、描述、是否有效 |
+| `GET /v1/vms/{name}` | 配置原文、解析结果、问题列表；不存在时 404 `vm_not_found` |
+| `PUT /v1/vms/{name}` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存 |
+| `GET /v1/vms/{name}/plan` | 已保存配置的启动计划（插件已执行） |
+| `POST /v1/plan` | 请求体为 TOML，返回未保存配置的计划，用于预览修改 |
 | 其他路径 | 404 `{"code":"not_found","message":…}` |
 
-所有错误的格式都是 `{"code","message"}`。`api/openapi.json` 由 `cargo xtask codegen` 从代码生成；它与代码不一致时，测试和 CI 都会失败。
+所有错误的格式都是 `{"code","message"}`，配置校验失败时另有 `issues: [{"path","message"}]`。`api/openapi.json` 由 `cargo xtask codegen` 从代码生成；它与代码不一致时，测试和 CI 都会失败。
 
-## 8. 文件与路径
+## 8. 配置与计划
+
+### 配置（kiln-spec）
+
+- **写法**：见 [CONFIG.md](CONFIG.md)。
+- **解析流程**：读取 `schema` → 逐级迁移（目前只有版本 1）→ 反序列化（拒绝未知字段）→ 字段校验（一次报出所有问题，带字段路径）。
+- **只检查字段本身**，与宿主机有关的检查由计划引擎负责。字段校验包括：
+  - 名称、ID、序列号、MAC、PCI 地址、USB ID、端口转发、分辨率的格式；
+  - vCPU 上限 255、内存下限 128M；
+  - 绑核数量与 vCPU 数一致；
+  - 设备 ID 唯一，且不能以 `kiln-` 开头；
+  - 选项之间的冲突，如 BIOS 不能开安全启动、`aio = "native"` 需要 `cache = "none"`。
+
+### 宿主机探测（kiln-hostinfo）
+
+- **读取来源**：`/proc`、`/sys`、`/dev/kvm`、QEMU 固件描述文件（`/usr/share/qemu/firmware`，可被 `/etc/qemu/firmware` 同名文件覆盖，空文件表示屏蔽）和 `/etc/qemu/bridge.conf`。
+- **读取内容**：
+  - CPU：厂商、型号、关键标志、每个逻辑 CPU 的核、SMT 兄弟、L3 域、首选核排名、调频策略；
+  - 内存与 2M 大页；
+  - KVM 模块参数；
+  - IOMMU 组；
+  - PCI 设备（类别、驱动、IOMMU 组、是否为启动显卡）；
+  - USB 设备；
+  - 内核版本和少数相关的内核启动参数。
+- **不记录的内容**：USB 序列号；内核启动参数里与虚拟机无关的项（如根分区）。
+- **读不到的项留空**，原因记在 `problems` 里，探测本身不会失败。可以指定根目录，测试用假目录树。
+
+### 计划引擎（kiln-plan）
+
+- **纯函数**：配置 + 宿主机信息 + 守护进程路径 → 计划。不读文件、不取时间、不用随机数。
+- **计划内容**：
+  - QEMU 参数（结构化，每个参数有唯一 ID 和来源）；
+  - 渲染好的 argv；
+  - 辅助进程（swtpm）；
+  - 启动前准备（建目录、从模板复制 UEFI 变量文件）；
+  - 宿主机改动（带规划时看到的当前值）；
+  - 绑核；
+  - 解析后的身份；
+  - 待运行的插件；
+  - 提示（info / warn / error，带稳定代码）。
+- **可启动条件**：有 error 级提示时 `ok = false`。
+- **主要规则**：
+  - **QEMU 启动方式**：始终 `-S` 暂停启动、`-nodefaults`、`-display none`，QMP 和 VNC 都走 `<run_dir>/vms/<名称>/` 下的 Unix socket。
+  - **设备布局**：每个 PCIe 设备独占一个 root port（从 0x02 槽起，每槽 8 个功能），另留 2 个空端口供热插拔；同一物理槽的直通功能合成一个多功能设备。
+  - **固件**：按固件描述文件挑选：要安全启动时选带 `secure-boot` 的；模板未预置密钥时给出警告；需要 SMM 时开启 `smm=on`。
+  - **Hyper-V**：使用 QEMU 推荐的 Windows 优化项；宿主机开启 AVIC/APICv 时加 `hv-avic`；排除某一项时，依赖它的项一并排除。
+  - **CPU 选项**：`host` 型号加 `migratable=off`；`invtsc` 仅在宿主机有恒定 TSC 时开启；AMD 且客户机有超线程时开启 `topoext`。
+  - **直通检查**：设备不存在、IOMMU 未开启、同组设备没有全部列出、桥设备，都报错；启动显卡给出警告；驱动不是 vfio-pci 的设备列为 `vfio_bind` 改动。
+  - **宿主机调优**：已经是目标值的项（如 halt_poll_ns、调频策略）不列为改动，只给出提示。
+  - **身份**：每个值由 SHA-256(种子 ‖ `kiln-identity-v1:` ‖ 标签) 派生，配置里写明的值优先。
+- **插件协议**：版本 1，详见 [CONFIG.md](CONFIG.md)。一次插件调用的所有修改要么全部生效，要么全部不生效；kilnd 依赖的参数受保护。
+
+## 9. 文件与路径
 
 | 路径 | 说明 |
 | :--- | :--- |
 | `/run/kiln/kilnd.sock` | 守护进程 socket（0660 root:kiln） |
+| `/etc/kiln/vms/<名称>.toml` | 虚拟机配置 |
+| `/etc/kiln/plugins/<名称>` | 计划插件 |
+| `/var/lib/kiln/vms/<名称>/` | 每台虚拟机的 UEFI 变量文件、TPM 状态（计划里列出，M2 起创建） |
+| `/run/kiln/vms/<名称>/` | 每台虚拟机的 QMP、VNC、swtpm socket（同上） |
 | `~/.config/kiln/gateway-token` | 网关令牌（600） |
 | `packaging/systemd/kilnd.socket` / `kilnd.service` | 系统单元，由 socket 激活 |
 | `packaging/systemd/kiln-gateway.service` | 用户单元 |
 | `packaging/sysusers.d/kiln.conf` | 创建 `kiln` 组 |
 
-## 9. 验证
+## 10. 验证
 
-- **自动化测试 31 项**：
+- **自动化测试 73 项**，M0 的 31 项之外新增：
+  - 配置：解析、默认值、未知字段、逐字段校验、格式迁移、保留注释写入种子；
+  - 宿主机探测：在假目录树上验证 CPU 拓扑、KVM、IOMMU、PCI、USB、固件描述文件的读取与覆盖规则；
+  - 计划：Win11、最小 Linux 两份配置在本机宿主机快照上的计划快照，Win11 在小型 Intel 宿主机上的错误清单，与旧版 vm-studio 实际启动参数的对照，计划可重复性；
+  - 插件：修改与来源标注、受保护参数、失败时不改动计划、真实插件进程的输入输出、超时、权限检查；
+  - 守护进程：真实 socket 上的配置保存、校验失败 422、计划与预览、宿主机信息。
+- **M0 已有的测试 31 项**：
   - 调用者校验规则；
   - 真实 Unix socket 上的健康 / 版本 / 身份查询、403 和 404；
   - socket 文件替换规则与权限；
@@ -121,12 +220,17 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - Host / Origin 规则；
   - 网关对接真实 kilnd 的完整登录与转发流程；
   - OpenAPI 一致性。
-- **手工验证**（CachyOS，Rust 1.100）：
+- **M1 手工验证**（CachyOS，Rust 1.100）：
+  - 以普通用户运行 kilnd，`kiln vm apply` 保存 Win11 配置（自动加种子），`kiln plan win11` 输出的计划与快照一致；
+  - 两份临时配置（Windows：UEFI + 安全启动 + TPM + Hyper-V + NVMe + 光驱 + 绑核；Linux：BIOS + virtio）生成的完整参数交给 QEMU 11.1.4 和 qemu-next 启动，均无报错和警告，停在暂停状态；通过 QMP 能查到 vCPU 线程 ID、各 PCIe 端口和 TPM。
+- **M0 手工验证**（CachyOS，Rust 1.100）：
   - 用 `systemd-socket-activate` 启动 kilnd，命令行能连通；
   - 网关真实进程下的登录链接、401 / 403、Cookie 与 Bearer 访问、安全响应头，都和预期一致。
 
-## 10. 尚未实现
+## 11. 尚未实现
 
-- 虚拟机配置、启动、停止，以及一切对宿主机的改动；
+- 启动、停止虚拟机（M2）；
+- 执行计划里的宿主机改动与回滚（M3）；
+- 含 PCI 直通的计划尚未在真实 QEMU 中验证，需要 root，M3 验收；
 - Svelte 前端（目前只有网关自带的临时页面）；
 - 许可证尚未确定。

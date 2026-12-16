@@ -2,7 +2,7 @@
 
 Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台。它不依赖 libvirt，直接驱动 [qemu-next](https://github.com/Renolis-Lyle/qemu-next)。
 
-> 当前版本 **v0.0.2**（M0 骨架）：守护进程、网关、命令行、认证与 CI 已就绪，还不能创建或启动虚拟机。
+> 当前版本 **v0.1.0**（M1 配置与计划引擎）：可以保存虚拟机配置、探测宿主机、预览完整的启动计划；还不能真正启动虚拟机（M2）。
 
 ## 组成
 
@@ -14,7 +14,10 @@ Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux 
 
 ```text
 crates/
-├── kiln-api/       # 三方共用的数据类型（serde + OpenAPI schema）
+├── kiln-api/       # 网络上传输的数据类型（serde + OpenAPI schema）
+├── kiln-spec/      # 虚拟机配置：TOML 结构、校验、版本迁移
+├── kiln-hostinfo/  # 只读宿主机探测
+├── kiln-plan/      # 计划引擎（纯函数）与插件协议
 ├── kiln-client/    # Unix socket 上的 HTTP 客户端
 ├── kilnd/          # 守护进程
 ├── kiln-gateway/   # Web 网关（含 builtin/ 临时页面）
@@ -22,7 +25,7 @@ crates/
 └── xtask/          # 项目任务：`cargo xtask codegen`
 api/openapi.json    # 由代码生成的 API 描述，前端 TS 类型从它生成
 packaging/          # systemd 单元与 sysusers 配置
-docs/               # 项目说明、更新日志、项目规划
+docs/               # 项目说明、更新日志、项目规划、架构、配置参考
 ```
 
 ## 开发运行（无需 root）
@@ -37,6 +40,20 @@ cargo build
 
 ```bash
 ./target/debug/kiln --socket /tmp/kiln/kilnd.sock status
+```
+
+```bash
+./target/debug/kilnd --socket /tmp/kiln/kilnd.sock --config-dir /tmp/kiln/etc --state-dir /tmp/kiln/state --run-dir /tmp/kiln/run
+```
+
+开发时把配置、状态、运行目录都指到 `/tmp/kiln`，上面这条命令可以代替第一条 `kilnd`。
+
+```bash
+./target/debug/kiln --socket /tmp/kiln/kilnd.sock vm apply crates/kiln-plan/tests/fixtures/specs/win11.toml
+```
+
+```bash
+./target/debug/kiln --socket /tmp/kiln/kilnd.sock plan win11
 ```
 
 ```bash
@@ -81,6 +98,12 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask codegen
 ```
 
+计划引擎的输出用快照测试固定（`crates/kiln-plan/tests/snapshots/`）。有意修改了计划时，先确认差异，再接受新快照：
+
+```bash
+INSTA_UPDATE=always cargo test -p kiln-plan
+```
+
 依赖版本统一写在根目录 `Cargo.toml` 的 `[workspace.dependencies]` 里，各 crate 用 `xxx.workspace = true` 引用。格式规则见 `rustfmt.toml` 与 `.editorconfig`。
 
 ## 文档
@@ -90,3 +113,5 @@ cargo xtask codegen
 | [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) | 项目说明：当前已实现的客观事实 |
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | 更新日志：每个版本的变化 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 项目规划：设计原则、里程碑、待决事项 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构：进程与信任边界、crate 划分与依赖方向、启动数据流 |
+| [docs/CONFIG.md](docs/CONFIG.md) | 虚拟机配置参考：全部字段、默认值、插件协议 |

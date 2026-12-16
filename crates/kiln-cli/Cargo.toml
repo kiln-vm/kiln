@@ -15,7 +15,11 @@ anyhow.workspace = true
 clap.workspace = true
 kiln-api.workspace = true
 kiln-client.workspace = true
+kiln-hostinfo.workspace = true
+kiln-plan.workspace = true
+kiln-spec.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]

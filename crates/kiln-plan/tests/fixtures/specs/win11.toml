@@ -1,0 +1,67 @@
+# 对照旧版 vm-studio 的 win11（~/.local/share/vm-studio/vms/win11.json）写的配置。
+# 旧配置里隐藏虚拟化特征、仿冒厂商型号的部分 Kiln 不内置，这里没有对应项。
+schema = 1
+name = "win11"
+description = "Windows 11，直通 RTX 4060"
+
+[guest]
+os = "windows"
+
+[cpu]
+cores = 8
+threads = 2
+
+[memory]
+size = "8G"
+prealloc = true
+
+[[disk]]
+path = "/var/lib/libvirt/images/win11/win11.qcow2"
+bus = "nvme"
+aio = "native"
+boot = 1
+
+[[network]]
+mode = "user"
+forward = ["tcp:127.0.0.1:2222-22"]
+
+[[network]]
+mode = "bridge"
+bridge = "br0"
+enable = false
+
+[[pci]]
+address = "0000:01:00.0"
+
+[[pci]]
+address = "0000:01:00.1"
+
+[[usb]]
+vendor = "0x258a"
+product = "0x01b6"
+port = "4"
+optional = true
+
+[[usb]]
+vendor = "0x373b"
+product = "0x101b"
+port = "1"
+optional = true
+
+[display]
+type = "vnc"
+vga = "virtio"
+resolution = "1920x1080"
+
+[tuning]
+isolate_host = true
+migrate_irqs = true
+cpu_performance = true
+halt_poll_ns = 50000
+vcpu_nice = -10
+cpu_pm = true
+
+[identity]
+seed = "4b696c6e2074657374207365656420666f72207468652077696e313120766d21"
+# 沿用旧虚拟机的 UUID，Windows 激活不受影响。
+uuid = "2bbcd6c2-ccd0-49e8-8cdf-d999f0caa7e5"

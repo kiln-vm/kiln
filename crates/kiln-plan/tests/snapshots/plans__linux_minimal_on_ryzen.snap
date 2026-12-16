@@ -1,0 +1,355 @@
+---
+source: crates/kiln-plan/tests/plans.rs
+expression: p
+---
+{
+  "vm": "debian",
+  "ok": true,
+  "qemu": {
+    "binary": "/usr/bin/qemu-system-x86_64",
+    "args": [
+      {
+        "id": "name",
+        "flag": "-name",
+        "value": "guest=debian,debug-threads=on",
+        "source": "kiln"
+      },
+      {
+        "id": "S",
+        "flag": "-S",
+        "source": "kiln"
+      },
+      {
+        "id": "nodefaults",
+        "flag": "-nodefaults",
+        "source": "kiln"
+      },
+      {
+        "id": "no-user-config",
+        "flag": "-no-user-config",
+        "source": "kiln"
+      },
+      {
+        "id": "msg",
+        "flag": "-msg",
+        "value": "timestamp=on",
+        "source": "kiln"
+      },
+      {
+        "id": "display",
+        "flag": "-display",
+        "value": "none",
+        "source": "kiln"
+      },
+      {
+        "id": "qmp",
+        "flag": "-qmp",
+        "value": "unix:/run/kiln/vms/debian/qmp.sock,server=on,wait=off",
+        "source": "kiln"
+      },
+      {
+        "id": "uuid",
+        "flag": "-uuid",
+        "value": "443f2d7b-ba33-4a05-a5bf-475826252320",
+        "source": "kiln"
+      },
+      {
+        "id": "smbios-type1",
+        "flag": "-smbios",
+        "value": "type=1,serial=7E6K5EKWCU1H",
+        "source": "kiln"
+      },
+      {
+        "id": "smbios-type2",
+        "flag": "-smbios",
+        "value": "type=2,serial=R67AQ57NSCVH",
+        "source": "kiln"
+      },
+      {
+        "id": "smbios-type3",
+        "flag": "-smbios",
+        "value": "type=3,serial=7E6K5EKWCU1H",
+        "source": "kiln"
+      },
+      {
+        "id": "rtc",
+        "flag": "-rtc",
+        "value": "base=utc",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:kiln-fw-code",
+        "flag": "-blockdev",
+        "value": "driver=file,node-name=kiln-fw-code,filename=/usr/share/edk2/x64/OVMF_CODE.4m.fd,read-only=on",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:kiln-fw-vars",
+        "flag": "-blockdev",
+        "value": "driver=file,node-name=kiln-fw-vars,filename=/var/lib/kiln/vms/debian/OVMF_VARS.fd",
+        "source": "kiln"
+      },
+      {
+        "id": "machine",
+        "flag": "-machine",
+        "value": "q35,accel=kvm,vmport=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars",
+        "source": "kiln"
+      },
+      {
+        "id": "cpu",
+        "flag": "-cpu",
+        "value": "host,migratable=off,invtsc=on,host-cache-info=on,l3-cache=off",
+        "source": "kiln"
+      },
+      {
+        "id": "smp",
+        "flag": "-smp",
+        "value": "4,sockets=1,cores=4,threads=1",
+        "source": "kiln"
+      },
+      {
+        "id": "m",
+        "flag": "-m",
+        "value": "4096M",
+        "source": "kiln"
+      },
+      {
+        "id": "object:kiln-ram",
+        "flag": "-object",
+        "value": "memory-backend-ram,id=kiln-ram,size=4096M",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-rp0",
+        "flag": "-device",
+        "value": "pcie-root-port,id=kiln-rp0,bus=pcie.0,chassis=1,port=0x10,addr=0x2.0,multifunction=on",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-rp1",
+        "flag": "-device",
+        "value": "pcie-root-port,id=kiln-rp1,bus=pcie.0,chassis=2,port=0x11,addr=0x2.1",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-rp2",
+        "flag": "-device",
+        "value": "pcie-root-port,id=kiln-rp2,bus=pcie.0,chassis=3,port=0x12,addr=0x2.2",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-rp3",
+        "flag": "-device",
+        "value": "pcie-root-port,id=kiln-rp3,bus=pcie.0,chassis=4,port=0x13,addr=0x2.3",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-rp4",
+        "flag": "-device",
+        "value": "pcie-root-port,id=kiln-rp4,bus=pcie.0,chassis=5,port=0x14,addr=0x2.4",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-xhci",
+        "flag": "-device",
+        "value": "qemu-xhci,id=kiln-xhci,p2=8,p3=8,bus=kiln-rp0",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:disk0-file",
+        "flag": "-blockdev",
+        "value": "driver=file,node-name=disk0-file,filename=/var/lib/kiln/images/debian.qcow2,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:disk0-fmt",
+        "flag": "-blockdev",
+        "value": "driver=qcow2,node-name=disk0-fmt,file=disk0-file,cache.direct=on,cache.no-flush=off,discard=unmap,read-only=off",
+        "source": "kiln"
+      },
+      {
+        "id": "disk0",
+        "flag": "-device",
+        "value": "virtio-blk-pci,id=disk0,drive=disk0-fmt,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:disk1-file",
+        "flag": "-blockdev",
+        "value": "driver=file,node-name=disk1-file,filename=/srv/iso/debian-13.iso,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=ignore,read-only=on",
+        "source": "kiln"
+      },
+      {
+        "id": "blockdev:disk1-fmt",
+        "flag": "-blockdev",
+        "value": "driver=raw,node-name=disk1-fmt,file=disk1-file,cache.direct=on,cache.no-flush=off,discard=ignore,read-only=on",
+        "source": "kiln"
+      },
+      {
+        "id": "disk1",
+        "flag": "-device",
+        "value": "ide-cd,id=disk1,drive=disk1-fmt,bus=ide.0,bootindex=1",
+        "source": "kiln"
+      },
+      {
+        "id": "netdev:net0",
+        "flag": "-netdev",
+        "value": "user,id=net0",
+        "source": "kiln"
+      },
+      {
+        "id": "net0",
+        "flag": "-device",
+        "value": "virtio-net-pci,id=net0,netdev=net0,mac=fa:f1:16:f2:e8:12,bus=kiln-rp2",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-vga",
+        "flag": "-device",
+        "value": "virtio-vga,id=kiln-vga,bus=pcie.0,addr=0x1",
+        "source": "kiln"
+      },
+      {
+        "id": "kiln-tablet",
+        "flag": "-device",
+        "value": "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
+        "source": "kiln"
+      },
+      {
+        "id": "vnc",
+        "flag": "-vnc",
+        "value": "unix:/run/kiln/vms/debian/vnc.sock",
+        "source": "kiln"
+      }
+    ],
+    "argv": [
+      "/usr/bin/qemu-system-x86_64",
+      "-name",
+      "guest=debian,debug-threads=on",
+      "-S",
+      "-nodefaults",
+      "-no-user-config",
+      "-msg",
+      "timestamp=on",
+      "-display",
+      "none",
+      "-qmp",
+      "unix:/run/kiln/vms/debian/qmp.sock,server=on,wait=off",
+      "-uuid",
+      "443f2d7b-ba33-4a05-a5bf-475826252320",
+      "-smbios",
+      "type=1,serial=7E6K5EKWCU1H",
+      "-smbios",
+      "type=2,serial=R67AQ57NSCVH",
+      "-smbios",
+      "type=3,serial=7E6K5EKWCU1H",
+      "-rtc",
+      "base=utc",
+      "-blockdev",
+      "driver=file,node-name=kiln-fw-code,filename=/usr/share/edk2/x64/OVMF_CODE.4m.fd,read-only=on",
+      "-blockdev",
+      "driver=file,node-name=kiln-fw-vars,filename=/var/lib/kiln/vms/debian/OVMF_VARS.fd",
+      "-machine",
+      "q35,accel=kvm,vmport=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars",
+      "-cpu",
+      "host,migratable=off,invtsc=on,host-cache-info=on,l3-cache=off",
+      "-smp",
+      "4,sockets=1,cores=4,threads=1",
+      "-m",
+      "4096M",
+      "-object",
+      "memory-backend-ram,id=kiln-ram,size=4096M",
+      "-device",
+      "pcie-root-port,id=kiln-rp0,bus=pcie.0,chassis=1,port=0x10,addr=0x2.0,multifunction=on",
+      "-device",
+      "pcie-root-port,id=kiln-rp1,bus=pcie.0,chassis=2,port=0x11,addr=0x2.1",
+      "-device",
+      "pcie-root-port,id=kiln-rp2,bus=pcie.0,chassis=3,port=0x12,addr=0x2.2",
+      "-device",
+      "pcie-root-port,id=kiln-rp3,bus=pcie.0,chassis=4,port=0x13,addr=0x2.3",
+      "-device",
+      "pcie-root-port,id=kiln-rp4,bus=pcie.0,chassis=5,port=0x14,addr=0x2.4",
+      "-device",
+      "qemu-xhci,id=kiln-xhci,p2=8,p3=8,bus=kiln-rp0",
+      "-blockdev",
+      "driver=file,node-name=disk0-file,filename=/var/lib/kiln/images/debian.qcow2,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off",
+      "-blockdev",
+      "driver=qcow2,node-name=disk0-fmt,file=disk0-file,cache.direct=on,cache.no-flush=off,discard=unmap,read-only=off",
+      "-device",
+      "virtio-blk-pci,id=disk0,drive=disk0-fmt,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
+      "-blockdev",
+      "driver=file,node-name=disk1-file,filename=/srv/iso/debian-13.iso,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=ignore,read-only=on",
+      "-blockdev",
+      "driver=raw,node-name=disk1-fmt,file=disk1-file,cache.direct=on,cache.no-flush=off,discard=ignore,read-only=on",
+      "-device",
+      "ide-cd,id=disk1,drive=disk1-fmt,bus=ide.0,bootindex=1",
+      "-netdev",
+      "user,id=net0",
+      "-device",
+      "virtio-net-pci,id=net0,netdev=net0,mac=fa:f1:16:f2:e8:12,bus=kiln-rp2",
+      "-device",
+      "virtio-vga,id=kiln-vga,bus=pcie.0,addr=0x1",
+      "-device",
+      "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
+      "-vnc",
+      "unix:/run/kiln/vms/debian/vnc.sock"
+    ]
+  },
+  "helpers": [],
+  "prepare": [
+    {
+      "kind": "dir",
+      "path": "/var/lib/kiln/vms/debian",
+      "mode": "0700"
+    },
+    {
+      "kind": "dir",
+      "path": "/run/kiln/vms/debian",
+      "mode": "0700"
+    },
+    {
+      "kind": "copy_if_missing",
+      "from": "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+      "to": "/var/lib/kiln/vms/debian/OVMF_VARS.fd"
+    }
+  ],
+  "host_changes": [],
+  "placement": {
+    "vcpus": [
+      0,
+      4,
+      10,
+      12
+    ],
+    "emulator": "1-3,5-9,11,13-31",
+    "nice": null,
+    "l3_domains": 1
+  },
+  "identity": {
+    "uuid": "443f2d7b-ba33-4a05-a5bf-475826252320",
+    "serial": "7E6K5EKWCU1H",
+    "board_serial": "R67AQ57NSCVH",
+    "macs": {
+      "net0": "fa:f1:16:f2:e8:12"
+    },
+    "disk_serials": {
+      "disk0": "J1A6ZHPA0GFE6H4W"
+    },
+    "temporary": true
+  },
+  "plugins": [],
+  "notes": [
+    {
+      "level": "warn",
+      "code": "identity.no_seed",
+      "message": "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会自动生成种子",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "firmware.chosen",
+      "message": "固件：x64 UEFI for x86_64, 4MB FD（/usr/share/qemu/firmware/60-edk2-ovmf-x86_64-4m.json）",
+      "source": "kiln"
+    }
+  ]
+}

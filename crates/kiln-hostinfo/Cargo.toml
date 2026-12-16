@@ -1,0 +1,18 @@
+[package]
+name = "kiln-hostinfo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Read-only host probing: CPU topology, KVM, IOMMU, PCI and USB devices, firmware"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

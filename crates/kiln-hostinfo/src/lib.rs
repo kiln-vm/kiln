@@ -1,0 +1,520 @@
+//! Read-only host probing. Everything comes from `/proc`, `/sys`, `/dev`
+//! and QEMU's firmware descriptors, read under a configurable root so tests
+//! can point it at a fake tree. Nothing here needs root or changes the host.
+//!
+//! A missing or unreadable piece never fails the probe: the field is left
+//! empty and the reason is added to [`HostInfo::problems`].
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+mod firmware;
+
+pub use firmware::{FirmwareDescriptor, FirmwareInterface};
+
+/// What Kiln knows about the host.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct HostInfo {
+    pub cpu: CpuInfo,
+    pub memory: MemoryInfo,
+    pub kvm: KvmInfo,
+    pub iommu: IommuInfo,
+    pub pci: Vec<PciDevice>,
+    pub usb: Vec<UsbDevice>,
+    /// UEFI and BIOS images described by QEMU firmware descriptors, in
+    /// priority order.
+    pub firmware: Vec<FirmwareDescriptor>,
+    pub kernel: KernelInfo,
+    /// Bridges `qemu-bridge-helper` may attach to, from
+    /// `/etc/qemu/bridge.conf`; `*` stands for `allow all`.
+    pub bridge_allow: Vec<String>,
+    /// Pieces that could not be read, for diagnostics.
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuVendor {
+    Amd,
+    Intel,
+    #[default]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct CpuInfo {
+    pub vendor: CpuVendor,
+    pub model_name: String,
+    /// The CPU flags Kiln's decisions depend on (see [`INTERESTING_FLAGS`]).
+    pub flags: Vec<String>,
+    /// cpufreq scaling driver, e.g. `amd-pstate-epp`.
+    pub scaling_driver: Option<String>,
+    pub cpus: Vec<LogicalCpu>,
+}
+
+impl CpuInfo {
+    pub fn has_flag(&self, flag: &str) -> bool {
+        self.flags.iter().any(|f| f == flag)
+    }
+
+    pub fn cpu(&self, id: u32) -> Option<&LogicalCpu> {
+        self.cpus.iter().find(|c| c.id == id)
+    }
+}
+
+/// CPU flags recorded in [`CpuInfo::flags`].
+pub const INTERESTING_FLAGS: &[&str] = &[
+    "svm",
+    "vmx",
+    "topoext",
+    "constant_tsc",
+    "nonstop_tsc",
+    "x2apic",
+    "hypervisor",
+    "avx512f",
+    "pdpe1gb",
+];
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct LogicalCpu {
+    pub id: u32,
+    pub online: bool,
+    pub package: u32,
+    pub die: u32,
+    pub core: u32,
+    /// SMT siblings, this CPU included, in ascending order.
+    pub siblings: Vec<u32>,
+    /// CPUs sharing this CPU's last-level (L3) cache.
+    pub l3: Vec<u32>,
+    /// Preferred-core ranking from the firmware (higher is faster), if any.
+    pub rank: Option<u32>,
+    pub governor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct MemoryInfo {
+    pub total_mib: u64,
+    pub hugepages_2m_total: u64,
+    pub hugepages_2m_free: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct KvmInfo {
+    /// `/dev/kvm` exists.
+    pub available: bool,
+    /// `kvm_amd` or `kvm_intel`, when loaded.
+    pub module: Option<String>,
+    pub halt_poll_ns: Option<u64>,
+    /// AMD AVIC / Intel APICv enabled in the KVM module.
+    pub apicv: Option<bool>,
+    pub nested: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct IommuInfo {
+    /// The kernel has IOMMU groups, so VFIO passthrough is possible.
+    pub enabled: bool,
+    pub groups: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct PciDevice {
+    /// `0000:01:00.0`
+    pub address: String,
+    /// `0x10de`
+    pub vendor: String,
+    pub device: String,
+    pub subsystem_vendor: Option<String>,
+    pub subsystem_device: Option<String>,
+    /// `0x030000`
+    pub class: String,
+    pub driver: Option<String>,
+    pub iommu_group: Option<u32>,
+    /// The firmware used this device as the boot display.
+    pub boot_vga: bool,
+}
+
+impl PciDevice {
+    /// The base class byte: 0x03 display, 0x06 bridge, …
+    pub fn base_class(&self) -> Option<u8> {
+        let hex = self.class.trim_start_matches("0x");
+        (hex.len() == 6)
+            .then(|| u8::from_str_radix(&hex[..2], 16).ok())
+            .flatten()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct UsbDevice {
+    pub bus: u32,
+    pub device: u32,
+    /// Physical port path, e.g. `3-2.1`.
+    pub port_path: String,
+    /// `0x258a`
+    pub vendor: String,
+    pub product: String,
+    pub manufacturer_name: Option<String>,
+    pub product_name: Option<String>,
+    /// Link speed in Mbit/s.
+    pub speed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct KernelInfo {
+    pub release: String,
+    /// Command-line options that matter for VMs (isolcpus, nohz_full,
+    /// IOMMU, huge pages). The rest, such as the root device, is not kept.
+    pub cmdline: BTreeMap<String, String>,
+}
+
+/// Kernel command-line options recorded in [`KernelInfo::cmdline`].
+pub const INTERESTING_CMDLINE: &[&str] = &[
+    "isolcpus",
+    "nohz_full",
+    "rcu_nocbs",
+    "irqaffinity",
+    "iommu",
+    "amd_iommu",
+    "intel_iommu",
+    "vfio-pci.ids",
+    "hugepages",
+    "hugepagesz",
+    "default_hugepagesz",
+];
+
+/// Probes the host rooted at `root` (normally `/`).
+pub fn probe(root: &Path) -> HostInfo {
+    let mut p = Prober {
+        root: root.to_path_buf(),
+        problems: Vec::new(),
+    };
+    let info = HostInfo {
+        cpu: p.cpu(),
+        memory: p.memory(),
+        kvm: p.kvm(),
+        iommu: p.iommu(),
+        pci: p.pci(),
+        usb: p.usb(),
+        firmware: firmware::probe(root, &mut p.problems),
+        kernel: p.kernel(),
+        bridge_allow: p.bridge_allow(),
+        problems: Vec::new(),
+    };
+    HostInfo {
+        problems: p.problems,
+        ..info
+    }
+}
+
+/// Parses the kernel's CPU list notation, `0-3,8`.
+pub fn parse_cpulist(s: &str) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    for part in s.trim().split(',').filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        if a > b || b > 65535 {
+            return None;
+        }
+        out.extend(a..=b);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
+struct Prober {
+    root: PathBuf,
+    problems: Vec<String>,
+}
+
+impl Prober {
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel.trim_start_matches('/'))
+    }
+
+    /// Reads a file that may legitimately be missing.
+    fn read_opt(&self, rel: impl AsRef<Path>) -> Option<String> {
+        let path = self
+            .root
+            .join(rel.as_ref().strip_prefix("/").unwrap_or(rel.as_ref()));
+        fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    }
+
+    /// Reads a file that should exist; notes a problem when it does not.
+    fn read_req(&mut self, rel: &str) -> Option<String> {
+        match fs::read_to_string(self.path(rel)) {
+            Ok(s) => Some(s.trim().to_string()),
+            Err(e) => {
+                self.problems.push(format!("{rel}: {e}"));
+                None
+            }
+        }
+    }
+
+    fn link_name(&self, rel: impl AsRef<Path>) -> Option<String> {
+        let path = self
+            .root
+            .join(rel.as_ref().strip_prefix("/").unwrap_or(rel.as_ref()));
+        fs::read_link(path)
+            .ok()?
+            .file_name()?
+            .to_str()
+            .map(str::to_string)
+    }
+
+    fn list_dir(&self, rel: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.path(rel))
+            .map(|rd| {
+                rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn cpu(&mut self) -> CpuInfo {
+        let mut info = CpuInfo::default();
+        if let Some(cpuinfo) = self.read_req("/proc/cpuinfo") {
+            // The first processor block describes the CPU model.
+            for line in cpuinfo.lines().take_while(|l| !l.trim().is_empty()) {
+                let Some((k, v)) = line.split_once(':') else {
+                    continue;
+                };
+                match k.trim() {
+                    "vendor_id" => {
+                        info.vendor = match v.trim() {
+                            "AuthenticAMD" => CpuVendor::Amd,
+                            "GenuineIntel" => CpuVendor::Intel,
+                            _ => CpuVendor::Other,
+                        }
+                    }
+                    "model name" => info.model_name = v.trim().to_string(),
+                    "flags" => {
+                        info.flags = v
+                            .split_whitespace()
+                            .filter(|f| INTERESTING_FLAGS.contains(f))
+                            .map(str::to_string)
+                            .collect()
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let base = "/sys/devices/system/cpu";
+        info.scaling_driver = self.read_opt(format!("{base}/cpu0/cpufreq/scaling_driver"));
+        let online = self
+            .read_opt(format!("{base}/online"))
+            .and_then(|s| parse_cpulist(&s))
+            .unwrap_or_default();
+        let mut ids: Vec<u32> = self
+            .list_dir(base)
+            .iter()
+            .filter_map(|n| n.strip_prefix("cpu")?.parse().ok())
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            let dir = format!("{base}/cpu{id}");
+            let num = |p: &Prober, f: &str| {
+                p.read_opt(format!("{dir}/topology/{f}"))
+                    .and_then(|s| s.parse().ok())
+            };
+            let siblings = self
+                .read_opt(format!("{dir}/topology/thread_siblings_list"))
+                .and_then(|s| parse_cpulist(&s))
+                .unwrap_or_else(|| vec![id]);
+            let l3 = self.l3_of(&dir).unwrap_or_default();
+            let rank = self
+                .read_opt(format!("{dir}/cpufreq/amd_pstate_prefcore_ranking"))
+                .or_else(|| self.read_opt(format!("{dir}/acpi_cppc/highest_perf")))
+                .and_then(|s| s.parse().ok());
+            info.cpus.push(LogicalCpu {
+                id,
+                online: online.contains(&id),
+                package: num(self, "physical_package_id").unwrap_or(0),
+                die: num(self, "die_id").unwrap_or(0),
+                core: num(self, "core_id").unwrap_or(id),
+                siblings,
+                l3,
+                rank,
+                governor: self.read_opt(format!("{dir}/cpufreq/scaling_governor")),
+            });
+        }
+        if info.cpus.is_empty() {
+            self.problems.push(format!("{base}: no CPUs found"));
+        }
+        info
+    }
+
+    fn l3_of(&self, cpu_dir: &str) -> Option<Vec<u32>> {
+        for idx in self.list_dir(&format!("{cpu_dir}/cache")) {
+            if !idx.starts_with("index") {
+                continue;
+            }
+            let d = format!("{cpu_dir}/cache/{idx}");
+            if self.read_opt(format!("{d}/level")).as_deref() == Some("3") {
+                return self
+                    .read_opt(format!("{d}/shared_cpu_list"))
+                    .and_then(|s| parse_cpulist(&s));
+            }
+        }
+        None
+    }
+
+    fn memory(&mut self) -> MemoryInfo {
+        let total_kib = self
+            .read_req("/proc/meminfo")
+            .and_then(|m| {
+                m.lines()
+                    .find_map(|l| l.strip_prefix("MemTotal:"))
+                    .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            })
+            .unwrap_or(0);
+        let hp = "/sys/kernel/mm/hugepages/hugepages-2048kB";
+        let n = |p: &Prober, f: &str| {
+            p.read_opt(format!("{hp}/{f}"))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        };
+        MemoryInfo {
+            total_mib: total_kib / 1024,
+            hugepages_2m_total: n(self, "nr_hugepages"),
+            hugepages_2m_free: n(self, "free_hugepages"),
+        }
+    }
+
+    fn kvm(&mut self) -> KvmInfo {
+        let module = ["kvm_amd", "kvm_intel"]
+            .into_iter()
+            .find(|m| self.path(&format!("/sys/module/{m}")).is_dir())
+            .map(str::to_string);
+        let flag = |s: String| matches!(s.as_str(), "Y" | "y" | "1");
+        let (apicv, nested) = match module.as_deref() {
+            Some(m) => {
+                let apicv_param = if m == "kvm_amd" {
+                    "avic"
+                } else {
+                    "enable_apicv"
+                };
+                (
+                    self.read_opt(format!("/sys/module/{m}/parameters/{apicv_param}"))
+                        .map(flag),
+                    self.read_opt(format!("/sys/module/{m}/parameters/nested"))
+                        .map(flag),
+                )
+            }
+            None => (None, None),
+        };
+        KvmInfo {
+            available: self.path("/dev/kvm").exists(),
+            module,
+            halt_poll_ns: self
+                .read_opt("/sys/module/kvm/parameters/halt_poll_ns")
+                .and_then(|s| s.parse().ok()),
+            apicv,
+            nested,
+        }
+    }
+
+    fn iommu(&mut self) -> IommuInfo {
+        let groups = self.list_dir("/sys/kernel/iommu_groups").len() as u32;
+        IommuInfo {
+            enabled: groups > 0,
+            groups,
+        }
+    }
+
+    fn pci(&mut self) -> Vec<PciDevice> {
+        let base = "/sys/bus/pci/devices";
+        self.list_dir(base)
+            .into_iter()
+            .map(|addr| {
+                let d = format!("{base}/{addr}");
+                let f = |p: &Prober, n: &str| p.read_opt(format!("{d}/{n}"));
+                PciDevice {
+                    vendor: f(self, "vendor").unwrap_or_default(),
+                    device: f(self, "device").unwrap_or_default(),
+                    subsystem_vendor: f(self, "subsystem_vendor"),
+                    subsystem_device: f(self, "subsystem_device"),
+                    class: f(self, "class").unwrap_or_default(),
+                    driver: self.link_name(format!("{d}/driver")),
+                    iommu_group: self
+                        .link_name(format!("{d}/iommu_group"))
+                        .and_then(|g| g.parse().ok()),
+                    boot_vga: f(self, "boot_vga").as_deref() == Some("1"),
+                    address: addr,
+                }
+            })
+            .collect()
+    }
+
+    fn usb(&mut self) -> Vec<UsbDevice> {
+        let base = "/sys/bus/usb/devices";
+        let mut out: Vec<UsbDevice> = self
+            .list_dir(base)
+            .into_iter()
+            // Interfaces (`3-1:1.0`) and root hubs (`usb3`) are not devices
+            // one would pass through.
+            .filter(|n| !n.contains(':') && !n.starts_with("usb"))
+            .filter_map(|port| {
+                let d = format!("{base}/{port}");
+                let f = |p: &Prober, n: &str| p.read_opt(format!("{d}/{n}"));
+                Some(UsbDevice {
+                    bus: f(self, "busnum")?.parse().ok()?,
+                    device: f(self, "devnum")?.parse().ok()?,
+                    vendor: format!("0x{}", f(self, "idVendor")?),
+                    product: format!("0x{}", f(self, "idProduct")?),
+                    manufacturer_name: f(self, "manufacturer"),
+                    product_name: f(self, "product"),
+                    speed: f(self, "speed"),
+                    port_path: port,
+                })
+            })
+            .collect();
+        out.sort_by_key(|u| (u.bus, u.device));
+        out
+    }
+
+    fn kernel(&mut self) -> KernelInfo {
+        let release = self
+            .read_req("/proc/sys/kernel/osrelease")
+            .unwrap_or_default();
+        let cmdline = self
+            .read_opt("/proc/cmdline")
+            .map(|c| {
+                c.split_whitespace()
+                    .filter_map(|opt| {
+                        let (k, v) = opt.split_once('=').unwrap_or((opt, ""));
+                        INTERESTING_CMDLINE
+                            .contains(&k)
+                            .then(|| (k.to_string(), v.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        KernelInfo { release, cmdline }
+    }
+
+    fn bridge_allow(&mut self) -> Vec<String> {
+        let Some(conf) = self.read_opt("/etc/qemu/bridge.conf") else {
+            return Vec::new();
+        };
+        conf.lines()
+            .filter_map(|l| l.split('#').next()?.trim().strip_prefix("allow "))
+            .map(|b| {
+                if b.trim() == "all" {
+                    "*".to_string()
+                } else {
+                    b.trim().to_string()
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

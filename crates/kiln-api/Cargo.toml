@@ -7,6 +7,9 @@ publish.workspace = true
 description = "Wire types shared by kilnd, kiln-gateway and the kiln CLI"
 
 [dependencies]
+kiln-hostinfo.workspace = true
+kiln-plan.workspace = true
+kiln-spec.workspace = true
 serde.workspace = true
 utoipa.workspace = true
 

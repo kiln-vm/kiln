@@ -1,0 +1,23 @@
+# 最小的 Linux 虚拟机：其余全用默认值，还没有身份种子。
+schema = 1
+name = "debian"
+
+[guest]
+os = "linux"
+
+[cpu]
+cores = 4
+
+[memory]
+size = "4G"
+
+[[disk]]
+path = "/var/lib/kiln/images/debian.qcow2"
+
+[[disk]]
+path = "/srv/iso/debian-13.iso"
+media = "cdrom"
+boot = 1
+
+[[network]]
+mode = "user"
