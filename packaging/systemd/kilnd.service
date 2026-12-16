@@ -1,0 +1,16 @@
+[Unit]
+Description=Kiln virtual machine daemon
+Documentation=https://github.com/Renolis-Lyle/kiln
+Requires=kilnd.socket
+After=kilnd.socket
+
+[Service]
+ExecStart=/usr/bin/kilnd
+StateDirectory=kiln
+StateDirectoryMode=0700
+# kilnd needs root for VFIO, cgroups and QEMU. The sandbox is tightened in
+# milestone M5, once the exact set of paths it touches is known.
+
+[Install]
+Also=kilnd.socket
+WantedBy=multi-user.target

@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f6f4, #0d0e10);
+  --sf: light-dark(#ffffff, #16171b);
+  --ln: light-dark(#e3e3de, #25262c);
+  --ln2: light-dark(#d2d2cc, #34353d);
+  --tx: light-dark(#16161a, #ececee);
+  --tx2: light-dark(#505158, #a6a7ae);
+  --ac: light-dark(#c2410c, #fb8a50);
+  --ok: light-dark(#157f3b, #56d68a);
+  --er: light-dark(#b42318, #ff8a80);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--tx);
+  font: 13px/1.55 Inter, "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.card { width: min(420px, 100%); background: var(--sf); border: 1px solid var(--ln); border-radius: 12px; padding: 22px 24px 24px; }
+.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.mark { width: 26px; height: 26px; border-radius: 7px; background: var(--ac); display: grid; place-items: center; }
+.name { font-weight: 700; font-size: 15px; }
+.chip { margin-left: auto; font-size: 11px; color: var(--tx2); border: 1px solid var(--ln2); border-radius: 5px; padding: 0 5px; }
+h1 { font-size: 17px; font-weight: 650; margin: 0 0 6px; }
+.muted { color: var(--tx2); margin: 0 0 16px; }
+code { font-size: 12px; background: light-dark(#f1f1ee, #1f2026); border-radius: 4px; padding: 1px 4px; }
+form { display: grid; gap: 8px; }
+label { font-size: 12px; font-weight: 500; color: var(--tx2); }
+input { height: 36px; padding: 0 10px; border: 1px solid var(--ln2); border-radius: 8px; background: var(--bg); color: var(--tx); font: inherit; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--ac); outline-offset: 1px; }
+button { height: 36px; border: 0; border-radius: 8px; background: var(--tx); color: var(--sf); font: inherit; font-weight: 600; cursor: pointer; }
+button.ghost { background: transparent; color: var(--tx); border: 1px solid var(--ln2); padding: 0 14px; }
+.error { color: var(--er); margin: 0; min-height: 1.5em; font-size: 12px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 12px 0 18px; font-size: 12px; }
+dt { color: var(--tx2); }
+dd { margin: 0; }
+.ok { color: var(--ok); }
+.bad { color: var(--er); }

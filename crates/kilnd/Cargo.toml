@@ -1,0 +1,26 @@
+[package]
+name = "kilnd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+kiln-api = { version = "0.0.1", path = "../kiln-api" }
+nix = { version = "0.32.0", features = ["user", "fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+utoipa = "6.0.0"
+
+[dev-dependencies]
+kiln-client = { path = "../kiln-client" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

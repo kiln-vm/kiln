@@ -1,0 +1,35 @@
+[package]
+name = "kiln-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+getrandom = "0.4.4"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+kiln-api = { version = "0.0.1", path = "../kiln-api" }
+kiln-client = { version = "0.0.1", path = "../kiln-client" }
+nix = { version = "0.32.0", features = ["user"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+kilnd = { path = "../kilnd" }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true

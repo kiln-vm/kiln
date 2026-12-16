@@ -1,0 +1,14 @@
+# User unit: install to ~/.config/systemd/user/ (or /usr/lib/systemd/user/)
+# and enable with `systemctl --user enable --now kiln-gateway`.
+[Unit]
+Description=Kiln web gateway
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/kiln-gateway
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

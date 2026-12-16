@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiln</title>
+<link rel="stylesheet" href="/kiln.css">
+<script src="/kiln.js" defer></script>
+</head>
+<body>
+<main class="card">
+  <header class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v-8a7 7 0 0 1 14 0v8M3 20h18M12 17c-1.6-1-1.6-3.2 0-4.8 1.6 1.6 1.6 3.8 0 4.8z"/></svg>
+    </span>
+    <span class="name">Kiln</span>
+    <span class="chip mono">M0</span>
+  </header>
+
+  <section id="login" hidden>
+    <h1>登录网关</h1>
+    <p class="muted">在终端运行 <code class="mono">kiln-gateway login-url</code>，打开它给出的链接即可自动登录；也可以把令牌粘贴到这里。</p>
+    <form id="login-form">
+      <label for="token">令牌</label>
+      <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required>
+      <button type="submit">登录</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <section id="status" hidden>
+    <h1>守护进程状态</h1>
+    <dl class="mono">
+      <dt>kilnd</dt><dd id="s-health">…</dd>
+      <dt>版本</dt><dd id="s-version">…</dd>
+      <dt>调用者</dt><dd id="s-peer">…</dd>
+    </dl>
+    <p class="muted">这是网关自带的临时页面；完整的控制台界面完成后会替代它。</p>
+    <button id="logout" type="button" class="ghost">退出登录</button>
+  </section>
+</main>
+</body>
+</html>

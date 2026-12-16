@@ -1,0 +1,187 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kiln daemon API",
+    "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
+    "version": "0.0.1"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "daemon"
+        ],
+        "summary": "Liveness check.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "The daemon is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/version": {
+      "get": {
+        "tags": [
+          "daemon"
+        ],
+        "summary": "Daemon and API version.",
+        "operationId": "version",
+        "responses": {
+          "200": {
+            "description": "Version information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/whoami": {
+      "get": {
+        "tags": [
+          "daemon"
+        ],
+        "summary": "The caller, as identified by the socket's peer credentials.",
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "description": "The calling peer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Peer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The peer is not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "Body of every error response, from the daemon and the gateway alike.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable code such as `forbidden` or `not_found`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable explanation."
+          }
+        }
+      },
+      "AuthReason": {
+        "type": "string",
+        "description": "Why the daemon accepted a caller.",
+        "enum": [
+          "root",
+          "daemon_user",
+          "allowed_user",
+          "group"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "description": "Answer of `GET /v1/health`.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus"
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "string",
+        "enum": [
+          "ok"
+        ]
+      },
+      "Peer": {
+        "type": "object",
+        "description": "Answer of `GET /v1/whoami`: who the daemon believes is calling, read from\nthe socket's peer credentials (`SO_PEERCRED`), never from the request.",
+        "required": [
+          "uid",
+          "gid",
+          "authorized_by"
+        ],
+        "properties": {
+          "authorized_by": {
+            "$ref": "#/components/schemas/AuthReason"
+          },
+          "gid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "VersionInfo": {
+        "type": "object",
+        "description": "Answer of `GET /v1/version`.",
+        "required": [
+          "name",
+          "version",
+          "api_version"
+        ],
+        "properties": {
+          "api_version": {
+            "type": "string",
+            "description": "The API version segment, e.g. `v1`."
+          },
+          "name": {
+            "type": "string",
+            "description": "Always `kilnd`."
+          },
+          "version": {
+            "type": "string",
+            "description": "The daemon's crate version."
+          }
+        }
+      }
+    }
+  }
+}
