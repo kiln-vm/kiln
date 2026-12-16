@@ -438,7 +438,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kiln-api"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-client"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-gateway"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -481,8 +481,6 @@ dependencies = [
  "clap",
  "getrandom",
  "http-body-util",
- "hyper",
- "hyper-util",
  "kiln-api",
  "kiln-client",
  "kilnd",
@@ -500,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "kilnd"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -508,7 +506,6 @@ dependencies = [
  "kiln-api",
  "kiln-client",
  "nix",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1160,6 +1157,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "xtask"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "kilnd",
 ]
 
 [[package]]

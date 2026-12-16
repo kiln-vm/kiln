@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "paths": {
     "/v1/health": {

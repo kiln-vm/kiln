@@ -34,6 +34,15 @@ impl utoipa::Modify for NoLicense {
     }
 }
 
+/// The OpenAPI document as committed in `api/openapi.json`: pretty JSON
+/// with a trailing newline. `cargo xtask codegen` writes it.
+pub fn openapi_json() -> String {
+    ApiDoc::openapi()
+        .to_pretty_json()
+        .expect("the OpenAPI document always serializes")
+        + "\n"
+}
+
 /// Builds the router. Every request first passes the peer check.
 pub fn router() -> Router {
     Router::new()

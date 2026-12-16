@@ -1,0 +1,3 @@
+[alias]
+# Project tasks, see crates/xtask.
+xtask = "run --package xtask --quiet --"

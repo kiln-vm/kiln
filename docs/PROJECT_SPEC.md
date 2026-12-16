@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.0.1**（里程碑 M0：骨架）
+当前版本：**v0.0.2**（里程碑 M0：骨架）
 
 ---
 
@@ -23,7 +23,9 @@
 | API 描述 | utoipa 6，生成 OpenAPI 3.1（`api/openapi.json`） |
 | 系统调用 | nix（用户组、chown、fcntl） |
 | 网关静态资源 | rust-embed，编译时嵌入 |
-| CI | GitHub Actions：格式检查、clippy、测试、最低版本编译检查 |
+| 工程规范 | 依赖版本统一写在根 `Cargo.toml` 的 `[workspace.dependencies]`；`rustfmt.toml`（edition 2024，行宽 100）；`.editorconfig`（Rust 4 空格，其余 2 空格，LF，文件末尾换行） |
+| 生成文件 | `cargo xtask codegen` 生成 `api/openapi.json`（`--check` 只检查不写入） |
+| CI | GitHub Actions：格式检查、clippy、测试、生成文件是否最新（`cargo xtask codegen` 后 `git diff --exit-code`）、Rust 1.88 编译检查 |
 
 ## 3. 组件
 
@@ -34,6 +36,7 @@
 | `crates/kiln-cli` | `kiln` | 普通用户 | 命令行，直连 kilnd 的 socket |
 | `crates/kiln-client` | 库 | — | Unix socket 上的 HTTP 客户端，CLI 与网关共用 |
 | `crates/kiln-api` | 库 | — | 三方共用的数据类型 |
+| `crates/xtask` | `cargo xtask` | — | 项目任务（目前只有 `codegen`） |
 
 ```text
 浏览器 ──HTTP 127.0.0.1:8730──▶ kiln-gateway（普通用户）
@@ -81,6 +84,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 6. kiln（命令行）
 
+- 源码在 `crates/kiln-cli`，生成的可执行文件名为 `kiln`。
 - 子命令：`status`（健康状态 + 版本 + 调用者身份）、`version`、`whoami`。
 - 通用参数：`--socket`（或环境变量 `KILN_SOCKET`）、`--json`。
 - 连接失败时给出原因提示：socket 不存在、没有权限（需要加入 `kiln` 组）、socket 已失效。
@@ -94,7 +98,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
 | 其他路径 | 404 `{"code":"not_found","message":…}` |
 
-所有错误的格式都是 `{"code","message"}`。`api/openapi.json` 由代码生成；它与代码不一致时，测试会失败。
+所有错误的格式都是 `{"code","message"}`。`api/openapi.json` 由 `cargo xtask codegen` 从代码生成；它与代码不一致时，测试和 CI 都会失败。
 
 ## 8. 文件与路径
 

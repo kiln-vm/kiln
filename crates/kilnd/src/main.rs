@@ -5,7 +5,6 @@ use clap::{Parser, Subcommand};
 use kilnd::listener::{self, PeerListener, SocketOrigin};
 use kilnd::policy::AccessPolicy;
 use tracing_subscriber::EnvFilter;
-use utoipa::OpenApi;
 
 /// The Kiln daemon. Runs as root and serves its API on a Unix socket.
 #[derive(Parser)]
@@ -50,7 +49,7 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     if let Some(Command::Openapi) = args.command {
-        println!("{}", kilnd::api::ApiDoc::openapi().to_pretty_json()?);
+        print!("{}", kilnd::api::openapi_json());
         return Ok(());
     }
 
