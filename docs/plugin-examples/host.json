@@ -1,0 +1,333 @@
+{
+  "cpu": {
+    "vendor": "amd",
+    "model_name": "AMD Ryzen (example host, 4 cores / 8 threads)",
+    "flags": [
+      "pdpe1gb",
+      "constant_tsc",
+      "nonstop_tsc",
+      "x2apic",
+      "svm",
+      "topoext",
+      "avx512f"
+    ],
+    "scaling_driver": "amd-pstate-epp",
+    "cpus": [
+      {
+        "id": 0,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 0,
+        "siblings": [
+          0,
+          1
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 236,
+        "governor": "performance"
+      },
+      {
+        "id": 1,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 0,
+        "siblings": [
+          0,
+          1
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 236,
+        "governor": "performance"
+      },
+      {
+        "id": 2,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 1,
+        "siblings": [
+          2,
+          3
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 221,
+        "governor": "performance"
+      },
+      {
+        "id": 3,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 1,
+        "siblings": [
+          2,
+          3
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 221,
+        "governor": "performance"
+      },
+      {
+        "id": 4,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 2,
+        "siblings": [
+          4,
+          5
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 236,
+        "governor": "performance"
+      },
+      {
+        "id": 5,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 2,
+        "siblings": [
+          4,
+          5
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 236,
+        "governor": "performance"
+      },
+      {
+        "id": 6,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 3,
+        "siblings": [
+          6,
+          7
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 211,
+        "governor": "performance"
+      },
+      {
+        "id": 7,
+        "online": true,
+        "package": 0,
+        "die": 0,
+        "core": 3,
+        "siblings": [
+          6,
+          7
+        ],
+        "l3": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "rank": 211,
+        "governor": "performance"
+      }
+    ]
+  },
+  "memory": {
+    "total_mib": 16384,
+    "hugepages_2m_total": 0,
+    "hugepages_2m_free": 0
+  },
+  "kvm": {
+    "available": true,
+    "module": "kvm_amd",
+    "halt_poll_ns": 50000,
+    "apicv": true,
+    "nested": true
+  },
+  "iommu": {
+    "enabled": true,
+    "groups": 2
+  },
+  "pci": [
+    {
+      "address": "0000:00:00.0",
+      "vendor": "0x1022",
+      "device": "0x14d8",
+      "subsystem_vendor": "0x17aa",
+      "subsystem_device": "0x3801",
+      "class": "0x060000",
+      "driver": null,
+      "iommu_group": null,
+      "boot_vga": false
+    },
+    {
+      "address": "0000:01:00.0",
+      "vendor": "0x10de",
+      "device": "0x28e0",
+      "subsystem_vendor": "0x17aa",
+      "subsystem_device": "0x3c51",
+      "class": "0x030000",
+      "driver": "vfio-pci",
+      "iommu_group": 13,
+      "boot_vga": false
+    },
+    {
+      "address": "0000:01:00.1",
+      "vendor": "0x10de",
+      "device": "0x22be",
+      "subsystem_vendor": "0xffff",
+      "subsystem_device": "0xffff",
+      "class": "0x040300",
+      "driver": "vfio-pci",
+      "iommu_group": 13,
+      "boot_vga": false
+    },
+    {
+      "address": "0000:04:00.0",
+      "vendor": "0x10ec",
+      "device": "0x8168",
+      "subsystem_vendor": "0x17aa",
+      "subsystem_device": "0x3954",
+      "class": "0x020000",
+      "driver": "r8169",
+      "iommu_group": 16,
+      "boot_vga": false
+    }
+  ],
+  "usb": [
+    {
+      "bus": 3,
+      "device": 2,
+      "port_path": "3-1",
+      "vendor": "0x3554",
+      "product": "0xfa09",
+      "manufacturer_name": "CX",
+      "product_name": "2.4G Wireless Receiver",
+      "speed": "12"
+    },
+    {
+      "bus": 3,
+      "device": 3,
+      "port_path": "3-2",
+      "vendor": "0x0bda",
+      "product": "0x5411",
+      "manufacturer_name": "Generic",
+      "product_name": "USB2.1 Hub",
+      "speed": "480"
+    }
+  ],
+  "firmware": [
+    {
+      "descriptor": "/usr/share/qemu/firmware/50-edk2-ovmf-x86_64-secure-4m.json",
+      "description": "x64 UEFI for x86_64, with Secure Boot and SMM, 4MB FD",
+      "interface": "uefi",
+      "device": "flash",
+      "executable": "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd",
+      "nvram_template": "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+      "machines": [
+        "pc-q35-*"
+      ],
+      "features": [
+        "acpi-s3",
+        "acpi-s4",
+        "amd-sev",
+        "requires-smm",
+        "secure-boot",
+        "verbose-dynamic"
+      ]
+    },
+    {
+      "descriptor": "/usr/share/qemu/firmware/60-edk2-ovmf-x86_64-4m.json",
+      "description": "x64 UEFI for x86_64, 4MB FD",
+      "interface": "uefi",
+      "device": "flash",
+      "executable": "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+      "nvram_template": "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+      "machines": [
+        "pc-i440fx-*",
+        "pc-q35-*"
+      ],
+      "features": [
+        "acpi-s3",
+        "acpi-s4",
+        "amd-sev",
+        "verbose-dynamic"
+      ]
+    }
+  ],
+  "kernel": {
+    "release": "7.3.8-1-cachyos-deckify",
+    "cmdline": {}
+  },
+  "bridge_allow": [
+    "virbr0"
+  ],
+  "problems": []
+}

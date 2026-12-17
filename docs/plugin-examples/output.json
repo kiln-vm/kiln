@@ -1,0 +1,440 @@
+{
+  "plan": {
+    "plan_version": 1,
+    "vm": "line3-hmi",
+    "ok": true,
+    "qemu": {
+      "binary": "/usr/bin/qemu-system-x86_64",
+      "args": [
+        {
+          "id": "name",
+          "flag": "-name",
+          "value": "guest=line3-hmi,debug-threads=on",
+          "source": "kiln"
+        },
+        {
+          "id": "S",
+          "flag": "-S",
+          "source": "kiln"
+        },
+        {
+          "id": "nodefaults",
+          "flag": "-nodefaults",
+          "source": "kiln"
+        },
+        {
+          "id": "no-user-config",
+          "flag": "-no-user-config",
+          "source": "kiln"
+        },
+        {
+          "id": "msg",
+          "flag": "-msg",
+          "value": "timestamp=on",
+          "source": "kiln"
+        },
+        {
+          "id": "display",
+          "flag": "-display",
+          "value": "none",
+          "source": "kiln"
+        },
+        {
+          "id": "qmp",
+          "flag": "-qmp",
+          "value": "unix:/run/kiln/vms/line3-hmi/qmp.sock,server=on,wait=off",
+          "source": "kiln"
+        },
+        {
+          "id": "uuid",
+          "flag": "-uuid",
+          "value": "ebe05565-5cb7-4483-b0da-342556956b6a",
+          "source": "kiln"
+        },
+        {
+          "id": "smbios-type1",
+          "flag": "-smbios",
+          "value": "type=1,serial=NTSDEDLK68J5",
+          "source": "kiln"
+        },
+        {
+          "id": "smbios-type2",
+          "flag": "-smbios",
+          "value": "type=2,serial=76KZ25970FKN,asset=LINE3-HMI-01",
+          "source": "kiln"
+        },
+        {
+          "id": "smbios-type3",
+          "flag": "-smbios",
+          "value": "type=3,serial=NTSDEDLK68J5,asset=LINE3-HMI-01",
+          "source": "kiln"
+        },
+        {
+          "id": "rtc",
+          "flag": "-rtc",
+          "value": "base=localtime,driftfix=slew",
+          "source": "kiln"
+        },
+        {
+          "id": "global:kvm-pit.lost_tick_policy",
+          "flag": "-global",
+          "value": "kvm-pit.lost_tick_policy=discard",
+          "source": "kiln"
+        },
+        {
+          "id": "global:ICH9-LPC.disable_s3",
+          "flag": "-global",
+          "value": "ICH9-LPC.disable_s3=1",
+          "source": "kiln"
+        },
+        {
+          "id": "global:ICH9-LPC.disable_s4",
+          "flag": "-global",
+          "value": "ICH9-LPC.disable_s4=1",
+          "source": "kiln"
+        },
+        {
+          "id": "blockdev:kiln-fw-code",
+          "flag": "-blockdev",
+          "value": "driver=file,node-name=kiln-fw-code,filename=/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd,read-only=on",
+          "source": "kiln"
+        },
+        {
+          "id": "blockdev:kiln-fw-vars",
+          "flag": "-blockdev",
+          "value": "driver=file,node-name=kiln-fw-vars,filename=/var/lib/kiln/vms/line3-hmi/OVMF_VARS.fd",
+          "source": "kiln"
+        },
+        {
+          "id": "global:cfi.pflash01.secure",
+          "flag": "-global",
+          "value": "driver=cfi.pflash01,property=secure,value=on",
+          "source": "kiln"
+        },
+        {
+          "id": "machine",
+          "flag": "-machine",
+          "value": "q35,accel=kvm,smm=on,vmport=off,hpet=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars",
+          "source": "kiln"
+        },
+        {
+          "id": "cpu",
+          "flag": "-cpu",
+          "value": "host,migratable=off,topoext=on,invtsc=on,host-cache-info=on,l3-cache=off,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
+          "source": "kiln"
+        },
+        {
+          "id": "smp",
+          "flag": "-smp",
+          "value": "4,sockets=1,cores=2,threads=2",
+          "source": "kiln"
+        },
+        {
+          "id": "m",
+          "flag": "-m",
+          "value": "8192M",
+          "source": "kiln"
+        },
+        {
+          "id": "object:kiln-ram",
+          "flag": "-object",
+          "value": "memory-backend-ram,id=kiln-ram,size=8192M,prealloc=on",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-rp0",
+          "flag": "-device",
+          "value": "pcie-root-port,id=kiln-rp0,bus=pcie.0,chassis=1,port=0x10,addr=0x2.0,multifunction=on",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-rp1",
+          "flag": "-device",
+          "value": "pcie-root-port,id=kiln-rp1,bus=pcie.0,chassis=2,port=0x11,addr=0x2.1",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-rp2",
+          "flag": "-device",
+          "value": "pcie-root-port,id=kiln-rp2,bus=pcie.0,chassis=3,port=0x12,addr=0x2.2",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-rp3",
+          "flag": "-device",
+          "value": "pcie-root-port,id=kiln-rp3,bus=pcie.0,chassis=4,port=0x13,addr=0x2.3",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-rp4",
+          "flag": "-device",
+          "value": "pcie-root-port,id=kiln-rp4,bus=pcie.0,chassis=5,port=0x14,addr=0x2.4",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-xhci",
+          "flag": "-device",
+          "value": "qemu-xhci,id=kiln-xhci,p2=8,p3=8,bus=kiln-rp0",
+          "source": "kiln"
+        },
+        {
+          "id": "blockdev:disk0-file",
+          "flag": "-blockdev",
+          "value": "driver=file,node-name=disk0-file,filename=/var/lib/kiln/images/line3-hmi.qcow2,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off",
+          "source": "kiln"
+        },
+        {
+          "id": "blockdev:disk0-fmt",
+          "flag": "-blockdev",
+          "value": "driver=qcow2,node-name=disk0-fmt,file=disk0-file,cache.direct=on,cache.no-flush=off,discard=unmap,read-only=off",
+          "source": "kiln"
+        },
+        {
+          "id": "disk0",
+          "flag": "-device",
+          "value": "nvme,id=disk0,drive=disk0-fmt,serial=9ZSSRY4NMN3HW1FF,bus=kiln-rp1,bootindex=1",
+          "source": "kiln"
+        },
+        {
+          "id": "netdev:net0",
+          "flag": "-netdev",
+          "value": "user,id=net0,hostfwd=tcp:127.0.0.1:3389-:3389",
+          "source": "kiln"
+        },
+        {
+          "id": "net0",
+          "flag": "-device",
+          "value": "e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2",
+          "source": "kiln"
+        },
+        {
+          "id": "chardev:kiln-tpm",
+          "flag": "-chardev",
+          "value": "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/swtpm.sock",
+          "source": "kiln"
+        },
+        {
+          "id": "tpmdev:kiln-tpm0",
+          "flag": "-tpmdev",
+          "value": "emulator,id=kiln-tpm0,chardev=kiln-tpm",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-tpm-crb",
+          "flag": "-device",
+          "value": "tpm-crb,id=kiln-tpm-crb,tpmdev=kiln-tpm0",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-vga",
+          "flag": "-device",
+          "value": "VGA,id=kiln-vga,vgamem_mb=32,bus=pcie.0,addr=0x1",
+          "source": "kiln"
+        },
+        {
+          "id": "kiln-tablet",
+          "flag": "-device",
+          "value": "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
+          "source": "kiln"
+        },
+        {
+          "id": "vnc",
+          "flag": "-vnc",
+          "value": "unix:/run/kiln/vms/line3-hmi/vnc.sock",
+          "source": "kiln"
+        }
+      ],
+      "argv": [
+        "/usr/bin/qemu-system-x86_64",
+        "-name",
+        "guest=line3-hmi,debug-threads=on",
+        "-S",
+        "-nodefaults",
+        "-no-user-config",
+        "-msg",
+        "timestamp=on",
+        "-display",
+        "none",
+        "-qmp",
+        "unix:/run/kiln/vms/line3-hmi/qmp.sock,server=on,wait=off",
+        "-uuid",
+        "ebe05565-5cb7-4483-b0da-342556956b6a",
+        "-smbios",
+        "type=1,serial=NTSDEDLK68J5",
+        "-smbios",
+        "type=2,serial=76KZ25970FKN",
+        "-smbios",
+        "type=3,serial=NTSDEDLK68J5",
+        "-rtc",
+        "base=localtime,driftfix=slew",
+        "-global",
+        "kvm-pit.lost_tick_policy=discard",
+        "-global",
+        "ICH9-LPC.disable_s3=1",
+        "-global",
+        "ICH9-LPC.disable_s4=1",
+        "-blockdev",
+        "driver=file,node-name=kiln-fw-code,filename=/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd,read-only=on",
+        "-blockdev",
+        "driver=file,node-name=kiln-fw-vars,filename=/var/lib/kiln/vms/line3-hmi/OVMF_VARS.fd",
+        "-global",
+        "driver=cfi.pflash01,property=secure,value=on",
+        "-machine",
+        "q35,accel=kvm,smm=on,vmport=off,hpet=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars",
+        "-cpu",
+        "host,migratable=off,topoext=on,invtsc=on,host-cache-info=on,l3-cache=off,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
+        "-smp",
+        "4,sockets=1,cores=2,threads=2",
+        "-m",
+        "8192M",
+        "-object",
+        "memory-backend-ram,id=kiln-ram,size=8192M,prealloc=on",
+        "-device",
+        "pcie-root-port,id=kiln-rp0,bus=pcie.0,chassis=1,port=0x10,addr=0x2.0,multifunction=on",
+        "-device",
+        "pcie-root-port,id=kiln-rp1,bus=pcie.0,chassis=2,port=0x11,addr=0x2.1",
+        "-device",
+        "pcie-root-port,id=kiln-rp2,bus=pcie.0,chassis=3,port=0x12,addr=0x2.2",
+        "-device",
+        "pcie-root-port,id=kiln-rp3,bus=pcie.0,chassis=4,port=0x13,addr=0x2.3",
+        "-device",
+        "pcie-root-port,id=kiln-rp4,bus=pcie.0,chassis=5,port=0x14,addr=0x2.4",
+        "-device",
+        "qemu-xhci,id=kiln-xhci,p2=8,p3=8,bus=kiln-rp0",
+        "-blockdev",
+        "driver=file,node-name=disk0-file,filename=/var/lib/kiln/images/line3-hmi.qcow2,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off",
+        "-blockdev",
+        "driver=qcow2,node-name=disk0-fmt,file=disk0-file,cache.direct=on,cache.no-flush=off,discard=unmap,read-only=off",
+        "-device",
+        "nvme,id=disk0,drive=disk0-fmt,serial=9ZSSRY4NMN3HW1FF,bus=kiln-rp1,bootindex=1",
+        "-netdev",
+        "user,id=net0,hostfwd=tcp:127.0.0.1:3389-:3389",
+        "-device",
+        "e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2",
+        "-chardev",
+        "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/swtpm.sock",
+        "-tpmdev",
+        "emulator,id=kiln-tpm0,chardev=kiln-tpm",
+        "-device",
+        "tpm-crb,id=kiln-tpm-crb,tpmdev=kiln-tpm0",
+        "-device",
+        "VGA,id=kiln-vga,vgamem_mb=32,bus=pcie.0,addr=0x1",
+        "-device",
+        "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
+        "-vnc",
+        "unix:/run/kiln/vms/line3-hmi/vnc.sock"
+      ]
+    },
+    "helpers": [
+      {
+        "name": "swtpm",
+        "argv": [
+          "/usr/bin/swtpm",
+          "socket",
+          "--tpm2",
+          "--tpmstate",
+          "dir=/var/lib/kiln/vms/line3-hmi/tpm,mode=0600",
+          "--ctrl",
+          "type=unixio,path=/run/kiln/vms/line3-hmi/swtpm.sock,mode=0600",
+          "--terminate"
+        ]
+      }
+    ],
+    "prepare": [
+      {
+        "kind": "dir",
+        "path": "/var/lib/kiln/vms/line3-hmi",
+        "mode": "0700"
+      },
+      {
+        "kind": "dir",
+        "path": "/run/kiln/vms/line3-hmi",
+        "mode": "0700"
+      },
+      {
+        "kind": "copy_if_missing",
+        "from": "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+        "to": "/var/lib/kiln/vms/line3-hmi/OVMF_VARS.fd"
+      },
+      {
+        "kind": "dir",
+        "path": "/var/lib/kiln/vms/line3-hmi/tpm",
+        "mode": "0700"
+      }
+    ],
+    "host_changes": [
+      {
+        "id": "isolate-host",
+        "source": "kiln",
+        "change": {
+          "kind": "isolate_host",
+          "allowed_cpus": "2-3,6-7",
+          "units": [
+            "init.scope",
+            "system.slice",
+            "user.slice"
+          ]
+        }
+      },
+      {
+        "id": "irq-affinity",
+        "source": "kiln",
+        "change": {
+          "kind": "irq_affinity",
+          "cpus": "2-3,6-7"
+        }
+      },
+      {
+        "id": "kvm:halt_poll_ns",
+        "source": "kiln",
+        "change": {
+          "kind": "kvm_param",
+          "name": "halt_poll_ns",
+          "from": "50000",
+          "to": "200000"
+        }
+      }
+    ],
+    "placement": {
+      "vcpus": [
+        0,
+        1,
+        4,
+        5
+      ],
+      "emulator": "2-3,6-7",
+      "nice": null,
+      "l3_domains": 1
+    },
+    "identity": {
+      "uuid": "ebe05565-5cb7-4483-b0da-342556956b6a",
+      "serial": "NTSDEDLK68J5",
+      "board_serial": "76KZ25970FKN",
+      "macs": {
+        "net0": "66:bd:ce:5d:0e:3f"
+      },
+      "disk_serials": {
+        "disk0": "9ZSSRY4NMN3HW1FF"
+      },
+      "temporary": false
+    },
+    "plugins": [
+      "asset-tag"
+    ],
+    "notes": [
+      {
+        "level": "warn",
+        "code": "firmware.no_enrolled_keys",
+        "message": "所选固件支持安全启动，但变量模板没有预置密钥：安全启动处于设置模式，不校验签名。需要真正校验时，请用 firmware.vars_template 指定预置了密钥的模板",
+        "source": "kiln"
+      },
+      {
+        "level": "info",
+        "code": "firmware.chosen",
+        "message": "固件：x64 UEFI for x86_64, with Secure Boot and SMM, 4MB FD（/usr/share/qemu/firmware/50-edk2-ovmf-x86_64-secure-4m.json）",
+        "source": "kiln"
+      }
+    ]
+  },
+  "warnings": []
+}

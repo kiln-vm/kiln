@@ -1,0 +1,7 @@
+name = "oem-strings-go"
+version = "1.0.0"
+plan_version = 1
+# 编译出的可执行文件：go build -o oem-strings-go .
+entry = "oem-strings-go"
+timeout_ms = 2000
+description = "Writes SMBIOS OEM strings (type 11) from the VM config (Go example)"

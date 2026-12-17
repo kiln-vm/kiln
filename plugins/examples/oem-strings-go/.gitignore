@@ -1,0 +1,2 @@
+# 构建产物：go build -o oem-strings-go .
+/oem-strings-go

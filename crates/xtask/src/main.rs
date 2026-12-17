@@ -14,8 +14,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Regenerate files derived from the code: api/openapi.json, and later
-    /// the web UI's TypeScript types (web/src/lib/api/).
+    /// Regenerate files derived from the code: api/openapi.json, the plugin
+    /// protocol schemas (api/plugin-*.schema.json), and later the web UI's
+    /// TypeScript types (web/src/lib/api/).
     Codegen {
         /// Only report files that are out of date; change nothing.
         #[arg(long)]
@@ -25,15 +26,58 @@ enum Task {
 
 /// One generated file: its path under the repository root and its content.
 struct Output {
-    path: &'static str,
+    path: String,
     content: String,
 }
 
 fn outputs() -> Vec<Output> {
-    vec![Output {
-        path: "api/openapi.json",
-        content: kilnd::api::openapi_json(),
-    }]
+    use kiln_plan::{PLAN_VERSION, SchemaSide, plugin_json_schema};
+    vec![
+        Output {
+            path: "api/openapi.json".into(),
+            content: kilnd::api::openapi_json(),
+        },
+        Output {
+            path: format!("api/plugin-input.v{PLAN_VERSION}.schema.json"),
+            content: plugin_json_schema(SchemaSide::Input),
+        },
+        Output {
+            path: format!("api/plugin-output.v{PLAN_VERSION}.schema.json"),
+            content: plugin_json_schema(SchemaSide::Output),
+        },
+    ]
+    .into_iter()
+    .chain(plugin_examples())
+    .collect()
+}
+
+/// docs/plugin-examples/{input,output}.json: what the asset-tag plugin
+/// reads and writes for the example VM, made by actually running it
+/// (needs python3).
+fn plugin_examples() -> Vec<Output> {
+    use kiln_plugin::{Fixture, Plugin, Sandbox, Trust};
+    let root = repo_root();
+    let plugin = Plugin::open(&root.join("plugins/asset-tag"), Trust::Development)
+        .expect("plugins/asset-tag");
+    let fixture = Fixture::load(&root.join("docs/plugin-examples")).expect("docs/plugin-examples");
+    let input = fixture.input(&plugin);
+    let (output, _) = plugin
+        .exec(&input, &Sandbox::default())
+        .expect("asset-tag runs on the example (is python3 installed?)");
+    vec![
+        Output {
+            path: "docs/plugin-examples/input.json".into(),
+            content: pretty(&input),
+        },
+        Output {
+            path: "docs/plugin-examples/output.json".into(),
+            content: pretty(&output),
+        },
+    ]
+}
+
+fn pretty<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string_pretty(v).expect("serializable") + "\n"
 }
 
 fn repo_root() -> PathBuf {
@@ -49,7 +93,7 @@ fn codegen(check: bool) -> anyhow::Result<bool> {
     let root = repo_root();
     let mut stale = false;
     for out in outputs() {
-        let path = root.join(out.path);
+        let path = root.join(&out.path);
         let current = std::fs::read_to_string(&path).unwrap_or_default();
         if current == out.content {
             println!("unchanged  {}", out.path);

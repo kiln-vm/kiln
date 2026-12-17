@@ -1,0 +1,37 @@
+# The VM behind the examples in docs/PLUGINS.md: a Windows HMI station on
+# docs/plugin-examples/host.json. `cargo xtask codegen` turns it into
+# input.json (what a plugin reads) and output.json (what asset-tag writes).
+schema = 1
+name = "line3-hmi"
+description = "Line 3 operator station"
+
+[guest]
+os = "windows"
+
+[cpu]
+cores = 2
+threads = 2
+
+[memory]
+size = "8G"
+prealloc = true
+
+[[disk]]
+path = "/var/lib/kiln/images/line3-hmi.qcow2"
+boot = 1
+
+[[network]]
+mode = "user"
+forward = ["tcp:127.0.0.1:3389-3389"]
+
+[tuning]
+isolate_host = true
+migrate_irqs = true
+halt_poll_ns = 200000
+
+[identity]
+seed = "4b696c6e20706c7567696e206578616d706c65732c206e6f7420612073656372"
+
+[[plugin]]
+name = "asset-tag"
+config = { tag = "LINE3-HMI-01", types = [3, 2] }

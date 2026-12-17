@@ -3,6 +3,7 @@ source: crates/kiln-plan/tests/plans.rs
 expression: p
 ---
 {
+  "plan_version": 1,
   "vm": "debian",
   "ok": true,
   "qemu": {

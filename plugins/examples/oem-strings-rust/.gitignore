@@ -1,0 +1,2 @@
+# 构建产物，由 cargo build 生成后复制过来
+/oem-strings-rust

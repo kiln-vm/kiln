@@ -2,7 +2,7 @@
 
 Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台。它不依赖 libvirt，直接驱动 [qemu-next](https://github.com/Renolis-Lyle/qemu-next)。
 
-> 当前版本 **v0.1.0**（M1 配置与计划引擎）：可以保存虚拟机配置、探测宿主机、预览完整的启动计划；还不能真正启动虚拟机（M2）。
+> 当前版本 **v0.1.1**（M1 配置与计划引擎 + 插件机制）：可以保存虚拟机配置、探测宿主机、预览完整的启动计划；还不能真正启动虚拟机（M2）。
 
 ## 组成
 
@@ -17,15 +17,17 @@ crates/
 ├── kiln-api/       # 网络上传输的数据类型（serde + OpenAPI schema）
 ├── kiln-spec/      # 虚拟机配置：TOML 结构、校验、版本迁移
 ├── kiln-hostinfo/  # 只读宿主机探测
-├── kiln-plan/      # 计划引擎（纯函数）与插件协议
+├── kiln-plan/      # 计划引擎（纯函数）、插件协议与检查规则
+├── kiln-plugin/    # 插件的清单、信任检查、沙箱运行、安装与测试
 ├── kiln-client/    # Unix socket 上的 HTTP 客户端
 ├── kilnd/          # 守护进程
 ├── kiln-gateway/   # Web 网关（含 builtin/ 临时页面）
 ├── kiln-cli/       # 命令行，可执行文件名为 `kiln`
 └── xtask/          # 项目任务：`cargo xtask codegen`
-api/openapi.json    # 由代码生成的 API 描述，前端 TS 类型从它生成
+plugins/            # 仓库内的插件（asset-tag）与 examples/（Rust、Go、jq 最小插件），测试用例随 cargo test 运行
+api/                # 由代码生成：openapi.json（API 描述）、plugin-*.schema.json（插件协议）；docs/plugin-examples/ 的输入输出示例也由 codegen 生成
 packaging/          # systemd 单元与 sysusers 配置
-docs/               # 项目说明、更新日志、项目规划、架构、配置参考
+docs/               # 项目说明、更新日志、项目规划、架构、配置参考、插件开发说明
 ```
 
 ## 开发运行（无需 root）
@@ -92,7 +94,9 @@ install -Dm644 packaging/systemd/kiln-gateway.service -t ~/.config/systemd/user/
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-修改了守护进程 API 后，重新生成 `api/openapi.json`（否则测试和 CI 都会失败）：
+插件示例的测试需要 `python3`、`jq` 和 `go`。本机缺少 jq 或 go 时，对应的示例会被跳过；CI 里设置了 `KILN_REQUIRE_EXAMPLES=1`，缺少任何一个都会失败。`cargo xtask codegen` 会实际运行 asset-tag 插件来生成文档示例，所以也需要 `python3`。
+
+修改了守护进程 API 或计划格式后，重新生成 `api/` 下的文件（否则测试和 CI 都会失败）：
 
 ```bash
 cargo xtask codegen
@@ -114,4 +118,5 @@ INSTA_UPDATE=always cargo test -p kiln-plan
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | 更新日志：每个版本的变化 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 项目规划：设计原则、里程碑、待决事项 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构：进程与信任边界、crate 划分与依赖方向、启动数据流 |
-| [docs/CONFIG.md](docs/CONFIG.md) | 虚拟机配置参考：全部字段、默认值、插件协议 |
+| [docs/CONFIG.md](docs/CONFIG.md) | 虚拟机配置参考：全部字段、默认值 |
+| [docs/PLUGINS.md](docs/PLUGINS.md) | 插件开发规范：协议与完整接口示例、计划格式、隔离、资源文件、限制与如何修改、操作配方、Python / Rust / Go / jq 示例、开发流程、约定、常见错误 |

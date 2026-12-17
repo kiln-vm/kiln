@@ -9,6 +9,10 @@ description = "Project tasks, run as `cargo xtask <task>`"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+kiln-plan.workspace = true
+kiln-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 kilnd.workspace = true
 
 [lints]

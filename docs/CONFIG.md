@@ -106,7 +106,7 @@ cpu_pm = true              # 让客户机自己管理 CPU 空闲，只适合 vCP
 # board_serial = "…"
 
 [[plugin]]                 # 计划插件，按顺序执行
-name = "my-plugin"         # /etc/kiln/plugins/my-plugin
+name = "my-plugin"         # /usr/lib/kiln/plugins/my-plugin/
 config = { level = 2 }     # 原样传给插件
 
 [qemu]
@@ -144,35 +144,12 @@ config = { level = 2 }     # 原样传给插件
 
 ### 插件
 
-插件放在 `/etc/kiln/plugins/<名称>`。它必须是 root 拥有、其他用户不能写的可执行文件，所在目录也要满足同样条件。
+- **安装位置**：插件装在 `/usr/lib/kiln/plugins/<名称>/`，用 `sudo kiln plugin install <目录>` 安装，`kiln plugin list` 查看。
+- **启用**：在配置里按顺序写 `[[plugin]]`，`config` 原样传给插件。
+- **执行**：插件在计划生成之后、启动之前运行。任何一个失败，计划就带上错误、不能启动。
+- **查看效果**：插件改了什么，在 `kiln plan` 里可以看到。
 
-**运行方式**：
-- kilnd 以 root 运行时，插件以 `--plugin-user` 指定的用户运行（默认 `nobody`），环境变量清空，工作目录为 `/`，10 秒超时，输出上限 1 MiB。
-- 插件按配置里的顺序执行。任何一个失败，计划就带上错误、不能启动。
-
-**输入（stdin）**：
-
-```json
-{ "protocol": 1, "config": { … }, "vm": { …配置… }, "host": { …宿主机信息… }, "plan": { …当前计划… } }
-```
-
-**输出（stdout）**：
-
-```json
-{ "protocol": 1, "ops": [
-  { "op": "set_option",    "arg": "cpu", "key": "pmu", "value": "off" },
-  { "op": "remove_option", "arg": "rtc", "key": "driftfix" },
-  { "op": "add_arg",       "id": "rng", "flag": "-device", "value": "virtio-rng-pci,id=rng", "after": "net0" },
-  { "op": "remove_arg",    "arg": "kiln-tablet" },
-  { "op": "note",          "level": "info", "message": "…" }
-] }
-```
-
-**参数 ID 与修改范围**：
-- `arg` 指计划里参数的 ID，可以用 `kiln plan --json` 查看。
-- 插件只能修改 QEMU 参数和添加提示，不能修改宿主机改动和绑核，也不能修改或添加 kilnd 管理虚拟机所需的参数：`-name`、`-S`、`-nodefaults`、`-no-user-config`、`-qmp`，以及 `-monitor`、`-daemonize` 等。
-- 插件改动过的参数，来源会标注 `plugin:<名称>`。
-- 一个插件的所有操作要么全部生效，要么全部不生效。
+插件的协议、隔离方式、限制、测试方法和示例，见 [PLUGINS.md](PLUGINS.md)。
 
 ## 格式版本
 

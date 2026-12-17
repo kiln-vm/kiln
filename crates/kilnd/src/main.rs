@@ -30,9 +30,13 @@ struct Args {
     #[arg(long = "allow-uid")]
     allow_uids: Vec<u32>,
 
-    /// Configuration directory: `vms/` and `plugins/`.
+    /// Configuration directory: holds `vms/`.
     #[arg(long, env = "KILN_CONFIG_DIR", default_value = "/etc/kiln")]
     config_dir: PathBuf,
+
+    /// Installed plan plugins, one directory each.
+    #[arg(long, env = "KILN_PLUGINS_DIR", default_value = kiln_plugin::DEFAULT_PLUGINS_DIR)]
+    plugins_dir: PathBuf,
 
     /// Persistent state: UEFI variables, TPM state.
     #[arg(long, default_value = "/var/lib/kiln")]
@@ -49,8 +53,8 @@ struct Args {
     #[arg(long, default_value = "/usr/bin/swtpm")]
     swtpm: String,
 
-    /// User plan plugins run as, when kilnd runs as root.
-    #[arg(long, default_value = "nobody")]
+    /// Dedicated user plan plugins run as, when kilnd runs as root.
+    #[arg(long, default_value = "kiln-plugin")]
     plugin_user: String,
 
     /// Probe this directory instead of `/` (for testing).
@@ -100,11 +104,12 @@ fn main() -> anyhow::Result<()> {
     let plugin_user = nix::unistd::User::from_name(&args.plugin_user)
         .context("looking up the plugin user")?
         .map(|u| (u.uid.as_raw(), u.gid.as_raw()));
-    if plugin_user.is_none() {
+    if plugin_user.is_none() && nix::unistd::geteuid().is_root() {
         tracing::warn!(user = %args.plugin_user, "plugin user does not exist; plan plugins will not run");
     }
     let daemon = kilnd::Daemon {
         config_dir: args.config_dir.clone(),
+        plugins_dir: args.plugins_dir.clone(),
         host_root: args.host_root.clone(),
         plan: kiln_plan::PlanContext {
             qemu_binary: args.qemu.clone(),
@@ -113,7 +118,6 @@ fn main() -> anyhow::Result<()> {
             run_dir: args.run_dir.clone(),
         },
         plugin_user,
-        ..kilnd::Daemon::default()
     };
 
     let (std_listener, origin) = match activated {

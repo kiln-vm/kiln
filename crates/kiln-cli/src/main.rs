@@ -5,6 +5,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use kiln_client::Client;
 
+mod plugin;
 mod show;
 
 /// Command-line client for kilnd. Talks to the daemon socket directly.
@@ -36,6 +37,9 @@ enum Command {
     /// VM configurations.
     #[command(subcommand)]
     Vm(VmCommand),
+    /// Plan plugins: list, install, test. Works on files directly, without kilnd.
+    #[command(subcommand)]
+    Plugin(plugin::PluginCommand),
     /// Show the start plan for a VM: the QEMU command, host changes,
     /// placement and notes. Exits with 2 when the plan has errors.
     Plan {
@@ -65,6 +69,12 @@ enum VmCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args = Args::parse();
+    if let Command::Plugin(cmd) = &args.command {
+        return plugin::run(cmd, args.json).unwrap_or_else(|e| {
+            eprintln!("kiln: {e}");
+            ExitCode::FAILURE
+        });
+    }
     let client = Client::new(&args.socket);
     match run(&client, &args).await {
         Ok(code) => code,
@@ -168,6 +178,7 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 println!("uid {} gid {} — {}", p.uid, p.gid, reason(p.authorized_by));
             }
         }
+        Command::Plugin(_) => unreachable!("handled in main"),
         Command::Status => {
             let (h, v, p) = tokio::try_join!(client.health(), client.version(), client.whoami())?;
             if args.json {

@@ -1,0 +1,19 @@
+# 示例插件的 Cargo.toml。在仓库外单独开发时，只需要 [package] 和
+# [dependencies] 两节；[dev-dependencies] 只用于在 Kiln 仓库里跑测试。
+[package]
+name = "oem-strings-rust"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+kiln-plugin = { path = "../../../crates/kiln-plugin" }
+tempfile = "3"
+
+# 只在 Kiln 仓库里需要：说明这个示例不继承工作区的 lint 设置，
+# 和在仓库外单独开发时一样。
+[lints]

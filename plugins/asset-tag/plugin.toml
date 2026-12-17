@@ -1,0 +1,6 @@
+name = "asset-tag"
+version = "1.0.0"
+plan_version = 1
+entry = "asset-tag.py"
+timeout_ms = 5000
+description = "Writes an SMBIOS asset tag (chassis and optionally board) from the VM config"

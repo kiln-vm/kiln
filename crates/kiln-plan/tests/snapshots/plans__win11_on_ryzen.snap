@@ -3,6 +3,7 @@ source: crates/kiln-plan/tests/plans.rs
 expression: p
 ---
 {
+  "plan_version": 1,
   "vm": "win11",
   "ok": true,
   "qemu": {
@@ -406,17 +407,25 @@ expression: p
   ],
   "host_changes": [
     {
-      "kind": "isolate_host",
-      "allowed_cpus": "16-31",
-      "units": [
-        "init.scope",
-        "system.slice",
-        "user.slice"
-      ]
+      "id": "isolate-host",
+      "source": "kiln",
+      "change": {
+        "kind": "isolate_host",
+        "allowed_cpus": "16-31",
+        "units": [
+          "init.scope",
+          "system.slice",
+          "user.slice"
+        ]
+      }
     },
     {
-      "kind": "irq_affinity",
-      "cpus": "16-31"
+      "id": "irq-affinity",
+      "source": "kiln",
+      "change": {
+        "kind": "irq_affinity",
+        "cpus": "16-31"
+      }
     }
   ],
   "placement": {

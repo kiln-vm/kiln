@@ -14,7 +14,7 @@
   - 计划可以预览，并用快照测试固定下来；
   - 应用时每一项宿主机改动都写入回滚日志，虚拟机退出、启动失败或守护进程重启后，按逆序自动还原。
 - **硬件身份即隐私**：每台虚拟机的序列号、UUID、MAC、磁盘 ID 独立随机生成、互不重复，默认不克隆宿主机。
-- **扩展点**：生成的计划可以交给独立进程的插件处理（JSON 进、JSON 出），插件做的修改在计划里逐项标注来源。Kiln 本身不内置隐藏虚拟化特征的功能。
+- **扩展点**：生成的计划可以交给隔离的独立进程插件处理（整份计划进、整份计划出），kilnd 比对差异、逐项标注来源，并按默认安全规则检查。插件开发说明见 [PLUGINS.md](PLUGINS.md)。Kiln 本身不内置隐藏虚拟化特征的功能。
 - **前后端契约**：前端 TypeScript 类型由 `api/openapi.json` 生成（`cargo xtask codegen`）。
 
 ## 2. 里程碑
@@ -30,7 +30,7 @@
 
 ## 3. 目标工程结构
 
-按领域拆分 crate：`kiln-spec`、`kiln-hostinfo`、`kiln-plan` 已在 M1 建立，`kiln-qmp`（M2）和 `kiln-exec`（M3）待建，`kilnd` 只负责组装。crate 职责、依赖方向和启动数据流见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+按领域拆分 crate：`kiln-spec`、`kiln-hostinfo`、`kiln-plan` 已在 M1 建立，`kiln-plugin` 在 M1 之后的插件重做中建立，`kiln-qmp`（M2）和 `kiln-exec`（M3）待建，`kilnd` 只负责组装。crate 职责、依赖方向和启动数据流见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 **M1 验收结果**：
 - **快照测试**：三组配置和宿主机组合的计划快照已固定。
@@ -42,6 +42,15 @@
   有意不同的部分：
   - **新增 Hyper-V 优化**：旧版因为隐藏 hypervisor 位，实际没有启用 Hyper-V 优化，Kiln 启用了推荐的一组；
   - **不内置的部分**：隐藏虚拟化特征、仿冒厂商型号、伪装设备 ID、假电池 ACPI 表、USB 鼠标输入注入，Kiln 都不内置，需要时可以用插件实现。
+
+**插件机制重做（v0.1.1）**：按确认的设计替换 v0.1.0 的插件协议。
+- **协议**：插件交回整份计划，由 kilnd 比对差异、标注来源。
+- **打包**：插件是带 `plugin.toml` 清单的目录，可以附带 `assets/` 资源文件。
+- **隔离**：以专用用户运行，没有网络。
+- **命令**：新增 `kiln plugin install` / `kiln plugin test`。
+- **示例与测试**：示例插件 `plugins/asset-tag`，以及 Rust、Go、shell + jq 的最小插件 `plugins/examples/`，都随 CI 测试。
+- **开发规范**：`docs/PLUGINS.md` 写成完整的插件开发规范，包括真实的输入输出示例、操作配方、开发流程、约定和常见错误。
+- **协议 schema**：由代码生成。
 - **真实 QEMU 验证**：生成的参数在 QEMU 11.1.4 和 qemu-next 上能正常启动到暂停状态。含 PCI 直通的计划需要 root，留到 M3 验收。
 
 ## 4. 前端设计

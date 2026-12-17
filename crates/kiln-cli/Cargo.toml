@@ -17,7 +17,9 @@ kiln-api.workspace = true
 kiln-client.workspace = true
 kiln-hostinfo.workspace = true
 kiln-plan.workspace = true
+kiln-plugin.workspace = true
 kiln-spec.workspace = true
+nix = { workspace = true, features = ["user"] }
 serde_json.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

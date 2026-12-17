@@ -152,6 +152,19 @@ pub fn host(h: &HostInfo) -> String {
     o
 }
 
+/// `kiln+plugin:a+plugin:b` → `  (changed by a, b)`; nothing for Kiln's own.
+fn by_plugin(source: &str) -> String {
+    let plugins: Vec<&str> = source
+        .split('+')
+        .filter_map(|s| s.strip_prefix("plugin:"))
+        .collect();
+    match (plugins.is_empty(), source.starts_with("plugin:")) {
+        (true, _) => String::new(),
+        (false, true) => format!("  (added by {})", plugins.join(", ")),
+        (false, false) => format!("  (changed by {})", plugins.join(", ")),
+    }
+}
+
 pub fn plan(p: &Plan) -> String {
     let mut o = String::new();
     let state = if p.ok {
@@ -163,6 +176,24 @@ pub fn plan(p: &Plan) -> String {
 
     let _ = writeln!(o, "qemu");
     let _ = writeln!(o, "  {}\n", command_line(&p.qemu.argv, " \\\n    "));
+    let from_plugins: Vec<_> = p
+        .qemu
+        .args
+        .iter()
+        .filter(|a| a.source.contains("plugin:"))
+        .collect();
+    if !from_plugins.is_empty() {
+        let _ = writeln!(o, "set by plugins");
+        for a in from_plugins {
+            let value = a
+                .value
+                .as_ref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            let _ = writeln!(o, "  {}{value}{}", a.flag, by_plugin(&a.source));
+        }
+        let _ = writeln!(o);
+    }
 
     let pl = &p.placement;
     let _ = writeln!(o, "placement");
@@ -188,8 +219,8 @@ pub fn plan(p: &Plan) -> String {
             o,
             "\nhost changes (undone in reverse order when the VM stops)"
         );
-        for c in &p.host_changes {
-            let line = match c {
+        for entry in &p.host_changes {
+            let line = match &entry.change {
                 HostChange::VfioBind {
                     address,
                     from_driver,
@@ -218,7 +249,8 @@ pub fn plan(p: &Plan) -> String {
                     format!("move host IRQs (not VFIO) to CPUs {cpus}")
                 }
             };
-            let _ = writeln!(o, "  {line}");
+            let by = by_plugin(&entry.source);
+            let _ = writeln!(o, "  {line}{by}");
         }
     }
 
@@ -261,7 +293,7 @@ pub fn plan(p: &Plan) -> String {
     }
 
     if !p.plugins.is_empty() {
-        let _ = writeln!(o, "\nplugins not run: {}", p.plugins.join(", "));
+        let _ = writeln!(o, "\nplugins (in order): {}", p.plugins.join(", "));
     }
 
     if !p.notes.is_empty() {

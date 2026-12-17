@@ -21,7 +21,14 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use placement::Placement;
-pub use plugin::{PLUGIN_PROTOCOL, PluginInput, PluginOp, PluginOutput, apply_plugin};
+pub use plugin::{
+    FORBIDDEN_FLAGS, PATH_FLAGS, PATH_KEYS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput,
+    SchemaSide, merge_plugin_output, plugin_json_schema,
+};
+
+/// Version of the plan format. Changes within a version only add optional
+/// fields; anything incompatible becomes version 2.
+pub const PLAN_VERSION: u32 = 1;
 pub use qemu::{Arg, Opts};
 
 /// Daemon-side settings the plan depends on.
@@ -49,7 +56,10 @@ impl Default for PlanContext {
 
 /// Everything needed to start one VM, computed before anything is touched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
+    /// Format version, see [`PLAN_VERSION`].
+    pub plan_version: u32,
     pub vm: String,
     /// No error notes: the plan can be applied.
     pub ok: bool,
@@ -59,7 +69,7 @@ pub struct Plan {
     /// Directories and files to create before starting.
     pub prepare: Vec<Prepare>,
     /// Host changes, each undone in reverse order when the VM stops.
-    pub host_changes: Vec<HostChange>,
+    pub host_changes: Vec<HostChangeEntry>,
     pub placement: Placement,
     pub identity: ResolvedIdentity,
     /// Plugins still to run, in order.
@@ -68,6 +78,7 @@ pub struct Plan {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct QemuCommand {
     pub binary: String,
     pub args: Vec<Arg>,
@@ -76,13 +87,14 @@ pub struct QemuCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Helper {
     pub name: String,
     pub argv: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Prepare {
     /// Create the directory (and parents) with this mode if missing.
     Dir { path: String, mode: String },
@@ -91,10 +103,25 @@ pub enum Prepare {
     CopyIfMissing { from: String, to: String },
 }
 
-/// A change to host state. `from` is the value seen when planning; the
-/// executor records the actual value before changing it.
+/// One host change with its identity in the plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub struct HostChangeEntry {
+    /// Unique within the plan, e.g. `vfio:0000:01:00.0`, `kvm:halt_poll_ns`.
+    pub id: String,
+    /// Who set it: `kiln`, `plugin:<name>`, or `kiln+plugin:<name>` when a
+    /// plugin changed Kiln's. Kilnd works this out by comparing plans, so a
+    /// plugin may leave it out or empty.
+    #[serde(default)]
+    pub source: String,
+    pub change: HostChange,
+}
+
+/// A change to host state. `from` is the value seen when planning; the
+/// executor records the actual value before changing it. Only these kinds
+/// exist: a new kind is a core change in `kiln-exec`, with its own undo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostChange {
     /// Rebind a PCI function to vfio-pci.
     VfioBind {
@@ -129,6 +156,7 @@ pub enum HostChange {
 
 /// The identity the guest sees.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedIdentity {
     pub uuid: String,
     pub serial: String,
@@ -150,6 +178,7 @@ pub enum Level {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Note {
     pub level: Level,
     /// Stable identifier, e.g. `pci.group_incomplete`.
@@ -200,5 +229,12 @@ impl Plan {
 
     pub fn arg(&self, id: &str) -> Option<&Arg> {
         self.qemu.args.iter().find(|a| a.id == id)
+    }
+
+    pub fn host_change(&self, id: &str) -> Option<&HostChange> {
+        self.host_changes
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| &h.change)
     }
 }

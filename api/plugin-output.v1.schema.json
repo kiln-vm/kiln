@@ -1,0 +1,1025 @@
+{
+  "$defs": {
+    "Arg": {
+      "additionalProperties": false,
+      "description": "One `-flag [value]` pair.",
+      "properties": {
+        "flag": {
+          "description": "`-device`, `-machine`, …",
+          "type": "string"
+        },
+        "id": {
+          "description": "Unique within the plan; what plugins refer to. QEMU device IDs are\nused as is; other kinds are prefixed (`netdev:net0`, `blockdev:disk0-file`)\nor named after the flag (`machine`, `cpu`).",
+          "type": "string"
+        },
+        "source": {
+          "description": "Who set it: `kiln`, `config` (from `qemu.extra_args`), `plugin:<name>`,\nor e.g. `kiln+plugin:<name>` when a plugin changed it. Kilnd works\nthis out by comparing plans, so a plugin may leave it out or empty.",
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "flag"
+      ],
+      "type": "object"
+    },
+    "CpuInfo": {
+      "properties": {
+        "cpus": {
+          "items": {
+            "$ref": "#/$defs/LogicalCpu"
+          },
+          "type": "array"
+        },
+        "flags": {
+          "description": "The CPU flags Kiln's decisions depend on (see [`INTERESTING_FLAGS`]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model_name": {
+          "type": "string"
+        },
+        "scaling_driver": {
+          "description": "cpufreq scaling driver, e.g. `amd-pstate-epp`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "$ref": "#/$defs/CpuVendor"
+        }
+      },
+      "required": [
+        "vendor",
+        "model_name",
+        "flags",
+        "cpus"
+      ],
+      "type": "object"
+    },
+    "CpuVendor": {
+      "enum": [
+        "amd",
+        "intel",
+        "other"
+      ],
+      "type": "string"
+    },
+    "FirmwareDescriptor": {
+      "description": "One x86_64 firmware image.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "descriptor": {
+          "description": "The descriptor file it came from.",
+          "type": "string"
+        },
+        "device": {
+          "description": "`flash` (pflash, with a variable store), `memory` or `kernel`.",
+          "type": "string"
+        },
+        "executable": {
+          "description": "Executable image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "features": {
+          "description": "`secure-boot`, `requires-smm`, `enrolled-keys`, `amd-sev`, …",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "interface": {
+          "$ref": "#/$defs/FirmwareInterface"
+        },
+        "machines": {
+          "description": "Machine-type patterns, e.g. `pc-q35-*`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nvram_template": {
+          "description": "Variable store template to copy per VM.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "descriptor",
+        "description",
+        "interface",
+        "device",
+        "machines",
+        "features"
+      ],
+      "type": "object"
+    },
+    "FirmwareInterface": {
+      "enum": [
+        "uefi",
+        "bios",
+        "other"
+      ],
+      "type": "string"
+    },
+    "Helper": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "argv"
+      ],
+      "type": "object"
+    },
+    "HostChange": {
+      "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it. Only these kinds\nexist: a new kind is a core change in `kiln-exec`, with its own undo.",
+      "oneOf": [
+        {
+          "description": "Rebind a PCI function to vfio-pci.",
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "from_driver": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "vfio_bind"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Set a KVM module parameter.",
+          "properties": {
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "kvm_param"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "to",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Set the cpufreq governor of these CPUs.",
+          "properties": {
+            "cpus": {
+              "type": "string"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "cpu_governor"
+              ],
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cpus",
+            "to",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Restrict these systemd units to `allowed_cpus`.",
+          "properties": {
+            "allowed_cpus": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "isolate_host"
+              ],
+              "type": "string"
+            },
+            "units": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "allowed_cpus",
+            "units",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Move host IRQs to `cpus`; IRQs of VFIO devices stay where they are.",
+          "properties": {
+            "cpus": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "irq_affinity"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "cpus",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HostChangeEntry": {
+      "additionalProperties": false,
+      "description": "One host change with its identity in the plan.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/HostChange"
+        },
+        "id": {
+          "description": "Unique within the plan, e.g. `vfio:0000:01:00.0`, `kvm:halt_poll_ns`.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Who set it: `kiln`, `plugin:<name>`, or `kiln+plugin:<name>` when a\nplugin changed Kiln's. Kilnd works this out by comparing plans, so a\nplugin may leave it out or empty.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "change"
+      ],
+      "type": "object"
+    },
+    "HostInfo": {
+      "description": "What Kiln knows about the host.",
+      "properties": {
+        "bridge_allow": {
+          "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf`; `*` stands for `allow all`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cpu": {
+          "$ref": "#/$defs/CpuInfo"
+        },
+        "firmware": {
+          "description": "UEFI and BIOS images described by QEMU firmware descriptors, in\npriority order.",
+          "items": {
+            "$ref": "#/$defs/FirmwareDescriptor"
+          },
+          "type": "array"
+        },
+        "iommu": {
+          "$ref": "#/$defs/IommuInfo"
+        },
+        "kernel": {
+          "$ref": "#/$defs/KernelInfo"
+        },
+        "kvm": {
+          "$ref": "#/$defs/KvmInfo"
+        },
+        "memory": {
+          "$ref": "#/$defs/MemoryInfo"
+        },
+        "pci": {
+          "items": {
+            "$ref": "#/$defs/PciDevice"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Pieces that could not be read, for diagnostics.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "usb": {
+          "items": {
+            "$ref": "#/$defs/UsbDevice"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cpu",
+        "memory",
+        "kvm",
+        "iommu",
+        "pci",
+        "usb",
+        "firmware",
+        "kernel",
+        "bridge_allow",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "IommuInfo": {
+      "properties": {
+        "enabled": {
+          "description": "The kernel has IOMMU groups, so VFIO passthrough is possible.",
+          "type": "boolean"
+        },
+        "groups": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "groups"
+      ],
+      "type": "object"
+    },
+    "KernelInfo": {
+      "properties": {
+        "cmdline": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Command-line options that matter for VMs (isolcpus, nohz_full,\nIOMMU, huge pages). The rest, such as the root device, is not kept.",
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "release": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "release",
+        "cmdline"
+      ],
+      "type": "object"
+    },
+    "KvmInfo": {
+      "properties": {
+        "apicv": {
+          "description": "AMD AVIC / Intel APICv enabled in the KVM module.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "available": {
+          "description": "`/dev/kvm` exists.",
+          "type": "boolean"
+        },
+        "halt_poll_ns": {
+          "format": "int64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "module": {
+          "description": "`kvm_amd` or `kvm_intel`, when loaded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nested": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "info",
+        "warn",
+        "error"
+      ],
+      "type": "string"
+    },
+    "LogicalCpu": {
+      "properties": {
+        "core": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "die": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "governor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "l3": {
+          "description": "CPUs sharing this CPU's last-level (L3) cache.",
+          "items": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "package": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rank": {
+          "description": "Preferred-core ranking from the firmware (higher is faster), if any.",
+          "format": "int32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "siblings": {
+          "description": "SMT siblings, this CPU included, in ascending order.",
+          "items": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "online",
+        "package",
+        "die",
+        "core",
+        "siblings",
+        "l3"
+      ],
+      "type": "object"
+    },
+    "MemoryInfo": {
+      "properties": {
+        "hugepages_2m_free": {
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hugepages_2m_total": {
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_mib": {
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_mib",
+        "hugepages_2m_total",
+        "hugepages_2m_free"
+      ],
+      "type": "object"
+    },
+    "Note": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "description": "Stable identifier, e.g. `pci.group_incomplete`.",
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "message": {
+          "type": "string"
+        },
+        "source": {
+          "description": "`kiln` or `plugin:<name>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "code",
+        "message",
+        "source"
+      ],
+      "type": "object"
+    },
+    "PciDevice": {
+      "properties": {
+        "address": {
+          "description": "`0000:01:00.0`",
+          "type": "string"
+        },
+        "boot_vga": {
+          "description": "The firmware used this device as the boot display.",
+          "type": "boolean"
+        },
+        "class": {
+          "description": "`0x030000`",
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "iommu_group": {
+          "format": "int32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subsystem_device": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subsystem_vendor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "description": "`0x10de`",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "vendor",
+        "device",
+        "class",
+        "boot_vga"
+      ],
+      "type": "object"
+    },
+    "Placement": {
+      "additionalProperties": false,
+      "properties": {
+        "emulator": {
+          "description": "Host CPUs for QEMU's other threads (I/O, emulation).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "l3_domains": {
+          "description": "How many L3 cache domains the vCPUs span.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nice": {
+          "description": "Nice value for vCPU threads.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "vcpus": {
+          "description": "Host CPU for each vCPU, in vCPU order; empty when vCPUs float.",
+          "items": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "vcpus",
+        "l3_domains"
+      ],
+      "type": "object"
+    },
+    "Plan": {
+      "additionalProperties": false,
+      "description": "Everything needed to start one VM, computed before anything is touched.",
+      "properties": {
+        "helpers": {
+          "description": "Helper processes started before QEMU, e.g. swtpm.",
+          "items": {
+            "$ref": "#/$defs/Helper"
+          },
+          "type": "array"
+        },
+        "host_changes": {
+          "description": "Host changes, each undone in reverse order when the VM stops.",
+          "items": {
+            "$ref": "#/$defs/HostChangeEntry"
+          },
+          "type": "array"
+        },
+        "identity": {
+          "$ref": "#/$defs/ResolvedIdentity"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "description": "No error notes: the plan can be applied.",
+          "type": "boolean"
+        },
+        "placement": {
+          "$ref": "#/$defs/Placement"
+        },
+        "plan_version": {
+          "description": "Format version, see [`PLAN_VERSION`].",
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plugins": {
+          "description": "Plugins still to run, in order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prepare": {
+          "description": "Directories and files to create before starting.",
+          "items": {
+            "$ref": "#/$defs/Prepare"
+          },
+          "type": "array"
+        },
+        "qemu": {
+          "$ref": "#/$defs/QemuCommand"
+        },
+        "vm": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_version",
+        "vm",
+        "ok",
+        "qemu",
+        "helpers",
+        "prepare",
+        "host_changes",
+        "placement",
+        "identity",
+        "plugins",
+        "notes"
+      ],
+      "type": "object"
+    },
+    "PluginInfo": {
+      "additionalProperties": false,
+      "description": "Identifies the plugin to itself.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "PluginInput": {
+      "additionalProperties": false,
+      "description": "What a plugin reads on stdin.",
+      "properties": {
+        "assets_dir": {
+          "description": "Absolute path of the plugin's `assets/` directory, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "description": "The plugin's `config` table from the VM configuration, if any.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/HostInfo",
+          "description": "Facts about the host, read-only."
+        },
+        "plan": {
+          "$ref": "#/$defs/Plan",
+          "description": "The plan so far, as Kiln and earlier plugins left it."
+        },
+        "plan_version": {
+          "description": "Format version of `plan`.",
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginInfo"
+        }
+      },
+      "required": [
+        "plan_version",
+        "plugin",
+        "host",
+        "plan"
+      ],
+      "type": "object"
+    },
+    "PluginOutput": {
+      "additionalProperties": false,
+      "description": "What a plugin writes on stdout.",
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/Plan",
+          "description": "The whole plan, edited."
+        },
+        "warnings": {
+          "description": "Shown to the user as warnings; they do not stop the VM.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "type": "object"
+    },
+    "Prepare": {
+      "oneOf": [
+        {
+          "description": "Create the directory (and parents) with this mode if missing.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "dir"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "mode",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Copy `from` to `to` unless `to` already exists, e.g. a UEFI\nvariable store from its template.",
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "copy_if_missing"
+              ],
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QemuCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "$ref": "#/$defs/Arg"
+          },
+          "type": "array"
+        },
+        "argv": {
+          "description": "`binary` and `args` rendered, ready for exec.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "binary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "binary",
+        "args",
+        "argv"
+      ],
+      "type": "object"
+    },
+    "ResolvedIdentity": {
+      "additionalProperties": false,
+      "description": "The identity the guest sees.",
+      "properties": {
+        "board_serial": {
+          "type": "string"
+        },
+        "disk_serials": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Disk ID → serial number.",
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "macs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Network adapter ID → MAC.",
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "serial": {
+          "type": "string"
+        },
+        "temporary": {
+          "description": "The seed was missing, so these values are temporary.",
+          "type": "boolean"
+        },
+        "uuid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "serial",
+        "board_serial",
+        "macs",
+        "disk_serials",
+        "temporary"
+      ],
+      "type": "object"
+    },
+    "UsbDevice": {
+      "properties": {
+        "bus": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manufacturer_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port_path": {
+          "description": "Physical port path, e.g. `3-2.1`.",
+          "type": "string"
+        },
+        "product": {
+          "type": "string"
+        },
+        "product_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "speed": {
+          "description": "Link speed in Mbit/s.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "description": "`0x258a`",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bus",
+        "device",
+        "port_path",
+        "vendor",
+        "product"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/PluginOutput",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kiln plan plugin output (stdout), plan_version 1"
+}

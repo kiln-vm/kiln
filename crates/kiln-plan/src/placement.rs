@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 use crate::Notes;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Placement {
     /// Host CPU for each vCPU, in vCPU order; empty when vCPUs float.
     pub vcpus: Vec<u32>,

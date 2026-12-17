@@ -32,7 +32,7 @@ struct Builder<'a> {
     tail: Vec<Arg>,
     prepare: Vec<Prepare>,
     helpers: Vec<Helper>,
-    host_changes: Vec<HostChange>,
+    host_changes: Vec<HostChangeEntry>,
 }
 
 pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
@@ -92,6 +92,7 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         .clone()
         .unwrap_or_else(|| ctx.qemu_binary.clone());
     let mut plan = Plan {
+        plan_version: PLAN_VERSION,
         vm: spec.name.clone(),
         ok: true,
         qemu: QemuCommand {
@@ -123,6 +124,14 @@ struct ChosenFirmware {
 }
 
 impl Builder<'_> {
+    fn host_change(&mut self, id: impl Into<String>, change: HostChange) {
+        self.host_changes.push(HostChangeEntry {
+            id: id.into(),
+            source: "kiln".into(),
+            change,
+        });
+    }
+
     fn arg(&mut self, id: impl Into<String>, flag: &str, value: Opts) -> &mut Arg {
         self.head.push(Arg::new(id, flag, Some(value)));
         self.head.last_mut().expect("just pushed")
@@ -886,10 +895,13 @@ impl Builder<'_> {
                                 .error("pci.no_group", format!("{addr} 不在任何 IOMMU 组里"));
                         }
                         if dev.driver.as_deref() != Some("vfio-pci") {
-                            self.host_changes.push(HostChange::VfioBind {
-                                address: addr.clone(),
-                                from_driver: dev.driver.clone(),
-                            });
+                            self.host_change(
+                                format!("vfio:{addr}"),
+                                HostChange::VfioBind {
+                                    address: addr.clone(),
+                                    from_driver: dev.driver.clone(),
+                                },
+                            );
                         }
                     }
                 }
@@ -1060,15 +1072,21 @@ impl Builder<'_> {
             );
         } else if wants_cpu_tuning {
             if t.isolate_host {
-                self.host_changes.push(HostChange::IsolateHost {
-                    allowed_cpus: host_cpus.clone(),
-                    units: HOST_UNITS.iter().map(|u| u.to_string()).collect(),
-                });
+                self.host_change(
+                    "isolate-host",
+                    HostChange::IsolateHost {
+                        allowed_cpus: host_cpus.clone(),
+                        units: HOST_UNITS.iter().map(|u| u.to_string()).collect(),
+                    },
+                );
             }
             if t.migrate_irqs {
-                self.host_changes.push(HostChange::IrqAffinity {
-                    cpus: host_cpus.clone(),
-                });
+                self.host_change(
+                    "irq-affinity",
+                    HostChange::IrqAffinity {
+                        cpus: host_cpus.clone(),
+                    },
+                );
             }
             if t.cpu_performance {
                 let govs: BTreeSet<Option<&str>> = vm_cpus
@@ -1085,11 +1103,14 @@ impl Builder<'_> {
                     let from = (govs.len() == 1)
                         .then(|| govs.into_iter().next().flatten().map(str::to_string))
                         .flatten();
-                    self.host_changes.push(HostChange::CpuGovernor {
-                        cpus: vm_cpus.clone(),
-                        from,
-                        to: "performance".into(),
-                    });
+                    self.host_change(
+                        "cpu-governor",
+                        HostChange::CpuGovernor {
+                            cpus: vm_cpus.clone(),
+                            from,
+                            to: "performance".into(),
+                        },
+                    );
                 }
             }
         }
@@ -1101,11 +1122,14 @@ impl Builder<'_> {
                     format!("halt_poll_ns 已经是 {ns}"),
                 );
             } else {
-                self.host_changes.push(HostChange::KvmParam {
-                    name: "halt_poll_ns".into(),
-                    from: current.map(|v| v.to_string()),
-                    to: ns.to_string(),
-                });
+                self.host_change(
+                    "kvm:halt_poll_ns",
+                    HostChange::KvmParam {
+                        name: "halt_poll_ns".into(),
+                        from: current.map(|v| v.to_string()),
+                        to: ns.to_string(),
+                    },
+                );
             }
         }
     }

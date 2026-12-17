@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "paths": {
     "/v1/health": {
@@ -342,8 +342,7 @@
         "description": "One `-flag [value]` pair.",
         "required": [
           "id",
-          "flag",
-          "source"
+          "flag"
         ],
         "properties": {
           "flag": {
@@ -356,7 +355,7 @@
           },
           "source": {
             "type": "string",
-            "description": "`kiln`, `config` (from `qemu.extra_args`) or `plugin:<name>`."
+            "description": "Who set it: `kiln`, `config` (from `qemu.extra_args`), `plugin:<name>`,\nor e.g. `kiln+plugin:<name>` when a plugin changed it. Kilnd works\nthis out by comparing plans, so a plugin may leave it out or empty."
           },
           "value": {
             "type": [
@@ -364,7 +363,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AuthReason": {
         "type": "string",
@@ -775,7 +775,8 @@
           "name": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "HostChange": {
         "oneOf": [
@@ -908,7 +909,29 @@
             }
           }
         ],
-        "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it."
+        "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it. Only these kinds\nexist: a new kind is a core change in `kiln-exec`, with its own undo."
+      },
+      "HostChangeEntry": {
+        "type": "object",
+        "description": "One host change with its identity in the plan.",
+        "required": [
+          "id",
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/HostChange"
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique within the plan, e.g. `vfio:0000:01:00.0`, `kvm:halt_poll_ns`."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who set it: `kiln`, `plugin:<name>`, or `kiln+plugin:<name>` when a\nplugin changed Kiln's. Kilnd works this out by comparing plans, so a\nplugin may leave it out or empty."
+          }
+        },
+        "additionalProperties": false
       },
       "HostInfo": {
         "type": "object",
@@ -1350,7 +1373,8 @@
             "type": "string",
             "description": "`kiln` or `plugin:<name>`."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "PciDevice": {
         "type": "object",
@@ -1496,12 +1520,14 @@
             },
             "description": "Host CPU for each vCPU, in vCPU order; empty when vCPUs float."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Plan": {
         "type": "object",
         "description": "Everything needed to start one VM, computed before anything is touched.",
         "required": [
+          "plan_version",
           "vm",
           "ok",
           "qemu",
@@ -1524,7 +1550,7 @@
           "host_changes": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/HostChange"
+              "$ref": "#/components/schemas/HostChangeEntry"
             },
             "description": "Host changes, each undone in reverse order when the VM stops."
           },
@@ -1543,6 +1569,12 @@
           },
           "placement": {
             "$ref": "#/components/schemas/Placement"
+          },
+          "plan_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Format version, see [`PLAN_VERSION`].",
+            "minimum": 0
           },
           "plugins": {
             "type": "array",
@@ -1564,7 +1596,8 @@
           "vm": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "PluginRef": {
         "type": "object",
@@ -1661,7 +1694,8 @@
           "binary": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "QemuOptions": {
         "type": "object",
@@ -1735,7 +1769,8 @@
           "uuid": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Tpm": {
         "type": "object",

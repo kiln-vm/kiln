@@ -4,6 +4,69 @@
 
 ---
 
+## [v0.1.1] - 2026-12-17（插件机制重做：整份计划进出 · 隔离运行 · assets · 插件开发规范）
+
+按确认的设计重做计划插件机制，替换 v0.1.0 的插件协议（v0.1.0 的插件需要改写）。
+
+### 新增
+- **`kiln-plugin`**：
+  - 插件的清单读取、文件信任检查、沙箱运行、资源路径规范化、安装和测试用例；
+  - kilnd 和 `kiln plugin` 命令共用。
+- **插件目录与清单**：
+  - 插件是一个目录：`plugin.toml`（`name`、`version`、`plan_version`、`entry`、`timeout_ms`、`description`）、入口程序、可选的 `assets/` 和 `tests/`；
+  - 安装在 `/usr/lib/kiln/plugins/<名称>/`。
+- **隔离运行**：
+  - 以专用用户 `kiln-plugin` 运行（`packaging/sysusers.d/kiln.conf` 新增这个用户），不继承附加组；
+  - 新的网络命名空间：插件没有网络；
+  - 设置 `no_new_privs`；独立进程组，插件退出或超时后整个进程组被杀掉；
+  - 环境变量清空，工作目录为插件目录；
+  - 普通用户运行时通过用户命名空间断网，系统不允许时照常运行并给出警告 `plugin.sandbox`。
+- **资源文件**：插件新加或改动的文件路径只能指向自己的 `assets/`，规范化（解析 `..` 和符号链接）后再检查。
+- **计划格式**：
+  - `plan_version`（当前为 1）；
+  - 每项宿主机改动带 `id` 和 `source`；
+  - 所有计划类型拒绝未知字段。
+- **插件规则**：
+  - 计划中只有 QEMU 参数和宿主机改动可以由插件修改，其他部分必须原样交回；
+  - 禁止 `-set`、`-writeconfig`、`-chroot` 等选项，以及 JSON 形式的值；
+  - `vnc` 加入受保护参数；
+  - 每条规则在代码里附带原因，报错时显示。
+- **协议 JSON Schema**：由 `cargo xtask codegen` 生成，`api/plugin-input.v1.schema.json`、`api/plugin-output.v1.schema.json`。
+- **kilnd**：新参数 `--plugins-dir`（`KILN_PLUGINS_DIR`）。
+- **kiln 命令行**：
+  - `plugin list`、`plugin install <目录>`、`plugin test <目录> [--fixture] [--bless]`、`plugin input <目录> --fixture <用例>`；
+  - `plugin test` 把每个用例运行两次，结果不同即失败；
+  - `kiln plan` 单独列出插件新增或修改的参数（「set by plugins」），宿主机改动后面也标出由哪个插件新增或修改。
+- **示例插件**：
+  - `plugins/asset-tag`：Python，把资产标签写进 SMBIOS；
+  - `plugins/examples/oem-strings-{rust,go,jq}`：同一个最小插件的 Rust、Go、shell + jq 版本，把配置里的字符串写进 SMBIOS OEM 字符串；
+  - 都带测试用例，由 `cargo test` 运行；CI 设置 `KILN_REQUIRE_EXAMPLES=1`，缺少 python3、jq 或 go 时失败。
+- **文档**：
+  - `docs/PLUGINS.md`：插件开发规范，包括协议与完整接口示例、计划格式、来源标注、资源文件、隔离、测试与安装、能力范围、插件限制与如何修改、操作配方、四种语言的示例与附录代码、开发流程、规范与约定、常见错误与排查；
+  - `docs/plugin-examples/`：示例虚拟机配置和宿主机信息，以及由 `cargo xtask codegen` 生成的输入、输出示例。
+- **测试**：从 73 项增至 85 项。
+  - 插件规则：差异与来源、受保护参数、禁止选项、`-set`、JSON 形式、路径越界；
+  - 沙箱：断网、环境变量、超时、输出超限、残留子进程；
+  - 其他：清单、信任检查、安装、示例插件、确定性检查，以及文档附录与示例代码一致。
+
+### 修改
+- **插件协议**：
+  - 插件不再返回修改操作列表，改为读入 `{plan_version, plugin, config, host, plan, assets_dir}`，写出 `{plan, warnings}`，即修改后的完整计划；
+  - kilnd 比对前后差异，自动标注来源（`plugin:<名称>`、`kiln+plugin:<名称>`），插件删除的项记为提示 `plugin.removed`；
+  - 插件写的 `source` 不再起作用，可以省略。
+- **插件位置与用户**：
+  - 插件从 `/etc/kiln/plugins/<名称>`（单个文件）改为 `/usr/lib/kiln/plugins/<名称>/`（目录）；
+  - `--plugin-user` 的默认值从 `nobody` 改为 `kiln-plugin`；
+  - 超时由清单的 `timeout_ms` 决定，默认 10 秒，最多 60 秒。
+- **插件失败的报错**：写明退出码或信号，例如「退出码 1：…」。
+- **`kiln plan`**：插件列表显示为「plugins (in order)」。
+- **项目说明、架构、配置参考、项目规划、README**：按新的插件机制更新。
+
+### 删除
+- **v0.1.0 的插件协议**：操作列表（`set_option`、`add_arg` 等）和 `kilnd/src/plugins.rs`。
+
+---
+
 ## [v0.1.0] - 2026-12-16（M1 配置与计划引擎：虚拟机配置 · 宿主机探测 · 启动计划 · 插件扩展点）
 
 可以保存虚拟机配置、探测宿主机、在开机前预览完整的启动计划。还不能真正启动虚拟机（M2）。

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "plugins/examples/oem-strings-rust"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -16,6 +16,7 @@ kiln-api = { path = "crates/kiln-api" }
 kiln-client = { path = "crates/kiln-client" }
 kiln-hostinfo = { path = "crates/kiln-hostinfo" }
 kiln-plan = { path = "crates/kiln-plan" }
+kiln-plugin = { path = "crates/kiln-plugin" }
 kiln-spec = { path = "crates/kiln-spec" }
 kilnd = { path = "crates/kilnd" }
 

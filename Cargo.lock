@@ -468,7 +468,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kiln-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-hostinfo",
  "kiln-plan",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -488,7 +488,9 @@ dependencies = [
  "kiln-client",
  "kiln-hostinfo",
  "kiln-plan",
+ "kiln-plugin",
  "kiln-spec",
+ "nix",
  "serde_json",
  "tokio",
  "toml",
@@ -496,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -510,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-gateway"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -535,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-hostinfo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -545,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-plan"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "insta",
  "kiln-hostinfo",
@@ -557,8 +559,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-plugin"
+version = "0.1.1"
+dependencies = [
+ "kiln-hostinfo",
+ "kiln-plan",
+ "kiln-spec",
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "kiln-spec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -569,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "kilnd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -579,6 +595,7 @@ dependencies = [
  "kiln-client",
  "kiln-hostinfo",
  "kiln-plan",
+ "kiln-plugin",
  "kiln-spec",
  "nix",
  "serde",
@@ -682,6 +699,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys",
+]
+
+[[package]]
+name = "oem-strings-rust"
+version = "1.0.0"
+dependencies = [
+ "kiln-plugin",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1034,7 +1060,6 @@ version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
- "bytes",
  "libc",
  "mio",
  "pin-project-lite",
@@ -1321,11 +1346,15 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
+ "kiln-plan",
+ "kiln-plugin",
  "kilnd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -7,7 +7,6 @@
 pub mod api;
 pub mod daemon;
 pub mod listener;
-pub mod plugins;
 pub mod policy;
 pub mod vms;
 

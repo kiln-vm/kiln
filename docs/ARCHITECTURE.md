@@ -29,6 +29,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   即使 socket 权限被改松，陌生用户也进不来。
 - **网关不做授权**：它只负责「这个浏览器是不是这台机器的这个用户」，能做什么由 `kilnd` 决定。
 - **能连上 kilnd 就等于 root**：配置里可以写任意磁盘路径、直通任意设备、追加任意 QEMU 参数。所以 `kiln` 组只给可以信任为管理员的用户。插件也一样，只有 root 才能安装。
+- **插件是第三方代码，单独隔离**：以专用用户 `kiln-plugin` 运行、没有网络、拿不到特权，只能通过 stdout 交回一份计划。kilnd 按规则检查后才采用：控制通道受保护，文件路径只能指向插件自己的 `assets/`。详见 [PLUGINS.md](PLUGINS.md)。
 
 ## 2. crate 划分与依赖方向
 
@@ -38,13 +39,14 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | :--- | :--- | :--- |
 | `kiln-api` | 网络上传输的数据类型（serde + OpenAPI schema）；配置、宿主机信息、计划的类型从下面三个 crate 引出 | M0 |
 | `kiln-client` | Unix socket 上的 HTTP 客户端 | M0 |
-| `kilnd` | 守护进程：socket、对端校验、API 路由、配置存储、插件运行 | M0 |
+| `kilnd` | 守护进程：socket、对端校验、API 路由、配置存储 | M0 |
 | `kiln-gateway` | Web 网关 | M0 |
 | `kiln-cli` | 命令行，可执行文件名为 `kiln` | M0 |
 | `xtask` | 项目任务（`cargo xtask codegen`） | M0 |
 | `kiln-spec` | TOML 配置结构、校验、版本迁移（纯数据） | M1 |
 | `kiln-hostinfo` | 只读宿主机探测：CPU 拓扑 / L3 / 首选核、IOMMU、PCI / USB、KVM、固件描述文件 | M1 |
-| `kiln-plan` | 计划引擎：配置 + 宿主机信息 → 计划；纯函数，不依赖 tokio，不需要 root，用快照测试；插件协议 | M1 |
+| `kiln-plan` | 计划引擎：配置 + 宿主机信息 → 计划；纯函数，不依赖 tokio，不需要 root，用快照测试；插件协议与插件结果的检查规则 | M1 |
+| `kiln-plugin` | 插件的清单、文件信任检查、沙箱运行、资源路径规范化、安装、测试用例；kilnd 和 `kiln plugin` 命令共用 | v0.1.1 |
 
 ### 待建
 
@@ -60,8 +62,10 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 只能从左往右依赖，禁止反向：
 
 ```text
-kilnd ──▶ kiln-exec · kiln-qmp · kiln-plan · kiln-hostinfo · kiln-spec · kiln-api
+kilnd ──▶ kiln-exec · kiln-qmp · kiln-plugin · kiln-plan · kiln-hostinfo · kiln-spec · kiln-api
+kiln-plugin ──▶ kiln-plan（规则）· kiln-spec · kiln-hostinfo
 kiln-plan ──▶ kiln-spec、kiln-hostinfo 的数据类型
+kiln-cli ──▶ kiln-plugin（plugin 子命令，不经过 kilnd）
 kiln-api ──▶ kiln-spec · kiln-hostinfo · kiln-plan（只用数据类型）
 kiln-gateway · kiln-cli ──▶ kiln-client ──▶ kiln-api
 ```
@@ -78,14 +82,14 @@ VmSpec + HostInfo ──纯函数────────▶ Plan              (
                                      ├─ QEMU 参数
                                      ├─ 宿主机改动列表（每项带原值与还原方式）
                                      └─ 提醒
-Plan ──可选插件（独立进程，JSON 进/出，标注来源）──▶ Plan'  (kilnd, M1 ✅)
+Plan ──可选插件（隔离的独立进程，整份计划进/出，按差异标注来源）──▶ Plan'  (kiln-plugin ✅)
 Plan' ──逐项执行并写回滚日志──▶ 宿主机状态           (kiln-exec, M3)
       ──pre_exec 启动 qemu-next（-S 暂停）──▶ 绑核 ──▶ QMP cont   (kiln-qmp, M2)
 退出 / 启动失败 / kilnd 重启 ──▶ 按回滚日志逆序还原
 ```
 
 - 计划是纯数据：可以在开机前完整预览（`kiln plan <vm>`、网页的「启动计划预览」），可以导出 JSON，也可以写成快照测试。
-- QEMU 参数在计划里是结构化的：每个参数有唯一 ID 和来源（`kiln`、`config`、`plugin:<名称>`），插件按 ID 修改；渲染成 argv 是最后一步。
+- QEMU 参数在计划里是结构化的：每个参数有唯一 ID 和来源（`kiln`、`config`、`plugin:<名称>`、`kiln+plugin:<名称>`），插件按 ID 修改；渲染成 argv 是最后一步。宿主机改动同样带 ID 和来源。
 - 宿主机改动在计划里只是「要做什么」和「规划时看到的当前值」。真正执行时，`kiln-exec` 会再读一次当前值，写进回滚日志后才修改（M3）。
 - 硬件身份的随机种子存在配置里，因此同一份配置永远生成同一套身份。
 

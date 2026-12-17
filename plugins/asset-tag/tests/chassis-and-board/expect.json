@@ -1,0 +1,14 @@
+{
+  "args": [
+    {
+      "id": "smbios-type2",
+      "before": "-smbios type=2,serial=53BXXTLY0HC8",
+      "after": "-smbios type=2,serial=53BXXTLY0HC8,asset=LINE3-PLC-07"
+    },
+    {
+      "id": "smbios-type3",
+      "before": "-smbios type=3,serial=CGGCBJ7B1E8Z",
+      "after": "-smbios type=3,serial=CGGCBJ7B1E8Z,asset=LINE3-PLC-07"
+    }
+  ]
+}

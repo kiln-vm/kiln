@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 
 /// One `-flag [value]` pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Arg {
     /// Unique within the plan; what plugins refer to. QEMU device IDs are
     /// used as is; other kinds are prefixed (`netdev:net0`, `blockdev:disk0-file`)
@@ -18,7 +19,10 @@ pub struct Arg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub value: Option<Opts>,
-    /// `kiln`, `config` (from `qemu.extra_args`) or `plugin:<name>`.
+    /// Who set it: `kiln`, `config` (from `qemu.extra_args`), `plugin:<name>`,
+    /// or e.g. `kiln+plugin:<name>` when a plugin changed it. Kilnd works
+    /// this out by comparing plans, so a plugin may leave it out or empty.
+    #[serde(default)]
     pub source: String,
 }
 

@@ -214,9 +214,14 @@ async fn probe(d: &Daemon) -> HostInfo {
 
 async fn make_plan(d: &Daemon, spec: &kiln_spec::VmSpec) -> Plan {
     let host = probe(d).await;
-    let mut plan = kiln_plan::plan(spec, &host, &d.plan);
-    crate::plugins::run_all(d, spec, &host, &mut plan).await;
-    plan
+    let (runner, ctx, spec) = (d.plugin_runner(), d.plan.clone(), spec.clone());
+    tokio::task::spawn_blocking(move || {
+        let mut plan = kiln_plan::plan(&spec, &host, &ctx);
+        runner.apply_all(&spec, &host, &mut plan);
+        plan
+    })
+    .await
+    .expect("planning panicked")
 }
 
 async fn blocking<T: Send + 'static>(

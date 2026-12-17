@@ -1,0 +1,7 @@
+name = "oem-strings-rust"
+version = "1.0.0"
+plan_version = 1
+# 编译出的可执行文件，构建后复制到插件目录里（见 docs/PLUGINS.md）
+entry = "oem-strings-rust"
+timeout_ms = 2000
+description = "Writes SMBIOS OEM strings (type 11) from the VM config (Rust example)"

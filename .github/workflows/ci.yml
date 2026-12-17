@@ -26,6 +26,10 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked
       - name: Test
+        # The plugin examples need python3, jq and go (all on the runner);
+        # fail instead of skipping them when one is missing.
+        env:
+          KILN_REQUIRE_EXAMPLES: "1"
         run: cargo test --workspace --locked
       - name: Generated files are up to date
         run: |
