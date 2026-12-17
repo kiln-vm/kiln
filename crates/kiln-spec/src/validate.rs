@@ -255,10 +255,26 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
         err("memory.size", "使用大页时应为 2M 的整数倍".into());
     }
 
+    // Controllers
+    if !spec.controllers.usb {
+        if !spec.usb.is_empty() {
+            err(
+                "controllers.usb",
+                "配置了 USB 设备（[[usb]]），不能关掉 USB 控制器".into(),
+            );
+        }
+        if spec.display.kind == DisplayKind::Vnc && spec.display.tablet {
+            err(
+                "controllers.usb",
+                "VNC 触控板（display.tablet）是 USB 设备，不能关掉 USB 控制器".into(),
+            );
+        }
+    }
+
     // Firmware
     let fw = &spec.firmware;
     if fw.kind == FirmwareKind::Bios {
-        if fw.secure_boot == Some(true) {
+        if fw.secure_boot == Switch::On {
             err("firmware.secure_boot", "安全启动需要 UEFI 固件".into());
         }
         if fw.code.is_some() || fw.vars_template.is_some() {
@@ -450,19 +466,18 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
         ));
     }
 
-    // Tuning
-    if let Some(n) = spec.tuning.vcpu_nice
+    // Host tuning for the vCPUs' CPUs
+    if let Some(n) = spec.cpu.vcpu_nice
         && !(-20..=19).contains(&n)
     {
-        v.push(Issue::new("tuning.vcpu_nice", "应在 -20 到 19 之间"));
+        v.push(Issue::new("cpu.vcpu_nice", "应在 -20 到 19 之间"));
     }
-    let pinned = spec.cpu.pin != Pinning::None;
-    if !pinned
-        && (spec.tuning.isolate_host || spec.tuning.migrate_irqs || spec.tuning.cpu_performance)
+    if !spec.cpu.pin.dedicated()
+        && (spec.cpu.isolate_host || spec.cpu.migrate_irqs || spec.cpu.performance)
     {
         v.push(Issue::new(
-            "tuning",
-            "isolate_host、migrate_irqs、cpu_performance 需要绑核（cpu.pin 不能是 none）",
+            "cpu.pin",
+            "isolate_host、migrate_irqs、performance 需要独占的核（cpu.pin 为 exclusive 或 CPU 列表）",
         ));
     }
 
@@ -638,13 +653,19 @@ mod tests {
     }
 
     #[test]
-    fn tuning_needs_pinning() {
+    fn host_tuning_needs_pinning() {
+        // Schema 1 files had it under [tuning]; they are migrated.
         assert!(paths("[tuning]\nisolate_host = true").is_empty());
+        let p = issues_with(
+            "[cpu]\ncores = 2\npin = \"none\"\nisolate_host = true\n",
+            "",
+        );
+        assert_eq!(p[0].path, "cpu.pin");
         let p = issues_with(
             "[cpu]\ncores = 2\npin = \"none\"\n",
             "[tuning]\nisolate_host = true",
         );
-        assert_eq!(p[0].path, "tuning");
+        assert_eq!(p[0].path, "cpu.pin");
     }
 
     #[test]

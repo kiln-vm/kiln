@@ -12,7 +12,10 @@ use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{HOST, HeaderValue};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use kiln_api::{ApiError, Health, HostInfo, Peer, Plan, VersionInfo, VmDocument, VmSummary};
+use kiln_api::{
+    ApiError, Health, HostInfo, Peer, Plan, StateChange, StopResult, UsbAttachRequest, UsbAttached,
+    VersionInfo, VmDocument, VmStatus, VmSummary,
+};
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
@@ -147,6 +150,11 @@ impl Client {
         self.get_json("/v1/host").await
     }
 
+    /// Kernel and BIOS settings checked against what VMs need.
+    pub async fn host_advice(&self) -> Result<kiln_api::HostAdvice, Error> {
+        self.get_json("/v1/host/advice").await
+    }
+
     pub async fn list_vms(&self) -> Result<Vec<VmSummary>, Error> {
         self.get_json("/v1/vms").await
     }
@@ -174,6 +182,184 @@ impl Client {
     pub async fn plan_toml(&self, toml: &str) -> Result<Plan, Error> {
         self.send_toml(hyper::Method::POST, "/v1/plan", toml).await
     }
+
+    /// Sends `method path` with `body` as JSON (or no body) and decodes the
+    /// JSON answer.
+    pub async fn send_json<T: DeserializeOwned>(
+        &self,
+        method: hyper::Method,
+        path: &str,
+        body: Option<&impl serde::Serialize>,
+    ) -> Result<T, Error> {
+        let builder = Request::builder().method(method).uri(path);
+        let req = match body {
+            Some(b) => builder
+                .header(hyper::header::CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from(serde_json::to_vec(b)?)))?,
+            None => builder.body(Full::new(Bytes::new()))?,
+        };
+        Self::decode(self.send(req).await?).await
+    }
+
+    async fn vm_action<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/{action}", checked(name)?),
+            None::<&()>,
+        )
+        .await
+    }
+
+    pub async fn vm_status(&self, name: &str) -> Result<VmStatus, Error> {
+        self.get_json(&format!("/v1/vms/{}/status", checked(name)?))
+            .await
+    }
+
+    /// Plans and starts a stored VM; returns once the guest runs.
+    pub async fn start_vm(&self, name: &str) -> Result<VmStatus, Error> {
+        self.vm_action(name, "start").await
+    }
+
+    /// Presses the power button and waits up to `timeout_secs` (the
+    /// daemon's default when `None`) before stopping QEMU.
+    pub async fn shutdown_vm(
+        &self,
+        name: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<StopResult, Error> {
+        let query = timeout_secs.map_or(String::new(), |t| format!("?timeout={t}"));
+        self.vm_action(name, &format!("shutdown{query}")).await
+    }
+
+    /// Stops QEMU at once.
+    pub async fn stop_vm(&self, name: &str) -> Result<StopResult, Error> {
+        self.vm_action(name, "stop").await
+    }
+
+    pub async fn reset_vm(&self, name: &str) -> Result<VmStatus, Error> {
+        self.vm_action(name, "reset").await
+    }
+
+    pub async fn pause_vm(&self, name: &str) -> Result<VmStatus, Error> {
+        self.vm_action(name, "pause").await
+    }
+
+    pub async fn resume_vm(&self, name: &str) -> Result<VmStatus, Error> {
+        self.vm_action(name, "resume").await
+    }
+
+    /// Changes a running VM's placement and host tuning; see
+    /// [`kiln_api::AdjustRequest`].
+    pub async fn adjust_vm(
+        &self,
+        name: &str,
+        req: &kiln_api::AdjustRequest,
+    ) -> Result<kiln_api::Adjusted, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/adjust", checked(name)?),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn usb_list(&self, name: &str) -> Result<Vec<UsbAttached>, Error> {
+        self.get_json(&format!("/v1/vms/{}/usb", checked(name)?))
+            .await
+    }
+
+    pub async fn usb_attach(
+        &self,
+        name: &str,
+        device: &UsbAttachRequest,
+    ) -> Result<UsbAttached, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/usb", checked(name)?),
+            Some(device),
+        )
+        .await
+    }
+
+    /// Unplugs USB device `id`; returns the devices left.
+    pub async fn usb_detach(&self, name: &str, id: &str) -> Result<Vec<UsbAttached>, Error> {
+        // Device IDs go into the URL path too.
+        let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        if id.is_empty() || !id.chars().all(safe) {
+            return Err(Error::InvalidName(id.to_string()));
+        }
+        self.send_json(
+            hyper::Method::DELETE,
+            &format!("/v1/vms/{}/usb/{id}", checked(name)?),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// Follows `GET /v1/events`: every VM that is not stopped, then each
+    /// change of state.
+    pub async fn events(&self) -> Result<EventStream, Error> {
+        let req = Request::get("/v1/events").body(Empty::<Bytes>::new())?;
+        let resp = self.send(req).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(Self::decode::<serde_json::Value>(resp)
+                .await
+                .err()
+                .unwrap_or(Error::Status { status }));
+        }
+        Ok(EventStream {
+            body: resp.into_body(),
+            buf: Vec::new(),
+        })
+    }
+}
+
+/// State changes read from `GET /v1/events` (Server-Sent Events).
+#[derive(Debug)]
+pub struct EventStream {
+    body: Incoming,
+    buf: Vec<u8>,
+}
+
+impl EventStream {
+    /// The next change; `None` when the daemon ends the stream.
+    pub async fn next(&mut self) -> Option<Result<StateChange, Error>> {
+        loop {
+            if let Some(end) = self.buf.windows(2).position(|w| w == b"\n\n") {
+                let block: Vec<u8> = self.buf.drain(..end + 2).collect();
+                if let Some(change) = parse_event(&String::from_utf8_lossy(&block)) {
+                    return Some(change);
+                }
+                continue;
+            }
+            match self.body.frame().await? {
+                Ok(frame) => {
+                    if let Ok(data) = frame.into_data() {
+                        self.buf.extend_from_slice(&data);
+                    }
+                }
+                Err(e) => return Some(Err(e.into())),
+            }
+        }
+    }
+}
+
+/// One SSE block; only `state` events count, keep-alive comments do not.
+fn parse_event(block: &str) -> Option<Result<StateChange, Error>> {
+    let mut event = "message";
+    let mut data = String::new();
+    for line in block.lines() {
+        if let Some(v) = line.strip_prefix("event:") {
+            event = v.trim();
+        } else if let Some(v) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(v.strip_prefix(' ').unwrap_or(v));
+        }
+    }
+    (event == "state" && !data.is_empty()).then(|| serde_json::from_str(&data).map_err(Error::from))
 }
 
 /// VM names go into the URL path, so only valid names are sent.

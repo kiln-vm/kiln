@@ -21,15 +21,27 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install QEMU and swtpm
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm
+      # Lets the tests that boot a KVM VM through the API run where the
+      # runner has KVM; elsewhere they skip.
+      - name: Allow KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked
       - name: Test
-        # The plugin examples need python3, jq and go (all on the runner);
-        # fail instead of skipping them when one is missing.
+        # The plugin examples need python3, jq and go (all on the runner) and
+        # the QMP tests need QEMU; fail instead of skipping when one is missing.
         env:
           KILN_REQUIRE_EXAMPLES: "1"
+          KILN_REQUIRE_QEMU: "1"
         run: cargo test --workspace --locked
       - name: Generated files are up to date
         run: |

@@ -1,0 +1,20 @@
+[package]
+name = "kiln-qmp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Asynchronous QMP (QEMU Machine Protocol) client for Kiln"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "rt", "macros"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "rt", "macros", "time", "process"] }
+
+[lints]
+workspace = true

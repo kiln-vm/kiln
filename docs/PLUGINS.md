@@ -8,7 +8,7 @@
 | :--- | :--- |
 | 入门 | §1 插件在什么时候运行 · §2 快速开始 · §3 目录结构与清单 |
 | 接口 | §4 协议（含完整输入输出示例） · §5 计划 JSON · §6 来源标注 · §7 资源文件 |
-| 运行与发布 | §8 运行环境与隔离 · §9 测试 · §10 安装与管理 |
+| 运行与发布 | §8 安全模型（五道关卡）、运行环境与隔离 · §9 测试 · §10 安装与管理 |
 | 边界 | §11 能力范围 · §12 插件限制与如何修改 |
 | 写插件 | §13 示例解读 · §14 常用操作配方 · §15 多语言最小插件 · §16 开发流程 · §17 规范与约定 · §18 常见错误与排查 |
 | 附录 | 示例插件完整代码（Python、Rust、Go、shell + jq） |
@@ -363,7 +363,61 @@ args.append({"id": "my-table", "flag": "-acpitable", "value": "file=" + table})
 - **配置里原有的路径**：比如磁盘镜像不受影响，插件只是保留它们时不做检查。
 - **只读**：安装后的 `assets/` 属于 root，插件运行时不能修改。
 
-## 8. 运行环境与隔离
+## 8. 安全模型、运行环境与隔离
+
+### 8.1 安全模型总览
+
+**总原则：插件只提议，执行和回滚只由 kilnd 负责。**
+- 插件只能读入计划、写出一份修改后的计划，自己不执行任何东西：不启动 QEMU，不改宿主机，也不写文件。
+- kilnd 检查这份结果；被采纳的部分和 Kiln 自己生成的计划一样，由 kilnd 执行，出错时由 kilnd 回滚。
+
+插件从安装到结果被采纳，要依次通过五道关卡，任何一道不通过，这台虚拟机就不会启动：
+
+```text
+ 安装目录          运行              stdout            计划             计划里的每一项
+┌────────┐    ┌────────┐    ┌────────┐    ┌────────┐    ┌────────┐
+│ 1 可信 │ →  │ 2 隔离 │ →  │ 3 格式 │ →  │ 4 审核 │ →  │ 5 来源 │ → 采纳，由 kilnd 执行
+└────────┘    └────────┘    └────────┘    └────────┘    └────────┘
+ 谁能放进来     能碰到什么     能说什么       能改什么        改了要记名
+```
+
+| 关卡 | 守住什么 | 不通过时 |
+| :--- | :--- | :--- |
+| 1 可信 | 只有 root 能放进安装目录的、清单有效的插件才会运行 | 拒绝运行，报错见 §18「安装与加载」 |
+| 2 隔离 | 插件以低权限、无网络、空环境运行，有时间和输出上限 | 结束整个进程组，报错见 §18「运行」 |
+| 3 格式 | 输出必须严格符合 schema，多一个字段、拼错一个字段都不行 | 拒绝结果 |
+| 4 审核 | 只采纳 `qemu.args` 和 `host_changes` 的改动，并且要符合 §12 的三条规则 | 拒绝结果，报错见 §18「被规则拒绝」 |
+| 5 来源 | 每一项改动都标出是哪个插件做的，插件自己写的 `source` 不起作用 | 不拒绝：这一关只负责记名 |
+
+**维护索引**：每一关对应的代码。以后排查问题或按 §12「如何修改」放开限制时，从这里找到入口。
+- 测试 `docs_name_real_code` 会检查下表的每个文件和符号确实存在。
+- 写成 `名称()` 的是函数，其余是常量、类型或代码里用到的调用。
+- 改名或移动代码时，这张表要一起改，否则测试失败。
+
+<!-- code-refs:start -->
+| 关卡 | 做什么 | 文件 | 符号 |
+| :--- | :--- | :--- | :--- |
+| 1 可信 | 安装目录和插件目录：属于 root（或开发时的当前用户），组和其他用户不可写，没有符号链接 | `crates/kiln-plugin/src/trust.rs` | `check_owner()`、`check_tree()` |
+| 1 可信 | 打开插件时调用上面的检查；入口必须在插件目录内 | `crates/kiln-plugin/src/lib.rs` | `Plugin::open()`、`Runner::open()` |
+| 1 可信 | 清单：插件名、`plan_version` 与 Kiln 一致、`entry`、`timeout_ms` 在 100 到 `MAX_TIMEOUT_MS` 之间 | `crates/kiln-plugin/src/manifest.rs` | `check()`、`MAX_TIMEOUT_MS` |
+| 2 隔离 | 独立进程组、断网、切换到插件用户、清空附加组、禁止提权 | `crates/kiln-plugin/src/run.rs` | `confine()`、`setsid`、`CLONE_NEWNET`、`CLONE_NEWUSER`、`setgroups`、`setgid`、`setuid`、`set_no_new_privs` |
+| 2 隔离 | 清空环境变量；超时后杀掉整个进程组；限制输出大小 | `crates/kiln-plugin/src/run.rs` | `run()`、`env_clear`、`killpg`、`MAX_STDOUT`、`MAX_STDERR` |
+| 2 隔离 | 普通用户运行时能否用用户命名空间断网 | `crates/kiln-plugin/src/run.rs` | `userns_available()` |
+| 3 格式 | 解析 stdout；所有计划类型拒绝未知字段 | `crates/kiln-plugin/src/lib.rs` | `Plugin::exec()`、`PluginOutput` |
+| 3 格式 | 计划类型的定义 | `crates/kiln-plan/src/lib.rs` | `deny_unknown_fields`、`HostChange` |
+| 3 格式 | 协议的 JSON Schema，由 `cargo xtask codegen` 生成 | `api/plugin-output.v1.schema.json` | `additionalProperties` |
+| 4 审核 | 入口：`plan_version` 不变，固定部分（`vm`、`placement`、`identity`、`prepare`、`helpers`、`plugins`、`qemu.binary`）必须原样交回 | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()` |
+| 4 审核 | QEMU 参数：ID、受保护参数、禁止选项、JSON 形式、新路径 | `crates/kiln-plan/src/plugin.rs` | `merge_args()`、`check_flag()`、`check_json()`、`resolve_new_paths()`、`PROTECTED_ARGS`、`FORBIDDEN_FLAGS`、`PATH_KEYS`、`PATH_FLAGS` |
+| 4 审核 | 宿主机改动：ID 唯一；`kind` 只能是已知的种类（由格式一关的 `HostChange` 保证） | `crates/kiln-plan/src/plugin.rs` | `merge_host_changes()` |
+| 4 审核 | 路径规范化（解析 `..` 和符号链接）后必须在插件自己的 `assets/` 里 | `crates/kiln-plugin/src/lib.rs` | `Plugin::resolve_asset()` |
+| 5 来源 | 与插件运行前的计划比对，新增标 `plugin:<名称>`，修改标 `kiln+plugin:<名称>`；删除记为 `plugin.removed` | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()`、`merge_args()`、`merge_host_changes()`、`normalized()`、`tagged()` |
+| — | 按配置顺序逐个运行插件，任何一个失败都使计划出错 | `crates/kiln-plugin/src/lib.rs` | `Runner::apply_all()`、`Plugin::apply()` |
+<!-- code-refs:end -->
+
+- **规则的具体内容和原因**：见 §12；如何放开某条限制，见 §12「如何修改」。
+- **运行时的细节**：见下面的 §8.2。
+
+### 8.2 运行环境
 
 插件不需要也拿不到特权：
 
@@ -445,6 +499,8 @@ kiln plugin test plugins/asset-tag --bless
 - **不能修改 Kiln 的界面和 API**。插件的效果只体现在计划里，网页和命令行会如实显示它们改了什么。
 
 ## 12. 插件限制与如何修改
+
+这一节是 §8.1 安全模型中第 4 关「审核」的具体规则，每条规则对应的代码位置见 §8.1 的维护索引。
 
 为了让 kilnd 始终能控制、停止和还原虚拟机，插件的输出要通过一组默认的安全规则。
 

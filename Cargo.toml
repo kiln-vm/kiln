@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "plugins/examples/oem-strings-rust"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -14,14 +14,17 @@ publish = false
 # Internal crates
 kiln-api = { path = "crates/kiln-api" }
 kiln-client = { path = "crates/kiln-client" }
+kiln-exec = { path = "crates/kiln-exec" }
 kiln-hostinfo = { path = "crates/kiln-hostinfo" }
 kiln-plan = { path = "crates/kiln-plan" }
 kiln-plugin = { path = "crates/kiln-plugin" }
+kiln-qmp = { path = "crates/kiln-qmp" }
 kiln-spec = { path = "crates/kiln-spec" }
 kilnd = { path = "crates/kilnd" }
 
 # Async runtime and HTTP
 axum = "0.8.9"
+futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hyper = "1.13.1"
 hyper-util = "0.1.22"
@@ -48,6 +51,7 @@ base64 = "0.23.1"
 getrandom = "0.4.4"
 nix = "0.32.0"
 rust-embed = "8.14.0"
+zbus = "5.19.0"
 subtle = "2.6.1"
 
 # Tests

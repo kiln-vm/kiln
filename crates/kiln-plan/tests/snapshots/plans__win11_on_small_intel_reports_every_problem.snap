@@ -10,9 +10,15 @@ expression: p.notes
     "source": "kiln"
   },
   {
-    "level": "warn",
-    "code": "placement.too_many_vcpus",
-    "message": "需要 8 个物理核，宿主机只有 2 个，至少要给宿主机留一个核；不自动绑核",
+    "level": "error",
+    "code": "placement.no_free_cores",
+    "message": "需要 8 个空闲的物理核，现在只有 1 个：宿主机保留了 0-1，没有其他虚拟机占用。可以先停掉其他虚拟机、减少 vCPU，或者可以改用 pin = \"shared\"（共享）或 \"none\"",
+    "source": "kiln"
+  },
+  {
+    "level": "info",
+    "code": "clock.summary",
+    "message": "时钟：客户机用 Hyper-V 参考时钟 hv-time 计时；invtsc 关；HPET 关；RTC 从 localtime 开始，补发丢失的中断（slew）；PIT 丢失的节拍 discard",
     "source": "kiln"
   },
   {
@@ -24,7 +30,7 @@ expression: p.notes
   {
     "level": "warn",
     "code": "tuning.cpu_pm_unpinned",
-    "message": "cpu_pm 让客户机自己让 CPU 空闲，没有绑核时会拖慢宿主机上的其他程序",
+    "message": "guest_pm 让客户机自己让 CPU 空闲，没有绑核时会拖慢宿主机上的其他程序",
     "source": "kiln"
   },
   {
@@ -66,7 +72,7 @@ expression: p.notes
   {
     "level": "warn",
     "code": "tuning.unpinned",
-    "message": "没有绑核，isolate_host、migrate_irqs、cpu_performance 不生效",
+    "message": "没有绑核，isolate_host、migrate_irqs、performance 不生效",
     "source": "kiln"
   }
 ]

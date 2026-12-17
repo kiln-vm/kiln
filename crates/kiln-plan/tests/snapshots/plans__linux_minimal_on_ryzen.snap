@@ -169,9 +169,15 @@ expression: p
         "source": "kiln"
       },
       {
+        "id": "object:kiln-io-disk0",
+        "flag": "-object",
+        "value": "iothread,id=kiln-io-disk0",
+        "source": "kiln"
+      },
+      {
         "id": "disk0",
         "flag": "-device",
-        "value": "virtio-blk-pci,id=disk0,drive=disk0-fmt,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
+        "value": "virtio-blk-pci,id=disk0,drive=disk0-fmt,iothread=kiln-io-disk0,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
         "source": "kiln"
       },
       {
@@ -276,8 +282,10 @@ expression: p
       "driver=file,node-name=disk0-file,filename=/var/lib/kiln/images/debian.qcow2,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off",
       "-blockdev",
       "driver=qcow2,node-name=disk0-fmt,file=disk0-file,cache.direct=on,cache.no-flush=off,discard=unmap,read-only=off",
+      "-object",
+      "iothread,id=kiln-io-disk0",
       "-device",
-      "virtio-blk-pci,id=disk0,drive=disk0-fmt,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
+      "virtio-blk-pci,id=disk0,drive=disk0-fmt,iothread=kiln-io-disk0,serial=J1A6ZHPA0GFE6H4W,bus=kiln-rp1",
       "-blockdev",
       "driver=file,node-name=disk1-file,filename=/srv/iso/debian-13.iso,cache.direct=on,cache.no-flush=off,aio=io_uring,discard=ignore,read-only=on",
       "-blockdev",
@@ -316,13 +324,16 @@ expression: p
   ],
   "host_changes": [],
   "placement": {
+    "mode": "exclusive",
     "vcpus": [
-      0,
+      2,
       4,
       10,
       12
     ],
-    "emulator": "1-3,5-9,11,13-31",
+    "emulator": "0-1",
+    "held": "2-5,10-13",
+    "reserved": "0-1,16-17",
     "nice": null,
     "l3_domains": 1
   },
@@ -341,6 +352,24 @@ expression: p
   "plugins": [],
   "notes": [
     {
+      "level": "info",
+      "code": "placement.exclusive",
+      "message": "独占：分到 4 个空闲的物理核（CPU 2-5,10-13），vCPU 依次绑到 CPU 2,4,10,12；按现在其他虚拟机的占用情况计算，实际在启动时分配",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "placement.emulator",
+      "message": "QEMU 的其他线程在 CPU 0-1（宿主机保留的核，优先选和 vCPU 同一个 L3 缓存域的）",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "clock.summary",
+      "message": "时钟：客户机用 kvmclock 计时；invtsc 开；TSC 频率由 KVM 取宿主机的值，运行期间不变；RTC 从 utc 开始",
+      "source": "kiln"
+    },
+    {
       "level": "warn",
       "code": "identity.no_seed",
       "message": "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会自动生成种子",
@@ -350,6 +379,12 @@ expression: p
       "level": "info",
       "code": "firmware.chosen",
       "message": "固件：x64 UEFI for x86_64, 4MB FD（/usr/share/qemu/firmware/60-edk2-ovmf-x86_64-4m.json）",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "placement.iothreads",
+      "message": "1 个 virtio 磁盘各有一个 IO 线程，运行在CPU 0-1，和 QEMU 的其他线程在一起",
       "source": "kiln"
     }
   ]

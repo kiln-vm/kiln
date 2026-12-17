@@ -3,9 +3,30 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "paths": {
+    "/v1/events": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "State changes as Server-Sent Events: first one `state` event for every\nVM that is not stopped, then each change as it happens.",
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "`event: state` with a StateChange as data",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateChange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/health": {
       "get": {
         "tags": [
@@ -41,6 +62,37 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HostInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/advice": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "The host's kernel and BIOS settings checked against what VMs need,\nwith suggested kernel command-line options. Changes nothing.",
+        "operationId": "host_advice",
+        "responses": {
+          "200": {
+            "description": "Findings and suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostAdvice"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "host.toml is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -226,6 +278,120 @@
         }
       }
     },
+    "/v1/vms/{name}/adjust": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Changes a running VM: where its threads run (`cpu.pin`,\n`emulator_cpus`, `iothread_cpus`), the vCPUs' priority and host tuning\n(`isolate_host`, `migrate_irqs`, `performance`, `kvm.halt_poll_ns`).\nThe VM is planned again from the configuration it runs with plus the\nchanges; if anything else would differ, nothing changes and the answer\nis 409 `restart_needed`. With `save` the changes are also written into\nits configuration file.",
+        "operationId": "adjust_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjustRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Adjusted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Adjusted"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running, the changes need a restart (`restart_needed`), its CPUs are taken, or another running VM wants a different value for a host-wide setting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The changed configuration is not valid, or cannot run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Applying failed; the VM keeps its earlier settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/pause": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Pauses the guest; its memory stays, it does not run.",
+        "operationId": "pause_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/vms/{name}/plan": {
       "get": {
         "tags": [
@@ -278,6 +444,481 @@
         }
       }
     },
+    "/v1/vms/{name}/reset": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Resets the guest, like the reset button.",
+        "operationId": "reset_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/resume": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Lets a paused guest run again.",
+        "operationId": "resume_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/shutdown": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Presses the power button and waits for the guest to shut down; stops\nQEMU when it has not after the timeout.",
+        "operationId": "shutdown_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "timeout",
+            "in": "path",
+            "description": "Seconds to wait for the guest before stopping it; defaults to\n`[shutdown] timeout` in host.toml.",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopResult"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/start": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Plans the stored VM and starts it; returns once the guest runs. CPUs are\nallocated at this moment, from what other VMs hold now.",
+        "operationId": "start_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It runs already, its CPUs stayed taken, or another running VM wants a different value for a host-wide setting (`host_change_clash`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration or its plan has errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "QEMU or a helper failed to start",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/status": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Whether a VM runs, with its process and placement while it does.",
+        "operationId": "vm_status",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Its state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/stop": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Stops QEMU at once, without asking the guest: like pulling the plug.",
+        "operationId": "stop_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopResult"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/usb": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "USB devices plugged into a running VM, from its configuration or later.",
+        "operationId": "list_usb",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UsbAttached"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Plugs a host USB device into a running VM, for this run only.",
+        "operationId": "attach_usb",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsbAttachRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Plugged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsbAttached"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither bus and address nor vendor and product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device on the host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running, already plugged in, or the IDs match several devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/usb/{id}": {
+      "delete": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Unplugs a USB device from a running VM and waits until it is gone;\nreturns the devices left.",
+        "operationId": "detach_usb",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Device ID, from the list",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed; the devices left",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UsbAttached"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No USB device with that ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/whoami": {
       "get": {
         "tags": [
@@ -312,6 +953,57 @@
   },
   "components": {
     "schemas": {
+      "AdjustRequest": {
+        "type": "object",
+        "description": "Changes to a running VM (`POST /v1/vms/{name}/adjust`).",
+        "properties": {
+          "changes": {
+            "$ref": "#/components/schemas/Tune",
+            "description": "What to change; what is left out stays."
+          },
+          "save": {
+            "type": "boolean",
+            "description": "Also write the changes into the VM's configuration file, comments\nkept. Without it they last until the VM stops."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Adjusted": {
+        "type": "object",
+        "description": "Answer of `adjust`.",
+        "required": [
+          "vm",
+          "placement",
+          "saved"
+        ],
+        "properties": {
+          "host": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was done on the host."
+          },
+          "placement": {
+            "$ref": "#/components/schemas/Placement",
+            "description": "Where its threads run now."
+          },
+          "saved": {
+            "type": "boolean",
+            "description": "Whether the configuration file was changed."
+          },
+          "vm": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Warnings of the new plan."
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "description": "Body of every error response, from the daemon and the gateway alike.",
@@ -384,6 +1076,88 @@
           "emulated"
         ]
       },
+      "Clock": {
+        "type": "object",
+        "description": "The guest's clocks. Every key defaults to `auto`, which picks what suits\nthe guest system and the host.",
+        "properties": {
+          "hpet": {
+            "$ref": "#/components/schemas/Switch",
+            "description": "The emulated HPET."
+          },
+          "invtsc": {
+            "$ref": "#/components/schemas/Switch",
+            "description": "Tell the guest the TSC runs at a constant rate (`invtsc`)."
+          },
+          "kvmclock": {
+            "$ref": "#/components/schemas/Switch",
+            "description": "The paravirtual kvmclock."
+          },
+          "pit_lost_ticks": {
+            "$ref": "#/components/schemas/PitLostTicks",
+            "description": "What to do with PIT ticks the guest missed."
+          },
+          "rtc_base": {
+            "$ref": "#/components/schemas/RtcBase",
+            "description": "What the guest's real-time clock starts from."
+          },
+          "rtc_driftfix": {
+            "$ref": "#/components/schemas/RtcDriftfix",
+            "description": "Catch up on RTC interrupts the guest missed."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ClockSource",
+            "description": "The clock the guest keeps time with."
+          },
+          "tsc_frequency": {
+            "type": "string",
+            "description": "The guest's TSC frequency, e.g. `\"2.5GHz\"` or `\"2495286kHz\"`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClockInfo": {
+        "type": "object",
+        "description": "The kernel's clock sources, from `/sys/devices/system/clocksource`.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The clock sources the kernel can use. The TSC drops out of this list\nwhen the kernel finds it unstable."
+          },
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The clock source in use, e.g. `tsc` or `hpet`."
+          }
+        }
+      },
+      "ClockSource": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "hyperv",
+          "kvmclock",
+          "tsc"
+        ]
+      },
+      "Controllers": {
+        "type": "object",
+        "description": "Controllers the VM gets even with nothing attached, so devices can be\nplugged in while it runs.",
+        "properties": {
+          "usb": {
+            "type": "boolean",
+            "description": "An xHCI USB controller, for USB devices from the configuration, the\nVNC tablet and USB devices plugged in while the VM runs."
+          }
+        },
+        "additionalProperties": false
+      },
       "Cpu": {
         "type": "object",
         "required": [
@@ -404,15 +1178,38 @@
               "string",
               "null"
             ],
-            "description": "Host CPUs for QEMU's other threads. Defaults to the CPUs not given to\nvCPUs when pinning."
+            "description": "Host CPUs for QEMU's other threads. Defaults to the host's reserved\nCPUs for `exclusive` and CPU lists, and to the shared pool for\n`shared`."
+          },
+          "guest_pm": {
+            "type": "boolean",
+            "description": "Let the guest idle its CPUs itself (`-overcommit cpu-pm=on`). Only\nsensible when its CPUs are its own."
+          },
+          "iothread_cpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host CPUs for the disks' IO threads. Defaults to wherever QEMU's\nother threads run."
+          },
+          "isolate_host": {
+            "type": "boolean",
+            "description": "Keep host processes (the init, system and user units) off the\nvCPUs' CPUs while the VM runs."
+          },
+          "migrate_irqs": {
+            "type": "boolean",
+            "description": "Move host interrupts off the vCPUs' CPUs while the VM runs."
           },
           "model": {
             "type": "string",
             "description": "`host` passes the host CPU through; anything else is a QEMU CPU model."
           },
+          "performance": {
+            "type": "boolean",
+            "description": "Switch the vCPUs' CPUs to the `performance` cpufreq governor while\nthe VM runs."
+          },
           "pin": {
             "type": "string",
-            "description": "`auto`, `none`, or a host CPU list such as `0-15` with one CPU per\nvCPU: vCPU *i* runs on the *i*-th lowest CPU of the list."
+            "description": "`exclusive` (default), `shared`, `none`, or a host CPU list such as\n`0-15` with one CPU per vCPU: vCPU *i* runs on the *i*-th lowest CPU\nof the list."
           },
           "sockets": {
             "type": "integer",
@@ -423,6 +1220,14 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "vcpu_nice": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Nice value of the vCPU threads, −20 to 19."
           }
         },
         "additionalProperties": false
@@ -458,6 +1263,13 @@
               "null"
             ],
             "description": "cpufreq scaling driver, e.g. `amd-pstate-epp`."
+          },
+          "smt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SMT (hyper-threading) state from `/sys/devices/system/cpu/smt/control`:\n`on`, `off`, `forceoff`, `notsupported` or `notimplemented`."
           },
           "vendor": {
             "$ref": "#/components/schemas/CpuVendor"
@@ -525,6 +1337,10 @@
               "null"
             ],
             "description": "Defaults to `disk0`, `disk1`, … in file order."
+          },
+          "iothread": {
+            "$ref": "#/components/schemas/Switch",
+            "description": "An IO thread of its own, so its reads and writes do not wait on\nQEMU's main thread. Only virtio disks have one; `auto` is on for\nthem."
           },
           "media": {
             "$ref": "#/components/schemas/DiskMedia"
@@ -633,11 +1449,8 @@
             "description": "UEFI code image; normally chosen from the host's firmware descriptors."
           },
           "secure_boot": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Defaults to on for Windows guests with UEFI."
+            "$ref": "#/components/schemas/Switch",
+            "description": "Secure Boot; `auto` turns it on for Windows guests."
           },
           "type": {
             "$ref": "#/components/schemas/FirmwareKind"
@@ -774,9 +1587,45 @@
           },
           "name": {
             "type": "string"
+          },
+          "socket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Unix socket the helper creates once it is ready; QEMU starts after\nit appears."
           }
         },
         "additionalProperties": false
+      },
+      "HostAdvice": {
+        "type": "object",
+        "description": "Kernel and BIOS settings checked against what VMs need.",
+        "required": [
+          "notes",
+          "cmdline",
+          "vm_cpus"
+        ],
+        "properties": {
+          "cmdline": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kernel command-line options to add or change, such as\n`nohz_full=2-15`; empty when nothing should change. They take effect\nafter a reboot."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "description": "What was found, and what to change in the BIOS or on the kernel\ncommand line."
+          },
+          "vm_cpus": {
+            "type": "string",
+            "description": "CPUs VMs get: the online CPUs outside the host's reservation."
+          }
+        }
       },
       "HostChange": {
         "oneOf": [
@@ -956,6 +1805,10 @@
             },
             "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf`; `*` stands for `allow all`."
           },
+          "clock": {
+            "$ref": "#/components/schemas/ClockInfo",
+            "description": "The host's own clock source."
+          },
           "cpu": {
             "$ref": "#/components/schemas/CpuInfo"
           },
@@ -999,15 +1852,81 @@
           }
         }
       },
+      "HostUse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Drives a screen that is on, through this DRM connector.",
+            "required": [
+              "connector",
+              "kind"
+            ],
+            "properties": {
+              "connector": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "display"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Holds mounted filesystems or swap.",
+            "required": [
+              "device",
+              "mounts",
+              "kind"
+            ],
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "storage"
+                ]
+              },
+              "mounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Carries the default route.",
+            "required": [
+              "interface",
+              "kind"
+            ],
+            "properties": {
+              "interface": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "network"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A way the host is using a PCI device right now. A device in the path to\nit counts too: the USB controller of a USB disk, for example."
+      },
       "HyperV": {
         "type": "object",
         "properties": {
           "enable": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Hyper-V enlightenments. Defaults to on for Windows guests."
+            "$ref": "#/components/schemas/Switch",
+            "description": "Hyper-V enlightenments; `auto` turns them on for Windows guests."
           },
           "exclude": {
             "type": "array",
@@ -1104,10 +2023,40 @@
               "type": "string"
             }
           },
+          "isolated": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "CPUs isolated from the scheduler (`isolcpus`), from sysfs."
+          },
+          "nohz_full": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "CPUs running without the periodic tick (`nohz_full`), from sysfs;\nempty when none, `None` when the kernel cannot do it."
+          },
           "release": {
             "type": "string"
           }
         }
+      },
+      "Kvm": {
+        "type": "object",
+        "description": "KVM module parameters, set while the VM runs and restored when it\nstops. They apply to the whole host: VMs that run together must agree.",
+        "properties": {
+          "halt_poll_ns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`halt_poll_ns`: how long a halted vCPU polls before sleeping.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "KvmInfo": {
         "type": "object",
@@ -1407,6 +2356,13 @@
               "null"
             ]
           },
+          "host_use": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostUse"
+            },
+            "description": "Why the host itself needs it; passing it through takes that away."
+          },
           "iommu_group": {
             "type": [
               "integer",
@@ -1442,6 +2398,10 @@
           "address": {
             "type": "string",
             "description": "Host PCI address: `0000:01:00.0` or `01:00.0`."
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Pass it through even though the host is using it (a screen that is\non, mounted storage, the default route): an error becomes a warning."
           },
           "rom": {
             "type": [
@@ -1484,6 +2444,23 @@
           }
         }
       },
+      "PinMode": {
+        "type": "string",
+        "enum": [
+          "exclusive",
+          "shared",
+          "none",
+          "manual"
+        ]
+      },
+      "PitLostTicks": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "discard",
+          "delay"
+        ]
+      },
       "Placement": {
         "type": "object",
         "required": [
@@ -1498,10 +2475,27 @@
             ],
             "description": "Host CPUs for QEMU's other threads (I/O, emulation)."
           },
+          "held": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "CPUs this VM holds while it runs; no other VM gets them."
+          },
+          "iothreads": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host CPUs for the IO threads, from `cpu.iothread_cpus`; otherwise\nthey run with QEMU's other threads."
+          },
           "l3_domains": {
             "type": "integer",
             "description": "How many L3 cache domains the vCPUs span.",
             "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PinMode"
           },
           "nice": {
             "type": [
@@ -1510,6 +2504,17 @@
             ],
             "format": "int32",
             "description": "Nice value for vCPU threads."
+          },
+          "pool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`shared`: the CPUs every QEMU thread floats on."
+          },
+          "reserved": {
+            "type": "string",
+            "description": "CPUs the host keeps for itself."
           },
           "vcpus": {
             "type": "array",
@@ -1772,30 +2777,91 @@
         },
         "additionalProperties": false
       },
+      "RtcBase": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "utc",
+          "localtime"
+        ]
+      },
+      "RtcDriftfix": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "slew",
+          "none"
+        ]
+      },
+      "StateChange": {
+        "type": "object",
+        "description": "A change of state; also what `GET /v1/events` sends.",
+        "required": [
+          "vm",
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/VmState"
+          },
+          "vm": {
+            "type": "string"
+          }
+        }
+      },
+      "StopResult": {
+        "type": "object",
+        "description": "Answer of `shutdown` and `stop`.",
+        "required": [
+          "vm",
+          "how"
+        ],
+        "properties": {
+          "how": {
+            "$ref": "#/components/schemas/Stopped"
+          },
+          "vm": {
+            "type": "string"
+          }
+        }
+      },
+      "Stopped": {
+        "type": "string",
+        "description": "How a VM came to stop.",
+        "enum": [
+          "graceful",
+          "forced"
+        ]
+      },
+      "Switch": {
+        "type": "string",
+        "description": "A switch with an automatic setting: `\"auto\"`, `\"on\"` or `\"off\"`.",
+        "enum": [
+          "auto",
+          "on",
+          "off"
+        ]
+      },
       "Tpm": {
         "type": "object",
         "properties": {
           "enable": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "A software TPM 2.0 (swtpm). Defaults to on for Windows guests."
+            "$ref": "#/components/schemas/Switch",
+            "description": "A software TPM 2.0 (swtpm); `auto` turns it on for Windows guests."
           }
         },
         "additionalProperties": false
       },
-      "Tuning": {
+      "Tune": {
         "type": "object",
-        "description": "Host-side tuning. Every change here is recorded and undone when the VM\nstops.",
+        "description": "Changes to a running VM. A field left out stays as it is; for the\noptional settings `null` goes back to the default.",
         "properties": {
-          "cpu_performance": {
-            "type": "boolean",
-            "description": "Switch the vCPUs' CPUs to the `performance` cpufreq governor."
-          },
-          "cpu_pm": {
-            "type": "boolean",
-            "description": "Let the guest idle its CPUs itself (`-overcommit cpu-pm=on`). Only\nsensible when its CPUs are dedicated."
+          "emulator_cpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`cpu.emulator_cpus`."
           },
           "halt_poll_ns": {
             "type": [
@@ -1803,16 +2869,43 @@
               "null"
             ],
             "format": "int32",
-            "description": "KVM `halt_poll_ns` while the VM runs.",
+            "description": "`kvm.halt_poll_ns`.",
             "minimum": 0
           },
+          "iothread_cpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`cpu.iothread_cpus`."
+          },
           "isolate_host": {
-            "type": "boolean",
-            "description": "Keep host processes (init, system, user slices) off the vCPUs' CPUs."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`cpu.isolate_host`."
           },
           "migrate_irqs": {
-            "type": "boolean",
-            "description": "Move host interrupts off the vCPUs' CPUs."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`cpu.migrate_irqs`."
+          },
+          "performance": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`cpu.performance`."
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`cpu.pin`: `exclusive`, `shared`, `none` or a host CPU list."
           },
           "vcpu_nice": {
             "type": [
@@ -1820,10 +2913,88 @@
               "null"
             ],
             "format": "int32",
-            "description": "Nice value for vCPU threads, −20 to 19."
+            "description": "`cpu.vcpu_nice`."
           }
         },
         "additionalProperties": false
+      },
+      "UsbAttachRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/vms/{name}/usb`: a host USB device, either by bus and\naddress (as `lsusb` shows them) or by vendor and product ID.",
+        "properties": {
+          "addr": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "bus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hexadecimal, `258a` or `0x258a`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsbAttached": {
+        "type": "object",
+        "description": "A USB device plugged into a VM, from the configuration or later.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "addr": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "bus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "QEMU device ID."
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`0x258a` style, when the device was chosen by its IDs."
+          }
+        }
       },
       "UsbDevice": {
         "type": "object",
@@ -1988,6 +3159,12 @@
           "memory"
         ],
         "properties": {
+          "clock": {
+            "$ref": "#/components/schemas/Clock"
+          },
+          "controllers": {
+            "$ref": "#/components/schemas/Controllers"
+          },
           "cpu": {
             "$ref": "#/components/schemas/Cpu"
           },
@@ -2014,6 +3191,9 @@
           },
           "identity": {
             "$ref": "#/components/schemas/Identity"
+          },
+          "kvm": {
+            "$ref": "#/components/schemas/Kvm"
           },
           "memory": {
             "$ref": "#/components/schemas/Memory"
@@ -2052,9 +3232,6 @@
           "tpm": {
             "$ref": "#/components/schemas/Tpm"
           },
-          "tuning": {
-            "$ref": "#/components/schemas/Tuning"
-          },
           "usb": {
             "type": "array",
             "items": {
@@ -2063,6 +3240,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "VmState": {
+        "type": "string",
+        "description": "A VM's run state as kilnd sees it.",
+        "enum": [
+          "stopped",
+          "starting",
+          "running",
+          "paused",
+          "shutting_down",
+          "stopping"
+        ]
+      },
+      "VmStatus": {
+        "type": "object",
+        "description": "Answer of `GET /v1/vms/{name}/status` and the power operations.",
+        "required": [
+          "vm",
+          "state"
+        ],
+        "properties": {
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "QEMU's process ID while it runs."
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Placement",
+                "description": "Where its threads run, while it runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/VmState"
+          },
+          "vm": {
+            "type": "string"
+          }
+        }
       },
       "VmSummary": {
         "type": "object",
@@ -2077,6 +3301,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/VmState",
+            "description": "Whether it runs."
           },
           "valid": {
             "type": "boolean",

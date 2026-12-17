@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use kiln_hostinfo::HostInfo;
-pub use kiln_plan::Plan;
+pub use kiln_plan::{HostAdvice, Plan};
 pub use kiln_spec::{Issue, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
@@ -98,6 +98,120 @@ pub struct VmSummary {
     pub description: String,
     /// The file parses and validates.
     pub valid: bool,
+    /// Whether it runs.
+    #[serde(default)]
+    pub state: VmState,
+}
+
+/// A VM's run state as kilnd sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VmState {
+    /// Not running.
+    #[default]
+    Stopped,
+    /// Being prepared and started.
+    Starting,
+    Running,
+    Paused,
+    /// The power button was pressed; waiting for the guest to shut down.
+    ShuttingDown,
+    /// QEMU is exiting.
+    Stopping,
+}
+
+/// A change of state; also what `GET /v1/events` sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StateChange {
+    pub vm: String,
+    pub state: VmState,
+}
+
+/// How a VM came to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stopped {
+    /// The guest shut down by itself.
+    Graceful,
+    /// QEMU was told to quit, or killed.
+    Forced,
+}
+
+/// Answer of `GET /v1/vms/{name}/status` and the power operations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmStatus {
+    pub vm: String,
+    pub state: VmState,
+    /// QEMU's process ID while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i32>,
+    /// Where its threads run, while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<kiln_plan::Placement>,
+}
+
+/// Changes to a running VM (`POST /v1/vms/{name}/adjust`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustRequest {
+    /// What to change; what is left out stays.
+    #[serde(default)]
+    pub changes: kiln_spec::Tune,
+    /// Also write the changes into the VM's configuration file, comments
+    /// kept. Without it they last until the VM stops.
+    #[serde(default)]
+    pub save: bool,
+}
+
+/// Answer of `adjust`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Adjusted {
+    pub vm: String,
+    /// Where its threads run now.
+    pub placement: kiln_plan::Placement,
+    /// What was done on the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host: Vec<String>,
+    /// Warnings of the new plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Whether the configuration file was changed.
+    pub saved: bool,
+}
+
+/// Answer of `shutdown` and `stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StopResult {
+    pub vm: String,
+    pub how: Stopped,
+}
+
+/// A USB device plugged into a VM, from the configuration or later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UsbAttached {
+    /// QEMU device ID.
+    pub id: String,
+    pub bus: Option<u32>,
+    pub addr: Option<u32>,
+    /// `0x258a` style, when the device was chosen by its IDs.
+    pub vendor: Option<String>,
+    pub product: Option<String>,
+}
+
+/// Body of `POST /v1/vms/{name}/usb`: a host USB device, either by bus and
+/// address (as `lsusb` shows them) or by vendor and product ID.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsbAttachRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addr: Option<u32>,
+    /// Hexadecimal, `258a` or `0x258a`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
 }
 
 /// One VM configuration file with its parsed form.

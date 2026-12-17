@@ -1,0 +1,413 @@
+//! Running virtual machines: starting a plan, watching QEMU, power
+//! operations.
+//!
+//! Starting a VM ([`Machines::start`]):
+//! 1. refuse plans with errors; make the plan's host changes
+//!    ([`HostChanges`]);
+//! 2. create the plan's directories and copy its files (`prepare`);
+//! 3. start the helpers (swtpm) and wait for their sockets;
+//! 4. start QEMU paused (`-S`) in its own session, so it outlives kilnd;
+//! 5. connect to QMP, pin the vCPU threads and the other QEMU threads as
+//!    the plan's placement says, then let the guest run.
+//!
+//! Any failure on the way kills what was started and undoes the host
+//! changes, so nothing is left behind. A supervisor task then follows QMP events until the connection
+//! ends, which means QEMU exited; it reaps QEMU and the helpers and marks
+//! the VM stopped.
+//!
+//! Taking over ([`Machines::recover`]): QEMU and the helpers run in their
+//! own sessions, so they outlive kilnd. Each running VM keeps a record,
+//! `runtime.json` in its run directory, with the process IDs, their start
+//! times and the plan. A restarted kilnd reads the records, checks each
+//! process is still the same one (a reused PID has another start time),
+//! reconnects to QMP and watches the processes through pidfds, since they
+//! are no longer its children.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+mod adjust;
+mod host;
+mod launch;
+mod machine;
+mod placement;
+mod process;
+mod recover;
+mod usb;
+
+pub use adjust::{AdjustError, Adjusted};
+pub use host::{AcquireError, HostChanges};
+use launch::*;
+use machine::*;
+use placement::*;
+use process::*;
+use recover::*;
+pub use usb::UsbTarget;
+
+pub use kiln_api::{StateChange, Stopped, UsbAttached, VmState as State};
+use kiln_plan::{Helper, HostChange, Level, PinMode, Placement, Plan, Prepare};
+use kiln_qmp::{Events, Qmp, Vcpu};
+use kiln_spec::{CpuList, VmSpec};
+use nix::sched::{CpuSet, sched_setaffinity};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use serde::{Deserialize, Serialize};
+use tokio::io::unix::AsyncFd;
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+/// How long QEMU and the helpers get to bring up their sockets.
+const STARTUP: Duration = Duration::from_secs(30);
+/// How long QEMU gets to exit after `quit` before it is killed.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
+/// Bytes of a process log shown when it fails.
+const LOG_TAIL: u64 = 4096;
+
+#[derive(Debug)]
+enum Slot {
+    /// Being started; holds these CPUs already.
+    Starting(Option<CpuList>),
+    Up(Arc<Machine>),
+}
+
+impl Slot {
+    fn held(&self) -> Option<CpuList> {
+        match self {
+            Slot::Starting(held) => held.clone(),
+            Slot::Up(m) => m.placement().held,
+        }
+    }
+}
+
+/// Why a VM did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// It runs already.
+    Running(String),
+    /// Its plan wants CPUs another VM took since the plan was made; plan
+    /// again.
+    CpuClash(String),
+    /// The plan cannot be started: it has errors.
+    NotStartable(String),
+    /// Another running VM wants a different value for a host-wide setting.
+    HostClash(String),
+    /// Starting failed: QEMU or a helper refused or crashed.
+    Failed(String),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::Running(m)
+            | StartError::CpuClash(m)
+            | StartError::NotStartable(m)
+            | StartError::HostClash(m)
+            | StartError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// All VMs kilnd runs.
+#[derive(Debug)]
+pub struct Machines {
+    slots: Mutex<HashMap<String, Slot>>,
+    changes: broadcast::Sender<StateChange>,
+    /// Set when kilnd exits, so long-lived event streams end.
+    closing: watch::Sender<bool>,
+    /// Host changes of the running VMs.
+    host_changes: Arc<HostChanges>,
+}
+
+impl Default for Machines {
+    /// Host changes go to the real host, journaled in the default place,
+    /// without systemd (see [`Machines::with_host_changes`]).
+    fn default() -> Self {
+        Machines::with_host_changes(HostChanges::new(
+            kiln_exec::Host::system(),
+            "/var/lib/kiln/journal",
+        ))
+    }
+}
+
+impl Machines {
+    pub fn with_host_changes(host_changes: HostChanges) -> Machines {
+        Machines {
+            slots: Mutex::new(HashMap::new()),
+            changes: broadcast::channel(256).0,
+            closing: watch::channel(false).0,
+            host_changes: Arc::new(host_changes),
+        }
+    }
+
+    /// Undoes the host changes `vm` needed, in the background of the caller.
+    async fn release_host(&self, vm: &str) {
+        let hc = self.host_changes.clone();
+        let name = vm.to_string();
+        let warnings = tokio::task::spawn_blocking(move || hc.release(&name))
+            .await
+            .unwrap_or_else(|e| vec![e.to_string()]);
+        for w in warnings {
+            tracing::warn!(vm = %vm, warning = %w, "undoing host changes");
+        }
+    }
+}
+
+/// One running VM.
+#[derive(Debug)]
+pub struct Machine {
+    pub name: String,
+    /// QEMU's process ID; also its process group, as QEMU leads its own
+    /// session.
+    pub pid: i32,
+    /// The plan it runs with: the one it started with, or the last
+    /// adjustment.
+    plan: Mutex<Plan>,
+    /// The configuration of that plan, when known.
+    spec: Mutex<Option<VmSpec>>,
+    /// Process IDs of the helpers.
+    helpers: Vec<i32>,
+    /// Its runtime record.
+    record: PathBuf,
+    /// Held while it is being adjusted.
+    adjusting: tokio::sync::Mutex<()>,
+    qmp: Qmp,
+    state: watch::Sender<State>,
+    changes: broadcast::Sender<StateChange>,
+    /// The task following its events; aborted when kilnd lets go of it.
+    supervisor: Mutex<Option<JoinHandle<()>>>,
+    /// IDs of devices QEMU reports deleted (`DEVICE_DELETED`).
+    deleted: broadcast::Sender<String>,
+}
+
+impl Machines {
+    /// The state of `vm`: `Stopped` when kilnd does not run it.
+    pub fn state(&self, vm: &str) -> State {
+        match self.slots.lock().unwrap().get(vm) {
+            None => State::Stopped,
+            Some(Slot::Starting(_)) => State::Starting,
+            Some(Slot::Up(m)) => m.state(),
+        }
+    }
+
+    /// The running VM `vm`, if any.
+    pub fn get(&self, vm: &str) -> Option<Arc<Machine>> {
+        match self.slots.lock().unwrap().get(vm) {
+            Some(Slot::Up(m)) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
+    /// Names and states of every VM that is not stopped.
+    pub fn list(&self) -> Vec<StateChange> {
+        let slots = self.slots.lock().unwrap();
+        let mut all: Vec<_> = slots
+            .iter()
+            .map(|(vm, slot)| StateChange {
+                vm: vm.clone(),
+                state: match slot {
+                    Slot::Starting(_) => State::Starting,
+                    Slot::Up(m) => m.state(),
+                },
+            })
+            .collect();
+        all.sort_by(|a, b| a.vm.cmp(&b.vm));
+        all
+    }
+
+    /// CPUs held by each running (or starting) VM.
+    pub fn held(&self) -> BTreeMap<String, CpuList> {
+        self.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(vm, slot)| Some((vm.clone(), slot.held()?)))
+            .collect()
+    }
+
+    /// Moves every running shared VM onto the current shared pool: online
+    /// CPUs that are neither reserved nor held by a VM. Called whenever a
+    /// VM starts or stops, so shared VMs never run on exclusive cores.
+    pub fn rebalance(&self) {
+        let shared: Vec<Arc<Machine>> = self
+            .slots
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|s| match s {
+                Slot::Up(m) if m.placement().mode == PinMode::Shared => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        if shared.is_empty() {
+            return;
+        }
+        let Some(online) = online_cpus() else {
+            tracing::warn!("cannot read online CPUs; shared VMs keep their CPUs");
+            return;
+        };
+        let held = self.held();
+        for m in shared {
+            let busy = CpuList::new(
+                held.values()
+                    .flat_map(|l| l.cpus().iter().copied())
+                    .chain(m.placement().reserved.cpus().iter().copied()),
+            );
+            let pool = online.difference(&busy);
+            if pool.is_empty() {
+                tracing::warn!(vm = %m.name, "shared pool is empty; leaving the VM where it is");
+                continue;
+            }
+            if let Err(e) = float_all(Pid::from_raw(m.pid), &pool) {
+                tracing::warn!(vm = %m.name, error = %e, "cannot move shared VM");
+            }
+        }
+    }
+
+    /// Ends every event stream from [`Machines::closing`]; called when
+    /// kilnd exits.
+    pub fn close_streams(&self) {
+        self.closing.send_replace(true);
+    }
+
+    /// Becomes true when kilnd exits.
+    pub fn closing(&self) -> watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
+    /// Every state change from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<StateChange> {
+        self.changes.subscribe()
+    }
+
+    fn announce(&self, vm: &str, state: State) {
+        let _ = self.changes.send(StateChange {
+            vm: vm.to_owned(),
+            state,
+        });
+    }
+
+    /// Starts `plan` and returns once the guest runs.
+    pub async fn start(self: &Arc<Self>, plan: &Plan) -> Result<Arc<Machine>, StartError> {
+        self.start_with(plan, None).await
+    }
+
+    /// Starts `plan`, made from `spec`, and returns once the guest runs.
+    /// The configuration is kept for adjusting the VM while it runs.
+    pub async fn start_with(
+        self: &Arc<Self>,
+        plan: &Plan,
+        spec: Option<&VmSpec>,
+    ) -> Result<Arc<Machine>, StartError> {
+        startable(plan).map_err(StartError::NotStartable)?;
+        {
+            let mut slots = self.slots.lock().unwrap();
+            if slots.contains_key(&plan.vm) {
+                return Err(StartError::Running(format!(
+                    "虚拟机 {} 已经在运行",
+                    plan.vm
+                )));
+            }
+            // The plan was made with the CPUs held at that time; another VM
+            // may have started since.
+            if let Some(want) = &plan.placement.held {
+                for (vm, slot) in slots.iter() {
+                    if let Some(theirs) = slot.held()
+                        && want.intersects(&theirs)
+                    {
+                        return Err(StartError::CpuClash(format!(
+                            "计划分到的 CPU {want} 和正在运行的虚拟机 {vm}（占用 {theirs}）冲突，请重新生成计划后再启动"
+                        )));
+                    }
+                }
+            }
+            slots.insert(plan.vm.clone(), Slot::Starting(plan.placement.held.clone()));
+        }
+        self.announce(&plan.vm, State::Starting);
+
+        let hc = self.host_changes.clone();
+        let p = plan.clone();
+        let acquired = tokio::task::spawn_blocking(move || hc.acquire(&p))
+            .await
+            .unwrap_or_else(|e| Err(AcquireError::Failed(e.to_string())));
+        match acquired {
+            Ok(notes) => {
+                for n in notes {
+                    tracing::info!(vm = %plan.vm, "{n}");
+                }
+            }
+            Err(e) => {
+                self.slots.lock().unwrap().remove(&plan.vm);
+                self.announce(&plan.vm, State::Stopped);
+                return Err(match e {
+                    AcquireError::Clash(m) => StartError::HostClash(m),
+                    AcquireError::Failed(m) => {
+                        StartError::Failed(format!("宿主机改动没有做成，已还原：{m}"))
+                    }
+                });
+            }
+        }
+
+        match launch(plan, &self.host_changes).await {
+            Ok((qmp, events, qemu, helpers)) => {
+                let record = record_path(plan);
+                if let Err(e) = write_record(&record, plan, spec, &qemu, &helpers) {
+                    // Only a later takeover suffers; the VM itself is fine.
+                    tracing::warn!(vm = %plan.vm, error = %e, "cannot write the runtime record");
+                }
+                let machine = Arc::new(Machine {
+                    name: plan.vm.clone(),
+                    plan: Mutex::new(plan.clone()),
+                    spec: Mutex::new(spec.cloned()),
+                    helpers: helpers
+                        .iter()
+                        .filter_map(|h| h.pid().map(Pid::as_raw))
+                        .collect(),
+                    record: record.clone(),
+                    adjusting: tokio::sync::Mutex::new(()),
+                    pid: qemu.pid().map_or(0, Pid::as_raw),
+                    qmp,
+                    state: watch::channel(State::Running).0,
+                    changes: self.changes.clone(),
+                    supervisor: Mutex::new(None),
+                    deleted: broadcast::channel(16).0,
+                });
+                self.slots
+                    .lock()
+                    .unwrap()
+                    .insert(plan.vm.clone(), Slot::Up(machine.clone()));
+                self.announce(&plan.vm, State::Running);
+                self.rebalance();
+                let task = tokio::spawn(supervise(
+                    self.clone(),
+                    machine.clone(),
+                    events,
+                    Process::Own(Box::new(qemu)),
+                    helpers
+                        .into_iter()
+                        .map(|h| Process::Own(Box::new(h)))
+                        .collect(),
+                    record,
+                ));
+                *machine.supervisor.lock().unwrap() = Some(task);
+                Ok(machine)
+            }
+            Err(e) => {
+                self.release_host(&plan.vm).await;
+                self.slots.lock().unwrap().remove(&plan.vm);
+                self.announce(&plan.vm, State::Stopped);
+                Err(StartError::Failed(e))
+            }
+        }
+    }
+}

@@ -116,8 +116,15 @@ fn main() -> anyhow::Result<()> {
             swtpm_binary: args.swtpm.clone(),
             state_dir: args.state_dir.clone(),
             run_dir: args.run_dir.clone(),
+            ..kiln_plan::PlanContext::default()
         },
         plugin_user,
+        machines: std::sync::Arc::new(kilnd::machines::Machines::with_host_changes(
+            kilnd::machines::HostChanges::system(
+                &args.host_root,
+                std::path::Path::new(&args.state_dir).join("journal"),
+            ),
+        )),
     };
 
     let (std_listener, origin) = match activated {
@@ -132,10 +139,37 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("starting the async runtime")?;
+    let machines = daemon.machines.clone();
+    let config_dir = args.config_dir.clone();
+    let run_root = std::path::PathBuf::from(&args.run_dir);
     let result = runtime.block_on(async {
+        // VMs a previous kilnd left running.
+        machines.recover(&run_root).await;
         let listener = PeerListener::new(std_listener, policy)?;
         tracing::info!(origin = ?origin, uid = nix::unistd::geteuid().as_raw(), "kilnd {} listening", env!("CARGO_PKG_VERSION"));
-        kilnd::serve_with(listener, daemon, shutdown_signal()).await
+        let served = kilnd::serve_with(listener, daemon, shutdown_signal()).await;
+
+        // VMs keep running when only kilnd stops (an upgrade, a restart):
+        // the next kilnd takes them over. When the whole host shuts down,
+        // shut the guests down properly first.
+        if host_is_stopping() {
+            let grace = kilnd::daemon::read_host_config(&config_dir)
+                .map(|c| c.shutdown.timeout.0)
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "host.toml unreadable; using the default shutdown timeout");
+                    kiln_spec::ShutdownTimeout::default().0
+                });
+            tracing::info!(timeout = ?grace, "host is shutting down; shutting down VMs");
+            for (vm, result) in machines.shutdown_all(grace).await {
+                match result {
+                    Ok(how) => tracing::info!(vm = %vm, ?how, "VM stopped"),
+                    Err(e) => tracing::error!(vm = %vm, error = %e, "VM did not stop"),
+                }
+            }
+        } else {
+            machines.release().await;
+        }
+        served
     });
 
     if let SocketOrigin::Bound(path) = &origin {
@@ -143,6 +177,15 @@ fn main() -> anyhow::Result<()> {
     }
     tracing::info!("kilnd stopped");
     result.context("serving the API")
+}
+
+/// Whether systemd is shutting the host down (`systemctl is-system-running`
+/// says `stopping`). Without systemd the answer is no.
+fn host_is_stopping() -> bool {
+    std::process::Command::new("systemctl")
+        .arg("is-system-running")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
 }
 
 async fn shutdown_signal() {

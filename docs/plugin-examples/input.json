@@ -339,6 +339,10 @@
       "release": "7.3.8-1-cachyos-deckify",
       "cmdline": {}
     },
+    "clock": {
+      "current": null,
+      "available": []
+    },
     "bridge_allow": [
       "virbr0"
     ],
@@ -682,7 +686,8 @@
           "--ctrl",
           "type=unixio,path=/run/kiln/vms/line3-hmi/swtpm.sock,mode=0600",
           "--terminate"
-        ]
+        ],
+        "socket": "/run/kiln/vms/line3-hmi/swtpm.sock"
       }
     ],
     "prepare": [
@@ -713,7 +718,7 @@
         "source": "kiln",
         "change": {
           "kind": "isolate_host",
-          "allowed_cpus": "2-3,6-7",
+          "allowed_cpus": "0-1,6-7",
           "units": [
             "init.scope",
             "system.slice",
@@ -726,7 +731,7 @@
         "source": "kiln",
         "change": {
           "kind": "irq_affinity",
-          "cpus": "2-3,6-7"
+          "cpus": "0-1,6-7"
         }
       },
       {
@@ -741,13 +746,16 @@
       }
     ],
     "placement": {
+      "mode": "exclusive",
       "vcpus": [
-        0,
-        1,
+        2,
+        3,
         4,
         5
       ],
-      "emulator": "2-3,6-7",
+      "emulator": "0-1",
+      "held": "2-5",
+      "reserved": "0-1",
       "nice": null,
       "l3_domains": 1
     },
@@ -767,6 +775,24 @@
       "asset-tag"
     ],
     "notes": [
+      {
+        "level": "info",
+        "code": "placement.exclusive",
+        "message": "独占：分到 2 个空闲的物理核（CPU 2-5），vCPU 依次绑到 CPU 2-5；按现在其他虚拟机的占用情况计算，实际在启动时分配",
+        "source": "kiln"
+      },
+      {
+        "level": "info",
+        "code": "placement.emulator",
+        "message": "QEMU 的其他线程在 CPU 0-1（宿主机保留的核，优先选和 vCPU 同一个 L3 缓存域的）",
+        "source": "kiln"
+      },
+      {
+        "level": "info",
+        "code": "clock.summary",
+        "message": "时钟：客户机用 Hyper-V 参考时钟 hv-time 计时；invtsc 开；TSC 频率由 KVM 取宿主机的值，运行期间不变；HPET 关；RTC 从 localtime 开始，补发丢失的中断（slew）；PIT 丢失的节拍 discard",
+        "source": "kiln"
+      },
       {
         "level": "warn",
         "code": "firmware.no_enrolled_keys",

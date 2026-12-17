@@ -8,6 +8,13 @@ After=kilnd.socket
 ExecStart=/usr/bin/kilnd
 StateDirectory=kiln
 StateDirectoryMode=0700
+# VMs outlive kilnd: stopping or restarting kilnd (an upgrade, a crash)
+# leaves QEMU running, and the next kilnd takes the VMs over. Only kilnd
+# itself is signalled.
+KillMode=process
+# When the host shuts down, kilnd first shuts the guests down, waiting up
+# to [shutdown] timeout in host.toml (at most 9 minutes).
+TimeoutStopSec=10min
 # kilnd needs root for VFIO, cgroups and QEMU. The sandbox is tightened in
 # milestone M5, once the exact set of paths it touches is known.
 

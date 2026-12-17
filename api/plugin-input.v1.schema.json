@@ -29,6 +29,29 @@
       ],
       "type": "object"
     },
+    "ClockInfo": {
+      "description": "The kernel's clock sources, from `/sys/devices/system/clocksource`.",
+      "properties": {
+        "available": {
+          "description": "The clock sources the kernel can use. The TSC drops out of this list\nwhen the kernel finds it unstable.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "current": {
+          "description": "The clock source in use, e.g. `tsc` or `hpet`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
     "CpuInfo": {
       "properties": {
         "cpus": {
@@ -49,6 +72,13 @@
         },
         "scaling_driver": {
           "description": "cpufreq scaling driver, e.g. `amd-pstate-epp`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "smt": {
+          "description": "SMT (hyper-threading) state from `/sys/devices/system/cpu/smt/control`:\n`on`, `off`, `forceoff`, `notsupported` or `notimplemented`.",
           "type": [
             "string",
             "null"
@@ -149,6 +179,13 @@
         },
         "name": {
           "type": "string"
+        },
+        "socket": {
+          "description": "Unix socket the helper creates once it is ready; QEMU starts after\nit appears.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -322,6 +359,10 @@
           },
           "type": "array"
         },
+        "clock": {
+          "$ref": "#/$defs/ClockInfo",
+          "description": "The host's own clock source."
+        },
         "cpu": {
           "$ref": "#/$defs/CpuInfo"
         },
@@ -378,6 +419,75 @@
       ],
       "type": "object"
     },
+    "HostUse": {
+      "description": "A way the host is using a PCI device right now. A device in the path to\nit counts too: the USB controller of a USB disk, for example.",
+      "oneOf": [
+        {
+          "description": "Drives a screen that is on, through this DRM connector.",
+          "properties": {
+            "connector": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "display"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "connector",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Holds mounted filesystems or swap.",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "storage"
+              ],
+              "type": "string"
+            },
+            "mounts": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "device",
+            "mounts",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Carries the default route.",
+          "properties": {
+            "interface": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "network"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "interface",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "IommuInfo": {
       "properties": {
         "enabled": {
@@ -407,6 +517,20 @@
             "type": "string"
           },
           "type": "object"
+        },
+        "isolated": {
+          "description": "CPUs isolated from the scheduler (`isolcpus`), from sysfs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nohz_full": {
+          "description": "CPUs running without the periodic tick (`nohz_full`), from sysfs;\nempty when none, `None` when the kernel cannot do it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "release": {
           "type": "string"
@@ -610,6 +734,13 @@
             "null"
           ]
         },
+        "host_use": {
+          "description": "Why the host itself needs it; passing it through takes that away.",
+          "items": {
+            "$ref": "#/$defs/HostUse"
+          },
+          "type": "array"
+        },
         "iommu_group": {
           "format": "int32",
           "minimum": 0,
@@ -644,6 +775,15 @@
       ],
       "type": "object"
     },
+    "PinMode": {
+      "enum": [
+        "exclusive",
+        "shared",
+        "none",
+        "manual"
+      ],
+      "type": "string"
+    },
     "Placement": {
       "additionalProperties": false,
       "properties": {
@@ -654,10 +794,27 @@
             "null"
           ]
         },
+        "held": {
+          "description": "CPUs this VM holds while it runs; no other VM gets them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "iothreads": {
+          "description": "Host CPUs for the IO threads, from `cpu.iothread_cpus`; otherwise\nthey run with QEMU's other threads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "l3_domains": {
           "description": "How many L3 cache domains the vCPUs span.",
           "minimum": 0,
           "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/PinMode"
         },
         "nice": {
           "description": "Nice value for vCPU threads.",
@@ -666,6 +823,17 @@
             "integer",
             "null"
           ]
+        },
+        "pool": {
+          "description": "`shared`: the CPUs every QEMU thread floats on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reserved": {
+          "description": "CPUs the host keeps for itself.",
+          "type": "string"
         },
         "vcpus": {
           "description": "Host CPU for each vCPU, in vCPU order; empty when vCPUs float.",

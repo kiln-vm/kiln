@@ -47,13 +47,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `kiln-hostinfo` | 只读宿主机探测：CPU 拓扑 / L3 / 首选核、IOMMU、PCI / USB、KVM、固件描述文件 | M1 |
 | `kiln-plan` | 计划引擎：配置 + 宿主机信息 → 计划；纯函数，不依赖 tokio，不需要 root，用快照测试；插件协议与插件结果的检查规则 | M1 |
 | `kiln-plugin` | 插件的清单、文件信任检查、沙箱运行、资源路径规范化、安装、测试用例；kilnd 和 `kiln plugin` 命令共用 | v0.1.1 |
-
-### 待建
-
-| crate | 职责 | 何时建立 |
-| :--- | :--- | :--- |
-| `kiln-qmp` | QMP 客户端 | M2 |
-| `kiln-exec` | 宿主机改动的执行与回滚日志 | M3 |
+| `kiln-qmp` | 异步 QMP 客户端：按 ID 对应回复、事件流；一次只服务一个客户端，前一个离开后新的可以接管 | M2 |
+| `kiln-exec` | 宿主机改动的执行与回滚日志：VFIO 绑定、调频、中断迁移、KVM 参数、systemd 单元的 `AllowedCPUs` 和虚拟机的 scope | M3 |
 
 `kilnd` 只负责组装：API 路由、进程管理、调用以上各 crate。
 

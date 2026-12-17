@@ -7,16 +7,22 @@
 
 mod cpulist;
 mod edit;
+mod host;
 mod migrate;
 mod model;
 mod size;
+mod tune;
 mod validate;
 
 pub use cpulist::{CpuList, MAX_CPU};
 pub use edit::{Seed, ensure_seed};
-pub use migrate::{Migration, migrate_with};
+pub use host::{
+    HOST_SCHEMA, HostConfig, HostCpu, HostShutdown, Reserved, ShutdownTimeout, parse_host,
+};
+pub use migrate::{Migration, migrate_text, migrate_with};
 pub use model::*;
 pub use size::MemSize;
+pub use tune::Tune;
 pub use validate::{
     HYPERV_ENLIGHTENMENTS, Issue, PortForward, Protocol, RESERVED_ID_PREFIX, guess_format,
     normalize_pci_address, normalize_usb_id, parse_forward, parse_resolution, valid_mac,
@@ -57,9 +63,11 @@ impl std::error::Error for SpecError {}
 
 /// Parses, migrates and validates a configuration file.
 pub fn parse(text: &str) -> Result<VmSpec, SpecError> {
+    // Catch syntax errors with toml's clearer messages first.
+    toml::from_str::<toml::Table>(text).map_err(|e| SpecError::one("", toml_message(&e)))?;
+    let text = migrate::migrate_text(text)?;
     let table: toml::Table =
-        toml::from_str(text).map_err(|e| SpecError::one("", toml_message(&e)))?;
-    let table = migrate::migrate(table)?;
+        toml::from_str(&text).map_err(|e| SpecError::one("", toml_message(&e)))?;
     let spec: VmSpec = table
         .try_into()
         .map_err(|e: toml::de::Error| SpecError::one("", toml_message(&e)))?;
@@ -100,7 +108,7 @@ size = "2G"
         let s = parse(MINIMAL).unwrap();
         assert_eq!(s.cpu.vcpus(), 2);
         assert_eq!(s.cpu.model, "host");
-        assert_eq!(s.cpu.pin, Pinning::Auto);
+        assert_eq!(s.cpu.pin, Pinning::Exclusive);
         assert_eq!(s.memory.size.mib(), 2048);
         assert_eq!(s.display.kind, DisplayKind::Vnc);
         assert_eq!(s.guest.os, GuestOs::Other);
@@ -117,5 +125,33 @@ size = "2G"
     fn round_trips_through_toml() {
         let s = parse(MINIMAL).unwrap();
         assert_eq!(parse(&to_toml(&s)).unwrap(), s);
+    }
+
+    #[test]
+    fn clock_section() {
+        let spec = parse(&format!(
+            "{}\n[clock]\nsource = \"tsc\"\nhpet = \"off\"\ntsc_frequency = \"2.5GHz\"\nrtc_base = \"utc\"\n",
+            MINIMAL.replace("schema = 1", "schema = 2")
+        ))
+        .unwrap();
+        assert_eq!(spec.clock.source, ClockSource::Tsc);
+        assert_eq!(spec.clock.hpet, Switch::Off);
+        assert_eq!(spec.clock.invtsc, Switch::Auto);
+        assert_eq!(spec.clock.tsc_frequency, TscFrequency::Hz(2_500_000_000));
+        assert_eq!(spec.clock.tsc_frequency.to_string(), "2500000kHz");
+
+        for (text, hz) in [("2495286kHz", 2_495_286_000), ("3000MHz", 3_000_000_000)] {
+            assert_eq!(text.parse::<TscFrequency>(), Ok(TscFrequency::Hz(hz)));
+        }
+        assert_eq!("auto".parse::<TscFrequency>(), Ok(TscFrequency::Auto));
+        assert!(
+            "50MHz"
+                .parse::<TscFrequency>()
+                .unwrap_err()
+                .contains("超出范围")
+        );
+        assert!("fast".parse::<TscFrequency>().is_err());
+        let wrong = parse(&format!("{}\n[clock]\nhpet = \"yes\"\n", MINIMAL)).unwrap_err();
+        assert!(wrong.to_string().contains("clock.hpet"), "{wrong}");
     }
 }

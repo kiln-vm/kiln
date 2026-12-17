@@ -123,7 +123,7 @@ expression: p
       {
         "id": "cpu",
         "flag": "-cpu",
-        "value": "host,migratable=off,topoext=on,invtsc=on,host-cache-info=on,l3-cache=off,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
+        "value": "host,migratable=off,topoext=on,invtsc=on,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
         "source": "kiln"
       },
       {
@@ -315,7 +315,7 @@ expression: p
       "-machine",
       "q35,accel=kvm,smm=on,vmport=off,hpet=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars",
       "-cpu",
-      "host,migratable=off,topoext=on,invtsc=on,host-cache-info=on,l3-cache=off,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
+      "host,migratable=off,topoext=on,invtsc=on,hv-relaxed=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-runtime=on,hv-synic=on,hv-stimer=on,hv-stimer-direct=on,hv-reset=on,hv-frequencies=on,hv-tlbflush=on,hv-ipi=on,hv-time=on,hv-avic=on",
       "-smp",
       "16,sockets=1,cores=8,threads=2",
       "-m",
@@ -380,7 +380,8 @@ expression: p
         "--ctrl",
         "type=unixio,path=/run/kiln/vms/win11/swtpm.sock,mode=0600",
         "--terminate"
-      ]
+      ],
+      "socket": "/run/kiln/vms/win11/swtpm.sock"
     }
   ],
   "prepare": [
@@ -411,7 +412,7 @@ expression: p
       "source": "kiln",
       "change": {
         "kind": "isolate_host",
-        "allowed_cpus": "16-31",
+        "allowed_cpus": "0-1,16-29",
         "units": [
           "init.scope",
           "system.slice",
@@ -424,14 +425,33 @@ expression: p
       "source": "kiln",
       "change": {
         "kind": "irq_affinity",
-        "cpus": "16-31"
+        "cpus": "0-1,16-29"
+      }
+    },
+    {
+      "id": "cpu-governor",
+      "source": "kiln",
+      "change": {
+        "kind": "cpu_governor",
+        "cpus": "2-15,30-31",
+        "from": "performance",
+        "to": "performance"
+      }
+    },
+    {
+      "id": "kvm:halt_poll_ns",
+      "source": "kiln",
+      "change": {
+        "kind": "kvm_param",
+        "name": "halt_poll_ns",
+        "from": "50000",
+        "to": "50000"
       }
     }
   ],
   "placement": {
+    "mode": "exclusive",
     "vcpus": [
-      0,
-      1,
       2,
       3,
       4,
@@ -445,11 +465,15 @@ expression: p
       12,
       13,
       14,
-      15
+      15,
+      30,
+      31
     ],
-    "emulator": "16-31",
+    "emulator": "0-1,16-17",
+    "held": "2-15,30-31",
+    "reserved": "0-1,16-17",
     "nice": -10,
-    "l3_domains": 1
+    "l3_domains": 2
   },
   "identity": {
     "uuid": "2bbcd6c2-ccd0-49e8-8cdf-d999f0caa7e5",
@@ -466,6 +490,30 @@ expression: p
   },
   "plugins": [],
   "notes": [
+    {
+      "level": "info",
+      "code": "placement.exclusive",
+      "message": "独占：分到 8 个空闲的物理核（CPU 2-15,30-31），vCPU 依次绑到 CPU 2-15,30-31；按现在其他虚拟机的占用情况计算，实际在启动时分配",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "placement.spans_l3",
+      "message": "vCPU 分布在 2 个 L3 缓存域上，跨域访问缓存会慢一些",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "placement.emulator",
+      "message": "QEMU 的其他线程在 CPU 0-1,16-17（宿主机保留的核，优先选和 vCPU 同一个 L3 缓存域的）",
+      "source": "kiln"
+    },
+    {
+      "level": "info",
+      "code": "clock.summary",
+      "message": "时钟：客户机用 Hyper-V 参考时钟 hv-time 计时；invtsc 开；TSC 频率由 KVM 取宿主机的值，运行期间不变；HPET 关；RTC 从 localtime 开始，补发丢失的中断（slew）；PIT 丢失的节拍 discard",
+      "source": "kiln"
+    },
     {
       "level": "warn",
       "code": "firmware.no_enrolled_keys",
@@ -488,18 +536,6 @@ expression: p
       "level": "info",
       "code": "usb.absent_optional",
       "message": "USB 设备 0x258a:0x01b6（usb0）未插入，按可选设备跳过",
-      "source": "kiln"
-    },
-    {
-      "level": "info",
-      "code": "tuning.governor_already",
-      "message": "vCPU 所在 CPU 的调频策略已经是 performance",
-      "source": "kiln"
-    },
-    {
-      "level": "info",
-      "code": "tuning.halt_poll_already",
-      "message": "halt_poll_ns 已经是 50000",
       "source": "kiln"
     }
   ]

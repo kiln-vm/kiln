@@ -39,6 +39,7 @@ fn small_intel() -> HostInfo {
             model_name: "Small Intel".into(),
             flags: vec!["vmx".into()],
             scaling_driver: None,
+            smt: None,
             cpus,
         },
         memory: MemoryInfo {
@@ -95,6 +96,9 @@ fn win11_on_small_intel_reports_every_problem() {
     assert_eq!(
         errors(&p),
         [
+            // 16 vCPUs need 8 whole free cores; this host has 4 cores and
+            // keeps one: exclusive VMs that do not fit are refused.
+            "placement.no_free_cores",
             "firmware.not_found",
             "pci.no_iommu",
             "pci.not_found",
@@ -109,7 +113,13 @@ fn win11_on_small_intel_reports_every_problem() {
 /// launch log), apart from the differences listed in the comments.
 #[test]
 fn win11_matches_old_vm_studio() {
-    let p = plan(&spec("win11"), &ryzen(), &PlanContext::default());
+    // The old setup kept the whole second CCD (16-31) for the host and
+    // QEMU's other threads; as a host.toml that is `reserved = "16-31"`.
+    let ctx = PlanContext {
+        host_config: kiln_spec::parse_host("schema = 1\n[cpu]\nreserved = \"16-31\"").unwrap(),
+        ..PlanContext::default()
+    };
+    let p = plan(&spec("win11"), &ryzen(), &ctx);
 
     assert_eq!(arg(&p, "smp"), "16,sockets=1,cores=8,threads=2");
     assert_eq!(arg(&p, "m"), "8192M");
@@ -214,8 +224,9 @@ fn win11_matches_old_vm_studio() {
     assert!(p.arg("usb0").is_none());
 
     // Host tuning as in the old run: host slices and IRQs on 16-31.
-    // halt_poll_ns and the governor already have the wanted values on this
-    // host, and the GPU is already bound to vfio-pci, so nothing to change there.
+    // halt_poll_ns and the governor are listed even though the host has
+    // the values already (VMs running together share them); the GPU is
+    // already bound to vfio-pci, so nothing to change there.
     let changes: Vec<(&str, &str, &HostChange)> = p
         .host_changes
         .iter()
@@ -241,6 +252,24 @@ fn win11_matches_old_vm_studio() {
                 "kiln",
                 &HostChange::IrqAffinity {
                     cpus: "16-31".parse().unwrap()
+                }
+            ),
+            (
+                "cpu-governor",
+                "kiln",
+                &HostChange::CpuGovernor {
+                    cpus: "0-15".parse().unwrap(),
+                    from: Some("performance".into()),
+                    to: "performance".into(),
+                }
+            ),
+            (
+                "kvm:halt_poll_ns",
+                "kiln",
+                &HostChange::KvmParam {
+                    name: "halt_poll_ns".into(),
+                    from: Some("50000".into()),
+                    to: "50000".into(),
                 }
             ),
         ]
@@ -445,4 +474,388 @@ fn host_change_ids_are_unique() {
 fn plans_are_deterministic() {
     let (s, h, c) = (spec("win11"), ryzen(), PlanContext::default());
     assert_eq!(plan(&s, &h, &c), plan(&s, &h, &c));
+}
+
+/// CPUs are allocated by the host as a whole: reserved cores, exclusive
+/// cores per VM, a shared pool, and conflicts with CPU lists.
+#[test]
+fn cpus_are_allocated_by_the_host() {
+    let host = ryzen();
+    let vm = |name: &str, pin: &str, cores: u32| {
+        kiln_spec::parse(&format!(
+            "schema = 2\nname = \"{name}\"\n[cpu]\ncores = {cores}\npin = \"{pin}\"\n[memory]\nsize = \"1G\"\n"
+        ))
+        .unwrap()
+    };
+    let mut ctx = PlanContext::default();
+
+    // Default reservation: the first core of each L3 domain (CPUs 0-1 and
+    // 16-17 on this two-CCD host).
+    let a = plan(&vm("a", "exclusive", 4), &host, &ctx);
+    assert!(a.ok, "{:?}", errors(&a));
+    assert_eq!(a.placement.reserved.to_string(), "0-1,16-17");
+    let a_held = a.placement.held.clone().unwrap();
+    assert_eq!(a.placement.vcpus.len(), 4);
+    assert_eq!(a_held.len(), 8, "whole cores, SMT siblings included");
+    assert!(!a_held.intersects(&a.placement.reserved));
+    assert_eq!(a.placement.l3_domains, 1);
+    // QEMU's other threads: the reserved core in the vCPUs' L3 domain.
+    let emu = a.placement.emulator.clone().unwrap();
+    assert!(emu.len() == 2 && emu.cpus().iter().all(|c| a.placement.reserved.contains(*c)));
+
+    // A second exclusive VM never gets the first one's cores.
+    ctx.held.insert("a".into(), a_held.clone());
+    let b = plan(&vm("b", "exclusive", 4), &host, &ctx);
+    assert!(b.ok);
+    assert!(!b.placement.held.as_ref().unwrap().intersects(&a_held));
+    // Planning `a` again ignores its own entry.
+    assert_eq!(
+        plan(&vm("a", "exclusive", 4), &host, &ctx).placement.held,
+        Some(a_held.clone())
+    );
+
+    // `b`, adjusted while it runs, keeps its cores (though `a`'s ordering
+    // would now give it others), unless another VM took them meanwhile.
+    let b_now = b.placement.clone();
+    ctx.held.remove("a");
+    let fresh = plan(&vm("b", "exclusive", 4), &host, &ctx);
+    assert_ne!(fresh.placement.held, b_now.held);
+    ctx.current = Some(b_now.clone());
+    let kept = plan(&vm("b", "exclusive", 4), &host, &ctx);
+    assert_eq!(kept.placement.vcpus, b_now.vcpus);
+    assert_eq!(kept.placement.held, b_now.held);
+    ctx.held.insert("x".into(), b_now.held.clone().unwrap());
+    let moved = plan(&vm("b", "exclusive", 4), &host, &ctx);
+    assert!(
+        !moved
+            .placement
+            .held
+            .unwrap()
+            .intersects(b_now.held.as_ref().unwrap())
+    );
+    ctx.held.remove("x");
+    ctx.current = None;
+    ctx.held.insert("a".into(), a_held.clone());
+
+    // A shared VM floats on everything neither reserved nor held.
+    let s = plan(&vm("s", "shared", 4), &host, &ctx);
+    let pool = s.placement.pool.clone().unwrap();
+    assert!(s.placement.vcpus.is_empty());
+    assert!(!pool.intersects(&a_held) && !pool.intersects(&s.placement.reserved));
+    assert_eq!(pool.len(), 32 - 4 - 8);
+
+    // Not enough free cores: refused, naming who holds what.
+    let big = plan(&vm("big", "exclusive", 12), &host, &ctx);
+    assert_eq!(errors(&big), ["placement.no_free_cores"]);
+    let msg = &big
+        .notes
+        .iter()
+        .find(|n| n.code == "placement.no_free_cores")
+        .unwrap()
+        .message;
+    assert!(msg.contains("a 占用"), "{msg}");
+
+    // A CPU list may not use another VM's CPUs; using reserved ones warns.
+    let first = a_held.cpus()[0];
+    let clash = plan(&vm("m", &format!("{first}"), 1), &host, &ctx);
+    assert_eq!(errors(&clash), ["placement.pin_taken"]);
+    let reserved = plan(&vm("r", "0", 1), &host, &ctx);
+    assert!(reserved.ok);
+    assert!(
+        reserved
+            .notes
+            .iter()
+            .any(|n| n.code == "placement.pin_reserved")
+    );
+
+    // An explicit reservation replaces the automatic one.
+    ctx.host_config = kiln_spec::parse_host("schema = 1\n[cpu]\nreserved = \"30-31\"").unwrap();
+    ctx.held.clear();
+    let c = plan(&vm("c", "exclusive", 2), &host, &ctx);
+    assert_eq!(c.placement.reserved.to_string(), "30-31");
+    assert_eq!(c.placement.emulator.as_ref().unwrap().to_string(), "30-31");
+}
+
+/// This host's chosen layout (host.toml `reserved = "16-17"`): the 8-core
+/// Win11 VM gets the whole first CCD, the host and QEMU's other threads
+/// stay on the second.
+#[test]
+fn win11_gets_a_whole_ccd_when_only_ccd1_is_reserved() {
+    let ctx = PlanContext {
+        host_config: kiln_spec::parse_host("schema = 1\n[cpu]\nreserved = \"16-17\"").unwrap(),
+        ..PlanContext::default()
+    };
+    let p = plan(&spec("win11"), &ryzen(), &ctx);
+    assert_eq!(p.placement.vcpus, (0..16).collect::<Vec<_>>());
+    assert_eq!(p.placement.l3_domains, 1);
+    assert_eq!(p.placement.held.as_ref().unwrap().to_string(), "0-15");
+    assert_eq!(p.placement.emulator.as_ref().unwrap().to_string(), "16-17");
+    assert!(arg(&p, "cpu").contains("host-cache-info=on,l3-cache=off"));
+}
+
+/// `[clock]`: what `auto` picks, the rules for guests without the Hyper-V
+/// clock, and a host whose TSC the kernel distrusts.
+#[test]
+fn clock_rules() {
+    let vm = |extra: &str| {
+        kiln_spec::parse(&format!(
+            "schema = 2\nname = \"c\"\n[guest]\nos = \"windows\"\n[cpu]\ncores = 2\n[memory]\nsize = \"2G\"\n{extra}"
+        ))
+        .unwrap()
+    };
+    let ctx = PlanContext::default();
+    let host = ryzen();
+    let codes = |p: &Plan| p.notes.iter().map(|n| n.code.clone()).collect::<Vec<_>>();
+
+    // Windows with Hyper-V: the Hyper-V clock, as before.
+    let p = plan(&vm(""), &host, &ctx);
+    assert!(arg(&p, "cpu").contains("hv-time=on"));
+    assert!(arg(&p, "cpu").contains("invtsc=on"));
+    assert_eq!(arg(&p, "rtc"), "base=localtime,driftfix=slew");
+
+    // Windows without Hyper-V keeps time with the TSC: invtsc, no HPET, no
+    // kvmclock, discard lost PIT ticks, slew the RTC.
+    let p = plan(&vm("[hyperv]\nenable = \"off\"\n"), &host, &ctx);
+    let cpu = arg(&p, "cpu");
+    assert!(
+        cpu.contains("invtsc=on") && cpu.contains("kvmclock=off"),
+        "{cpu}"
+    );
+    assert!(!cpu.contains("hv-"));
+    assert!(arg(&p, "machine").contains("hpet=off"));
+    assert_eq!(
+        arg(&p, "global:kvm-pit.lost_tick_policy"),
+        "kvm-pit.lost_tick_policy=discard"
+    );
+    // The fixture host runs `performance`; one on `powersave` gets a
+    // warning unless the VM switches its CPUs over.
+    assert!(!codes(&p).contains(&"clock.tsc_governor".to_string()));
+    let mut powersave = ryzen();
+    for c in &mut powersave.cpu.cpus {
+        c.governor = Some("powersave".into());
+    }
+    let p = plan(&vm("[hyperv]\nenable = \"off\"\n"), &powersave, &ctx);
+    assert!(
+        codes(&p).contains(&"clock.tsc_governor".to_string()),
+        "{:?}",
+        codes(&p)
+    );
+    let mut tuned = vm("[hyperv]\nenable = \"off\"\n");
+    tuned.cpu.performance = true;
+    let tuned = plan(&tuned, &powersave, &ctx);
+    assert!(!codes(&tuned).contains(&"clock.tsc_governor".to_string()));
+    let mut unpinned = vm("[hyperv]\nenable = \"off\"\n");
+    unpinned.cpu.pin = kiln_spec::Pinning::None;
+    let floating = plan(&unpinned, &host, &ctx);
+    assert!(codes(&floating).contains(&"clock.tsc_unpinned".to_string()));
+
+    // An explicit TSC frequency is passed in Hz.
+    let p = plan(
+        &vm("[hyperv]\nenable = \"off\"\n[clock]\ntsc_frequency = \"2.5GHz\"\n"),
+        &host,
+        &ctx,
+    );
+    assert!(arg(&p, "cpu").contains("tsc-frequency=2500000000"));
+
+    // Using the TSC with Hyper-V on drops hv-time and what depends on it.
+    let p = plan(&vm("[clock]\nsource = \"tsc\"\n"), &host, &ctx);
+    let cpu = arg(&p, "cpu");
+    assert!(
+        !cpu.contains("hv-time") && !cpu.contains("hv-stimer"),
+        "{cpu}"
+    );
+    assert!(cpu.contains("hv-vapic=on"));
+
+    // Contradictions are errors.
+    assert_eq!(
+        errors(&plan(
+            &vm("[hyperv]\nenable = \"off\"\n[clock]\nsource = \"hyperv\"\n"),
+            &host,
+            &ctx
+        )),
+        ["clock.hyperv_off"]
+    );
+
+    // The kernel dropped the TSC: auto leaves invtsc off and says why; a
+    // guest that must use the TSC still gets it, with a warning.
+    let mut shaky = ryzen();
+    shaky.clock = kiln_hostinfo::ClockInfo {
+        current: Some("hpet".into()),
+        available: vec!["hpet".into(), "acpi_pm".into()],
+    };
+    let p = plan(&vm(""), &shaky, &ctx);
+    assert!(!arg(&p, "cpu").contains("invtsc"));
+    assert!(codes(&p).contains(&"clock.invtsc_off".to_string()));
+    let p = plan(&vm("[hyperv]\nenable = \"off\"\n"), &shaky, &ctx);
+    assert!(arg(&p, "cpu").contains("invtsc=on"));
+    assert!(codes(&p).contains(&"clock.tsc_unstable".to_string()));
+
+    // Linux: kvmclock and a UTC RTC, nothing else added.
+    let mut linux = vm("");
+    linux.guest.os = kiln_spec::GuestOs::Linux;
+    let p = plan(&linux, &host, &ctx);
+    assert_eq!(arg(&p, "rtc"), "base=utc");
+    assert!(p.arg("global:kvm-pit.lost_tick_policy").is_none());
+    assert!(!arg(&p, "machine").contains("hpet"));
+}
+
+/// Every virtio disk gets an IO thread of its own by default; other buses
+/// cannot have one; `cpu.iothread_cpus` moves them.
+#[test]
+fn virtio_disks_get_io_threads() {
+    let vm = |extra: &str| {
+        kiln_spec::parse(&format!(
+            "schema = 2\nname = \"io\"\n[guest]\nos = \"linux\"\n[cpu]\ncores = 2\n{extra}\n[memory]\nsize = \"2G\"\n\
+             [[disk]]\npath = \"/vm/a.qcow2\"\n[[disk]]\npath = \"/vm/b.raw\"\niothread = \"off\"\n\
+             [[disk]]\npath = \"/vm/c.raw\"\nbus = \"sata\"\n"
+        ))
+        .unwrap()
+    };
+    let ctx = PlanContext::default();
+    let p = plan(&vm(""), &ryzen(), &ctx);
+    assert!(p.ok, "{:?}", errors(&p));
+    assert_eq!(arg(&p, "object:kiln-io-disk0"), "iothread,id=kiln-io-disk0");
+    assert!(arg(&p, "disk0").contains("iothread=kiln-io-disk0"));
+    assert!(p.arg("object:kiln-io-disk1").is_none(), "switched off");
+    assert!(!arg(&p, "disk1").contains("iothread"));
+    assert!(p.arg("object:kiln-io-disk2").is_none(), "SATA has none");
+    // By default they run with QEMU's other threads.
+    assert_eq!(p.placement.iothreads, None);
+    let note = p
+        .notes
+        .iter()
+        .find(|n| n.code == "placement.iothreads")
+        .unwrap();
+    assert!(
+        note.message.contains("和 QEMU 的其他线程在一起"),
+        "{}",
+        note.message
+    );
+
+    let p = plan(&vm("iothread_cpus = \"18-19\""), &ryzen(), &ctx);
+    assert_eq!(p.placement.iothreads.as_ref().unwrap().to_string(), "18-19");
+
+    let mut sata = vm("");
+    sata.disks[2].iothread = kiln_spec::Switch::On;
+    assert_eq!(errors(&plan(&sata, &ryzen(), &ctx)), ["disk.iothread_bus"]);
+}
+
+/// Every VM gets the USB controller, so USB devices can be plugged in
+/// while it runs, unless `[controllers] usb = false`.
+#[test]
+fn usb_controller_is_always_there_unless_switched_off() {
+    let vm = |extra: &str| {
+        kiln_spec::parse(&format!(
+            "schema = 2\nname = \"u\"\n[guest]\nos = \"linux\"\n[cpu]\ncores = 1\n[memory]\nsize = \"1G\"\n[display]\ntype = \"none\"\n{extra}"
+        ))
+        .unwrap()
+    };
+    let p = plan(&vm(""), &ryzen(), &PlanContext::default());
+    assert!(arg(&p, "kiln-xhci").starts_with("qemu-xhci,id=kiln-xhci"));
+    let p = plan(
+        &vm("[controllers]\nusb = false\n"),
+        &ryzen(),
+        &PlanContext::default(),
+    );
+    assert!(p.arg("kiln-xhci").is_none());
+    let err = kiln_spec::parse(
+        "schema = 2\nname = \"u\"\n[cpu]\ncores = 1\n[memory]\nsize = \"1G\"\n[controllers]\nusb = false\n[[usb]]\nvendor = \"258a\"\nproduct = \"01b6\"\n",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("不能关掉 USB 控制器"), "{err}");
+}
+
+#[test]
+fn devices_the_host_uses_are_only_passed_through_with_force() {
+    let mut host = ryzen();
+    let gpu = host
+        .pci
+        .iter_mut()
+        .find(|d| d.address == "0000:01:00.0")
+        .unwrap();
+    gpu.host_use = vec![kiln_hostinfo::HostUse::Display {
+        connector: "DP-1".into(),
+    }];
+    let mut s = spec("win11");
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(errors(&p).contains(&"pci.host_in_use"), "{:#?}", p.notes);
+    let note = p
+        .notes
+        .iter()
+        .find(|n| n.code == "pci.host_in_use")
+        .unwrap();
+    assert!(
+        note.message.contains("正在显示画面（DP-1）"),
+        "{}",
+        note.message
+    );
+    assert!(note.message.contains("force = true"), "{}", note.message);
+
+    s.pci[0].force = true;
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(!errors(&p).contains(&"pci.host_in_use"));
+    let note = p
+        .notes
+        .iter()
+        .find(|n| n.code == "pci.host_in_use")
+        .unwrap();
+    assert_eq!(note.level, kiln_plan::Level::Warn);
+}
+
+#[test]
+fn kernel_and_bios_advice() {
+    let mut host = ryzen();
+    host.kernel.cmdline.clear();
+    host.kernel.nohz_full = Some(String::new());
+    host.cpu.smt = Some("on".into());
+    let config = kiln_spec::parse_host("schema = 1\n[cpu]\nreserved = \"16-31\"").unwrap();
+    let codes = |a: &kiln_plan::HostAdvice| -> Vec<String> {
+        a.notes.iter().map(|n| n.code.clone()).collect()
+    };
+
+    let a = kiln_plan::advise(&host, &config);
+    assert_eq!(a.vm_cpus.to_string(), "0-15");
+    assert_eq!(a.cmdline, ["iommu=pt", "nohz_full=0-15", "rcu_nocbs=0-15"]);
+    let isol = a
+        .notes
+        .iter()
+        .find(|n| n.code == "kernel.isolcpus")
+        .unwrap();
+    assert_eq!(isol.level, Level::Info, "only mentioned");
+    assert!(codes(&a).contains(&"cpu.smt".to_string()));
+
+    // Already set: nothing to suggest; isolcpus warned about.
+    for (k, v) in [
+        ("iommu", "pt"),
+        ("nohz_full", "0-15"),
+        ("rcu_nocbs", "0-7,8-15"),
+        ("isolcpus", "0-15"),
+    ] {
+        host.kernel.cmdline.insert(k.into(), v.into());
+    }
+    let a = kiln_plan::advise(&host, &config);
+    assert!(a.cmdline.is_empty(), "{:?}", a.cmdline);
+    let isol = a
+        .notes
+        .iter()
+        .find(|n| n.code == "kernel.isolcpus")
+        .unwrap();
+    assert_eq!(isol.level, Level::Warn);
+
+    // No nohz_full in this kernel; no IOMMU on an Intel host; no SVM.
+    host.kernel.nohz_full = None;
+    host.kernel.cmdline.clear();
+    host.iommu.enabled = false;
+    host.cpu.vendor = kiln_hostinfo::CpuVendor::Intel;
+    host.cpu.flags.retain(|f| f != "svm" && f != "vmx");
+    let a = kiln_plan::advise(&host, &config);
+    assert_eq!(a.cmdline, ["intel_iommu=on", "rcu_nocbs=0-15"]);
+    let c = codes(&a);
+    for code in [
+        "bios.virtualization_off",
+        "iommu.off",
+        "kernel.no_nohz_full",
+    ] {
+        assert!(c.contains(&code.to_string()), "{code} in {c:?}");
+    }
 }

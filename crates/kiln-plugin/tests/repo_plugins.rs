@@ -260,3 +260,52 @@ fn docs_show_the_example_code() {
         );
     }
 }
+
+/// Every file and symbol in the code index of docs/PLUGINS.md §8.1 exists:
+/// `name()` must be defined as a function in that file, any other name must
+/// appear in it as a whole word.
+#[test]
+fn docs_name_real_code() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docs = std::fs::read_to_string(root.join("docs/PLUGINS.md")).unwrap();
+    let table = docs
+        .split("<!-- code-refs:start -->")
+        .nth(1)
+        .and_then(|rest| rest.split("<!-- code-refs:end -->").next())
+        .expect("docs/PLUGINS.md has no code-refs table");
+    let ticked = |cell: &str| -> Vec<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    };
+    let word = |text: &str, name: &str| {
+        text.match_indices(name).any(|(i, _)| {
+            let ident = |c: char| c.is_alphanumeric() || c == '_';
+            !text[..i].ends_with(ident) && !text[i + name.len()..].starts_with(ident)
+        })
+    };
+    let mut checked = 0;
+    for row in table.lines().filter(|l| l.starts_with('|')).skip(2) {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let files = ticked(cells[3]);
+        let [file] = &files[..] else {
+            panic!("row needs exactly one file: {row}");
+        };
+        let code = std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|e| panic!("docs/PLUGINS.md names {file}: {e}"));
+        for symbol in ticked(cells[4]) {
+            let found = match symbol.strip_suffix("()") {
+                Some(f) => {
+                    let name = f.rsplit("::").next().unwrap();
+                    word(&code, &format!("fn {name}"))
+                }
+                None => word(&code, &symbol),
+            };
+            assert!(found, "docs/PLUGINS.md §8.1: {symbol} is not in {file}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "only {checked} symbols checked");
+}

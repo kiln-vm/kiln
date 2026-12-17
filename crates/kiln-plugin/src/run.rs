@@ -235,6 +235,11 @@ mod tests {
         (dir, exe)
     }
 
+    /// Time limit for tests that only check what a plugin prints: generous,
+    /// so a busy machine (the whole workspace testing at once) cannot make
+    /// them time out.
+    const SLOW_OK: u64 = 30_000;
+
     fn go(body: &str, timeout_ms: u64) -> Result<Output, String> {
         let (dir, exe) = script(body);
         run(
@@ -248,7 +253,7 @@ mod tests {
 
     #[test]
     fn passes_stdin_and_a_clean_environment() {
-        let out = go("cat; echo; env | sort | tr '\\n' ' '; pwd", 5000).unwrap();
+        let out = go("cat; echo; env | sort | tr '\\n' ' '; pwd", SLOW_OK).unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(text.starts_with("hello\n"), "{text}");
         assert!(text.contains("KILN_PLUGIN_DIR="), "{text}");
@@ -263,7 +268,11 @@ mod tests {
         }
         // Only the loopback device exists in a fresh network namespace.
         // (/sys/class/net would show the namespace sysfs was mounted in.)
-        let out = go("tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '", 5000).unwrap();
+        let out = go(
+            "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '",
+            SLOW_OK,
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "lo");
         assert!(out.warnings.is_empty());
     }

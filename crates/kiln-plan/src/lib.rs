@@ -7,7 +7,9 @@
 //! The same inputs always give the same plan, which is what the snapshot
 //! tests rely on. Applying a plan is `kiln-exec`'s job (M3).
 
+mod advice;
 mod build;
+mod clock;
 mod identity;
 mod placement;
 mod plugin;
@@ -20,7 +22,8 @@ use kiln_spec::{CpuList, VmSpec};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-pub use placement::Placement;
+pub use advice::{HostAdvice, advise};
+pub use placement::{PinMode, Placement};
 pub use plugin::{
     FORBIDDEN_FLAGS, PATH_FLAGS, PATH_KEYS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput,
     SchemaSide, merge_plugin_output, plugin_json_schema,
@@ -41,6 +44,19 @@ pub struct PlanContext {
     pub state_dir: String,
     /// Runtime root for sockets; each VM gets `<run_dir>/vms/<name>`.
     pub run_dir: String,
+    /// Host-wide settings from `host.toml`.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub host_config: kiln_spec::HostConfig,
+    /// CPUs held by running VMs, by VM name; a VM's own entry is ignored
+    /// when planning it.
+    #[serde(default)]
+    #[schema(value_type = BTreeMap<String, String>)]
+    pub held: BTreeMap<String, kiln_spec::CpuList>,
+    /// Where the VM runs now, when it is being adjusted while it runs: an
+    /// exclusive VM keeps its cores while they stay free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<Placement>,
 }
 
 impl Default for PlanContext {
@@ -50,6 +66,9 @@ impl Default for PlanContext {
             swtpm_binary: "/usr/bin/swtpm".into(),
             state_dir: "/var/lib/kiln".into(),
             run_dir: "/run/kiln".into(),
+            host_config: kiln_spec::HostConfig::default(),
+            held: BTreeMap::new(),
+            current: None,
         }
     }
 }
@@ -91,6 +110,10 @@ pub struct QemuCommand {
 pub struct Helper {
     pub name: String,
     pub argv: Vec<String>,
+    /// Unix socket the helper creates once it is ready; QEMU starts after
+    /// it appears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -225,6 +248,17 @@ impl Plan {
     pub(crate) fn refresh(&mut self) {
         self.ok = !self.notes.iter().any(|n| n.level == Level::Error);
         self.qemu.argv = qemu::render(&self.qemu.binary, &self.qemu.args);
+    }
+
+    /// Adds an error note, so the plan cannot be started.
+    pub fn reject(&mut self, code: &str, message: impl Into<String>) {
+        self.notes.push(Note {
+            level: Level::Error,
+            code: code.into(),
+            message: message.into(),
+            source: "kiln".into(),
+        });
+        self.refresh();
     }
 
     pub fn arg(&self, id: &str) -> Option<&Arg> {

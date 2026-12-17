@@ -11,7 +11,7 @@ use crate::cpulist::CpuList;
 use crate::size::MemSize;
 
 /// The schema version this build writes and understands.
-pub const CURRENT_SCHEMA: u32 = 1;
+pub const CURRENT_SCHEMA: u32 = 2;
 
 /// One virtual machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -33,6 +33,8 @@ pub struct VmSpec {
     pub tpm: Tpm,
     #[serde(default)]
     pub hyperv: HyperV,
+    #[serde(default)]
+    pub clock: Clock,
     #[serde(default, rename = "disk", skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<Disk>,
     #[serde(default, rename = "network", skip_serializing_if = "Vec::is_empty")]
@@ -44,7 +46,9 @@ pub struct VmSpec {
     #[serde(default)]
     pub display: Display,
     #[serde(default)]
-    pub tuning: Tuning,
+    pub controllers: Controllers,
+    #[serde(default)]
+    pub kvm: Kvm,
     #[serde(default)]
     pub identity: Identity,
     #[serde(default, rename = "plugin", skip_serializing_if = "Vec::is_empty")]
@@ -81,16 +85,41 @@ pub struct Cpu {
     /// `host` passes the host CPU through; anything else is a QEMU CPU model.
     #[serde(default = "host_model")]
     pub model: String,
-    /// `auto`, `none`, or a host CPU list such as `0-15` with one CPU per
-    /// vCPU: vCPU *i* runs on the *i*-th lowest CPU of the list.
+    /// `exclusive` (default), `shared`, `none`, or a host CPU list such as
+    /// `0-15` with one CPU per vCPU: vCPU *i* runs on the *i*-th lowest CPU
+    /// of the list.
     #[serde(default)]
     #[schema(value_type = String)]
     pub pin: Pinning,
-    /// Host CPUs for QEMU's other threads. Defaults to the CPUs not given to
-    /// vCPUs when pinning.
+    /// Host CPUs for QEMU's other threads. Defaults to the host's reserved
+    /// CPUs for `exclusive` and CPU lists, and to the shared pool for
+    /// `shared`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub emulator_cpus: Option<CpuList>,
+    /// Host CPUs for the disks' IO threads. Defaults to wherever QEMU's
+    /// other threads run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub iothread_cpus: Option<CpuList>,
+    /// Keep host processes (the init, system and user units) off the
+    /// vCPUs' CPUs while the VM runs.
+    #[serde(default)]
+    pub isolate_host: bool,
+    /// Move host interrupts off the vCPUs' CPUs while the VM runs.
+    #[serde(default)]
+    pub migrate_irqs: bool,
+    /// Switch the vCPUs' CPUs to the `performance` cpufreq governor while
+    /// the VM runs.
+    #[serde(default)]
+    pub performance: bool,
+    /// Nice value of the vCPU threads, −20 to 19.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu_nice: Option<i32>,
+    /// Let the guest idle its CPUs itself (`-overcommit cpu-pm=on`). Only
+    /// sensible when its CPUs are its own.
+    #[serde(default)]
+    pub guest_pm: bool,
     /// Cache description the guest sees.
     #[serde(default)]
     pub cache: CacheMode,
@@ -115,19 +144,32 @@ impl Cpu {
 /// How vCPUs are placed on host CPUs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Pinning {
-    /// Kiln picks host CPUs from the host's topology.
+    /// When the VM starts, kilnd gives it whole free cores that no other
+    /// VM uses, and pins each vCPU to one of them.
     #[default]
-    Auto,
+    Exclusive,
+    /// vCPUs float on the shared pool: cores neither reserved for the host
+    /// nor held by an exclusive VM.
+    Shared,
     /// vCPUs float on any host CPU.
     None,
-    /// vCPU *i* runs on the *i*-th lowest CPU of the list.
+    /// vCPU *i* runs on the *i*-th lowest CPU of the list; the VM holds
+    /// these CPUs while it runs.
     Manual(CpuList),
+}
+
+impl Pinning {
+    /// Each vCPU runs on a CPU of its own.
+    pub fn dedicated(&self) -> bool {
+        matches!(self, Pinning::Exclusive | Pinning::Manual(_))
+    }
 }
 
 impl Serialize for Pinning {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Pinning::Auto => s.serialize_str("auto"),
+            Pinning::Exclusive => s.serialize_str("exclusive"),
+            Pinning::Shared => s.serialize_str("shared"),
             Pinning::None => s.serialize_str("none"),
             Pinning::Manual(l) => s.collect_str(l),
         }
@@ -138,10 +180,15 @@ impl<'de> Deserialize<'de> for Pinning {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         match s.trim() {
-            "auto" => Ok(Pinning::Auto),
+            "exclusive" => Ok(Pinning::Exclusive),
+            "shared" => Ok(Pinning::Shared),
             "none" => Ok(Pinning::None),
+            // An explicit "auto" means the default, as for every key.
+            "auto" => Ok(Pinning::Exclusive),
             other => other.parse().map(Pinning::Manual).map_err(|e| {
-                serde::de::Error::custom(format!("pin 应为 auto、none 或 CPU 列表：{e}"))
+                serde::de::Error::custom(format!(
+                    "pin 应为 exclusive、shared、none 或 CPU 列表：{e}"
+                ))
             }),
         }
     }
@@ -177,9 +224,9 @@ pub struct Memory {
 pub struct Firmware {
     #[serde(default, rename = "type")]
     pub kind: FirmwareKind,
-    /// Defaults to on for Windows guests with UEFI.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secure_boot: Option<bool>,
+    /// Secure Boot; `auto` turns it on for Windows guests.
+    #[serde(default)]
+    pub secure_boot: Switch,
     /// UEFI code image; normally chosen from the host's firmware descriptors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -199,20 +246,207 @@ pub enum FirmwareKind {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Tpm {
-    /// A software TPM 2.0 (swtpm). Defaults to on for Windows guests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enable: Option<bool>,
+    /// A software TPM 2.0 (swtpm); `auto` turns it on for Windows guests.
+    #[serde(default)]
+    pub enable: Switch,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HyperV {
-    /// Hyper-V enlightenments. Defaults to on for Windows guests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enable: Option<bool>,
+    /// Hyper-V enlightenments; `auto` turns them on for Windows guests.
+    #[serde(default)]
+    pub enable: Switch,
     /// Enlightenments to leave out of the recommended set, e.g. `stimer-direct`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+}
+
+/// Controllers the VM gets even with nothing attached, so devices can be
+/// plugged in while it runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Controllers {
+    /// An xHCI USB controller, for USB devices from the configuration, the
+    /// VNC tablet and USB devices plugged in while the VM runs.
+    #[serde(default = "yes_controller")]
+    pub usb: bool,
+}
+
+impl Default for Controllers {
+    fn default() -> Self {
+        Controllers { usb: true }
+    }
+}
+
+fn yes_controller() -> bool {
+    true
+}
+
+/// A switch with an automatic setting: `"auto"`, `"on"` or `"off"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Switch {
+    /// On or off, with `auto` decided by `auto`.
+    pub fn resolve(self, auto: bool) -> bool {
+        match self {
+            Switch::Auto => auto,
+            Switch::On => true,
+            Switch::Off => false,
+        }
+    }
+}
+
+/// The guest's clocks. Every key defaults to `auto`, which picks what suits
+/// the guest system and the host.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    /// The clock the guest keeps time with.
+    #[serde(default)]
+    pub source: ClockSource,
+    /// Tell the guest the TSC runs at a constant rate (`invtsc`).
+    #[serde(default)]
+    pub invtsc: Switch,
+    /// The guest's TSC frequency, e.g. `"2.5GHz"` or `"2495286kHz"`.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub tsc_frequency: TscFrequency,
+    /// The emulated HPET.
+    #[serde(default)]
+    pub hpet: Switch,
+    /// What the guest's real-time clock starts from.
+    #[serde(default)]
+    pub rtc_base: RtcBase,
+    /// Catch up on RTC interrupts the guest missed.
+    #[serde(default)]
+    pub rtc_driftfix: RtcDriftfix,
+    /// What to do with PIT ticks the guest missed.
+    #[serde(default)]
+    pub pit_lost_ticks: PitLostTicks,
+    /// The paravirtual kvmclock.
+    #[serde(default)]
+    pub kvmclock: Switch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockSource {
+    /// Windows with Hyper-V: `hyperv`; Windows without: `tsc`; other
+    /// guests: `kvmclock`.
+    #[default]
+    Auto,
+    /// The Hyper-V reference clock (`hv-time`).
+    Hyperv,
+    Kvmclock,
+    /// The TSC itself, with the guest told it is invariant.
+    Tsc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtcBase {
+    /// Windows: `localtime`; other guests: `utc`.
+    #[default]
+    Auto,
+    Utc,
+    Localtime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtcDriftfix {
+    /// `slew` for Windows and for guests that keep time with the TSC.
+    #[default]
+    Auto,
+    Slew,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PitLostTicks {
+    /// `discard` for Windows and for guests that keep time with the TSC,
+    /// otherwise QEMU's default.
+    #[default]
+    Auto,
+    Discard,
+    Delay,
+}
+
+/// `auto`, or a frequency in Hz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TscFrequency {
+    /// The host's TSC frequency, as KVM reports it; fixed while the VM runs.
+    #[default]
+    Auto,
+    Hz(u64),
+}
+
+impl TscFrequency {
+    /// Lowest and highest accepted value: 100 MHz to 10 GHz.
+    pub const RANGE: std::ops::RangeInclusive<u64> = 100_000_000..=10_000_000_000;
+}
+
+impl std::str::FromStr for TscFrequency {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let t = s.trim();
+        if t == "auto" {
+            return Ok(TscFrequency::Auto);
+        }
+        let lower = t.to_ascii_lowercase();
+        let (num, mul) = [("ghz", 1e9), ("mhz", 1e6), ("khz", 1e3), ("hz", 1.0)]
+            .into_iter()
+            .find_map(|(u, m)| lower.strip_suffix(u).map(|n| (n.trim().to_string(), m)))
+            .unwrap_or((lower.clone(), 1.0));
+        let value: f64 = num
+            .parse()
+            .map_err(|_| format!("「{t}」不是频率，应写成 auto 或带单位的数，如 \"2.5GHz\""))?;
+        let hz = (value * mul).round();
+        if !hz.is_finite() || hz < 0.0 || !TscFrequency::RANGE.contains(&(hz as u64)) {
+            return Err(format!("TSC 频率「{t}」超出范围（100MHz 到 10GHz）"));
+        }
+        Ok(TscFrequency::Hz(hz as u64))
+    }
+}
+
+impl std::fmt::Display for TscFrequency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TscFrequency::Auto => f.write_str("auto"),
+            TscFrequency::Hz(n) if n % 1000 == 0 => write!(f, "{}kHz", n / 1000),
+            TscFrequency::Hz(n) => write!(f, "{n}Hz"),
+        }
+    }
+}
+
+impl Serialize for TscFrequency {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TscFrequency {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Number(u64),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Text(t) => t.parse().map_err(serde::de::Error::custom),
+            Raw::Number(n) => format!("{n}Hz").parse().map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -240,6 +474,11 @@ pub struct Disk {
     pub discard: bool,
     #[serde(default)]
     pub readonly: bool,
+    /// An IO thread of its own, so its reads and writes do not wait on
+    /// QEMU's main thread. Only virtio disks have one; `auto` is on for
+    /// them.
+    #[serde(default)]
+    pub iothread: Switch,
     /// Boot order, lowest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<u32>,
@@ -348,6 +587,10 @@ pub struct PciPassthrough {
     /// Option ROM file to present instead of the device's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rom: Option<String>,
+    /// Pass it through even though the host is using it (a screen that is
+    /// on, mounted storage, the default route): an error becomes a warning.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -416,30 +659,14 @@ pub enum VgaModel {
     Bochs,
 }
 
-/// Host-side tuning. Every change here is recorded and undone when the VM
-/// stops.
+/// KVM module parameters, set while the VM runs and restored when it
+/// stops. They apply to the whole host: VMs that run together must agree.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Tuning {
-    /// Keep host processes (init, system, user slices) off the vCPUs' CPUs.
-    #[serde(default)]
-    pub isolate_host: bool,
-    /// Move host interrupts off the vCPUs' CPUs.
-    #[serde(default)]
-    pub migrate_irqs: bool,
-    /// Switch the vCPUs' CPUs to the `performance` cpufreq governor.
-    #[serde(default)]
-    pub cpu_performance: bool,
-    /// KVM `halt_poll_ns` while the VM runs.
+pub struct Kvm {
+    /// `halt_poll_ns`: how long a halted vCPU polls before sleeping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halt_poll_ns: Option<u32>,
-    /// Nice value for vCPU threads, −20 to 19.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vcpu_nice: Option<i32>,
-    /// Let the guest idle its CPUs itself (`-overcommit cpu-pm=on`). Only
-    /// sensible when its CPUs are dedicated.
-    #[serde(default)]
-    pub cpu_pm: bool,
 }
 
 /// Hardware identity. Unique identifiers are derived from `seed`, so each

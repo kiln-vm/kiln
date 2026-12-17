@@ -2,7 +2,7 @@
 
 Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台。它不依赖 libvirt，直接驱动 [qemu-next](https://github.com/Renolis-Lyle/qemu-next)。
 
-> 当前版本 **v0.1.1**（M1 配置与计划引擎 + 插件机制）：可以保存虚拟机配置、探测宿主机、预览完整的启动计划；还不能真正启动虚拟机（M2）。
+> 当前版本 **v0.2.0**（M2 QEMU 生命周期 + M3 宿主机改动）：可以启动、关机、暂停、接管虚拟机，热插拔 USB，运行中调整绑核和调优；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时还原。M3 的真机验收还没做；网页（M4）还没有。
 
 ## 组成
 
@@ -19,6 +19,8 @@ crates/
 ├── kiln-hostinfo/  # 只读宿主机探测
 ├── kiln-plan/      # 计划引擎（纯函数）、插件协议与检查规则
 ├── kiln-plugin/    # 插件的清单、信任检查、沙箱运行、安装与测试
+├── kiln-qmp/       # 异步 QMP 客户端（M2）
+├── kiln-exec/      # 宿主机改动的执行与回滚（M3）
 ├── kiln-client/    # Unix socket 上的 HTTP 客户端
 ├── kilnd/          # 守护进程
 ├── kiln-gateway/   # Web 网关（含 builtin/ 临时页面）

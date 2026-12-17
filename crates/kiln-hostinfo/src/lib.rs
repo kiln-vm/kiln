@@ -5,7 +5,7 @@
 //! A missing or unreadable piece never fails the probe: the field is left
 //! empty and the reason is added to [`HostInfo::problems`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,9 @@ pub struct HostInfo {
     /// priority order.
     pub firmware: Vec<FirmwareDescriptor>,
     pub kernel: KernelInfo,
+    /// The host's own clock source.
+    #[serde(default)]
+    pub clock: ClockInfo,
     /// Bridges `qemu-bridge-helper` may attach to, from
     /// `/etc/qemu/bridge.conf`; `*` stands for `allow all`.
     pub bridge_allow: Vec<String>,
@@ -53,6 +56,10 @@ pub struct CpuInfo {
     pub flags: Vec<String>,
     /// cpufreq scaling driver, e.g. `amd-pstate-epp`.
     pub scaling_driver: Option<String>,
+    /// SMT (hyper-threading) state from `/sys/devices/system/cpu/smt/control`:
+    /// `on`, `off`, `forceoff`, `notsupported` or `notimplemented`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smt: Option<String>,
     pub cpus: Vec<LogicalCpu>,
 }
 
@@ -136,6 +143,49 @@ pub struct PciDevice {
     pub iommu_group: Option<u32>,
     /// The firmware used this device as the boot display.
     pub boot_vga: bool,
+    /// Why the host itself needs it; passing it through takes that away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_use: Vec<HostUse>,
+}
+
+/// A way the host is using a PCI device right now. A device in the path to
+/// it counts too: the USB controller of a USB disk, for example.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HostUse {
+    /// Drives a screen that is on, through this DRM connector.
+    Display { connector: String },
+    /// Holds mounted filesystems or swap.
+    Storage { device: String, mounts: Vec<String> },
+    /// Carries the default route.
+    Network { interface: String },
+}
+
+impl std::fmt::Display for HostUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HostUse::Display { connector } => write!(f, "正在显示画面（{connector}）"),
+            HostUse::Storage { device, mounts } => {
+                let shown: Vec<&str> = mounts.iter().take(3).map(String::as_str).collect();
+                let more = if mounts.len() > 3 { " 等" } else { "" };
+                write!(f, "{device} 挂载在 {}{more}", shown.join("、"))
+            }
+            HostUse::Network { interface } => write!(f, "默认路由走网卡 {interface}"),
+        }
+    }
+}
+
+/// `0000:01:00.0`
+fn is_pci_address(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 12
+        && b[4] == b':'
+        && b[7] == b':'
+        && b[10] == b'.'
+        && b.iter()
+            .enumerate()
+            .filter(|(i, _)| ![4, 7, 10].contains(i))
+            .all(|(_, c)| c.is_ascii_hexdigit())
 }
 
 impl PciDevice {
@@ -163,12 +213,37 @@ pub struct UsbDevice {
     pub speed: Option<String>,
 }
 
+/// The kernel's clock sources, from `/sys/devices/system/clocksource`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct ClockInfo {
+    /// The clock source in use, e.g. `tsc` or `hpet`.
+    pub current: Option<String>,
+    /// The clock sources the kernel can use. The TSC drops out of this list
+    /// when the kernel finds it unstable.
+    pub available: Vec<String>,
+}
+
+impl ClockInfo {
+    /// Whether the kernel trusts the TSC; `None` when not known.
+    pub fn tsc_stable(&self) -> Option<bool> {
+        self.current.as_ref()?;
+        Some(self.available.iter().any(|s| s == "tsc"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 pub struct KernelInfo {
     pub release: String,
     /// Command-line options that matter for VMs (isolcpus, nohz_full,
     /// IOMMU, huge pages). The rest, such as the root device, is not kept.
     pub cmdline: BTreeMap<String, String>,
+    /// CPUs running without the periodic tick (`nohz_full`), from sysfs;
+    /// empty when none, `None` when the kernel cannot do it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nohz_full: Option<String>,
+    /// CPUs isolated from the scheduler (`isolcpus`), from sysfs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<String>,
 }
 
 /// Kernel command-line options recorded in [`KernelInfo::cmdline`].
@@ -201,6 +276,7 @@ pub fn probe(root: &Path) -> HostInfo {
         usb: p.usb(),
         firmware: firmware::probe(root, &mut p.problems),
         kernel: p.kernel(),
+        clock: p.clock(),
         bridge_allow: p.bridge_allow(),
         problems: Vec::new(),
     };
@@ -347,6 +423,9 @@ impl Prober {
         if info.cpus.is_empty() {
             self.problems.push(format!("{base}: no CPUs found"));
         }
+        info.smt = self
+            .read_opt("/sys/devices/system/cpu/smt/control")
+            .map(|v| v.trim().to_string());
         info
     }
 
@@ -430,6 +509,7 @@ impl Prober {
 
     fn pci(&mut self) -> Vec<PciDevice> {
         let base = "/sys/bus/pci/devices";
+        let mut uses = self.host_uses();
         self.list_dir(base)
             .into_iter()
             .map(|addr| {
@@ -446,10 +526,143 @@ impl Prober {
                         .link_name(format!("{d}/iommu_group"))
                         .and_then(|g| g.parse().ok()),
                     boot_vga: f(self, "boot_vga").as_deref() == Some("1"),
+                    host_use: uses.remove(&addr).unwrap_or_default(),
                     address: addr,
                 }
             })
             .collect()
+    }
+
+    /// PCI devices the host needs: those on the sysfs path of an active
+    /// display, of storage holding mounts or swap, and of the network
+    /// interface with the default route.
+    fn host_uses(&self) -> BTreeMap<String, Vec<HostUse>> {
+        let mut out: BTreeMap<String, Vec<HostUse>> = BTreeMap::new();
+        let mut add = |link: Option<PathBuf>, u: HostUse| {
+            let Some(link) = link else { return };
+            for c in link.components() {
+                let c = c.as_os_str().to_string_lossy();
+                if is_pci_address(&c) {
+                    let list = out.entry(c.into_owned()).or_default();
+                    if !list.contains(&u) {
+                        list.push(u.clone());
+                    }
+                }
+            }
+        };
+        let link = |rel: String| fs::read_link(self.path(&rel)).ok();
+
+        // Screens that are on.
+        for name in self.list_dir("/sys/class/drm") {
+            let Some((card, connector)) = name.split_once('-') else {
+                continue;
+            };
+            let d = format!("/sys/class/drm/{name}");
+            if self.read_opt(format!("{d}/status")).as_deref() == Some("connected")
+                && self.read_opt(format!("{d}/enabled")).as_deref() == Some("enabled")
+            {
+                add(
+                    link(format!("/sys/class/drm/{card}")),
+                    HostUse::Display {
+                        connector: connector.to_string(),
+                    },
+                );
+            }
+        }
+
+        // Block devices with mounted filesystems or swap.
+        let mut mounts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let block_of = |source: &str, majmin: &str| -> Option<String> {
+            if source.starts_with("/dev/") {
+                // `/dev/mapper/root` links to `../dm-0`.
+                return self.link_name(source).or_else(|| {
+                    Path::new(source)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                });
+            }
+            (!majmin.starts_with("0:"))
+                .then(|| self.link_name(format!("/sys/dev/block/{majmin}")))
+                .flatten()
+        };
+        for line in self
+            .read_opt("/proc/self/mountinfo")
+            .unwrap_or_default()
+            .lines()
+        {
+            let (left, right) = line.split_once(" - ").unwrap_or((line, ""));
+            let left: Vec<&str> = left.split_whitespace().collect();
+            let source = right.split_whitespace().nth(1).unwrap_or("");
+            if let (Some(majmin), Some(at)) = (left.get(2), left.get(4))
+                && let Some(block) = block_of(source, majmin)
+            {
+                mounts
+                    .entry(block)
+                    .or_default()
+                    .push(at.replace("\\040", " "));
+            }
+        }
+        for line in self
+            .read_opt("/proc/swaps")
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+        {
+            if let Some(file) = line.split_whitespace().next()
+                && let Some(block) = block_of(file, "0:0")
+            {
+                mounts.entry(block).or_default().push("[swap]".into());
+            }
+        }
+        for (device, at) in mounts {
+            // Device-mapper and RAID devices sit on their `slaves`.
+            let mut stack = vec![device.clone()];
+            let mut seen = BTreeSet::new();
+            while let Some(b) = stack.pop() {
+                if !seen.insert(b.clone()) {
+                    continue;
+                }
+                stack.extend(self.list_dir(&format!("/sys/class/block/{b}/slaves")));
+                add(
+                    link(format!("/sys/class/block/{b}")),
+                    HostUse::Storage {
+                        device: device.clone(),
+                        mounts: at.clone(),
+                    },
+                );
+            }
+        }
+
+        // The default route, IPv4 and IPv6.
+        let mut ifaces = BTreeSet::new();
+        for line in self
+            .read_opt("/proc/net/route")
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+        {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() > 7 && f[1] == "00000000" && f[7] == "00000000" {
+                ifaces.insert(f[0].to_string());
+            }
+        }
+        for line in self
+            .read_opt("/proc/net/ipv6_route")
+            .unwrap_or_default()
+            .lines()
+        {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() == 10 && f[0].bytes().all(|b| b == b'0') && f[1] == "00" && f[9] != "lo" {
+                ifaces.insert(f[9].to_string());
+            }
+        }
+        for interface in ifaces {
+            add(
+                link(format!("/sys/class/net/{interface}")),
+                HostUse::Network { interface },
+            );
+        }
+        out
     }
 
     fn usb(&mut self) -> Vec<UsbDevice> {
@@ -496,7 +709,27 @@ impl Prober {
                     .collect()
             })
             .unwrap_or_default();
-        KernelInfo { release, cmdline }
+        let sysfs = |p: &mut Prober, name: &str| {
+            p.read_opt(format!("/sys/devices/system/cpu/{name}"))
+                .map(|v| v.trim().replace("(null)", ""))
+        };
+        KernelInfo {
+            release,
+            cmdline,
+            nohz_full: sysfs(self, "nohz_full"),
+            isolated: sysfs(self, "isolated"),
+        }
+    }
+
+    fn clock(&mut self) -> ClockInfo {
+        const DIR: &str = "/sys/devices/system/clocksource/clocksource0";
+        ClockInfo {
+            current: self.read_opt(format!("{DIR}/current_clocksource")),
+            available: self
+                .read_opt(format!("{DIR}/available_clocksource"))
+                .map(|s| s.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_default(),
+        }
     }
 
     fn bridge_allow(&mut self) -> Vec<String> {

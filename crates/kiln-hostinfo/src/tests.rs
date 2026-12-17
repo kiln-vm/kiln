@@ -64,6 +64,16 @@ fn fake_host(root: &Path) {
         write(root, &format!("{d}/cpufreq/scaling_governor"), "powersave");
     }
     write(root, "dev/kvm", "");
+    write(
+        root,
+        "sys/devices/system/clocksource/clocksource0/current_clocksource",
+        "hpet\n",
+    );
+    write(
+        root,
+        "sys/devices/system/clocksource/clocksource0/available_clocksource",
+        "hpet acpi_pm \n",
+    );
     write(root, "sys/module/kvm/parameters/halt_poll_ns", "200000\n");
     write(root, "sys/module/kvm_amd/parameters/avic", "Y\n");
     write(root, "sys/module/kvm_amd/parameters/nested", "0\n");
@@ -214,6 +224,13 @@ fn probes_fake_host() {
         "unrelated options are not kept"
     );
 
+    assert_eq!(h.clock.current.as_deref(), Some("hpet"));
+    assert_eq!(
+        h.clock.tsc_stable(),
+        Some(false),
+        "the kernel dropped the TSC"
+    );
+
     assert_eq!(h.bridge_allow, ["br0", "virbr0"]);
 
     let fw: Vec<_> = h
@@ -246,6 +263,7 @@ fn empty_root_degrades_gracefully() {
     assert!(h.cpu.cpus.is_empty());
     assert!(!h.kvm.available);
     assert!(!h.iommu.enabled);
+    assert_eq!(h.clock.tsc_stable(), None);
     assert!(!h.problems.is_empty());
 }
 
@@ -254,4 +272,120 @@ fn cpulist_parsing() {
     assert_eq!(parse_cpulist("0-2,8"), Some(vec![0, 1, 2, 8]));
     assert_eq!(parse_cpulist(""), Some(vec![]));
     assert_eq!(parse_cpulist("3-1"), None);
+}
+
+#[test]
+fn finds_devices_the_host_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    for a in [
+        "0000:01:00.0",
+        "0000:02:00.0",
+        "0000:03:00.0",
+        "0000:05:00.0",
+        "0000:06:00.0",
+    ] {
+        write(r, &format!("sys/bus/pci/devices/{a}/class"), "0x000000\n");
+    }
+    // The root filesystem on a dm-crypt volume over an NVMe partition.
+    write(
+        r,
+        "proc/self/mountinfo",
+        "24 1 0:22 / / rw - btrfs /dev/mapper/root rw\n\
+         25 24 259:1 / /boot rw - vfat /dev/nvme0n1p1 rw\n\
+         26 24 0:5 / /dev/shm rw - tmpfs tmpfs rw\n\
+         27 24 0:23 / /mnt/My\\040Data rw - ext4 /dev/sdb1 rw\n",
+    );
+    link(r, "dev/mapper/root", "../dm-0");
+    link(
+        r,
+        "sys/class/block/dm-0",
+        "../../devices/virtual/block/dm-0",
+    );
+    write(r, "sys/devices/virtual/block/dm-0/slaves/nvme0n1p2/x", "");
+    let nvme = "../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/nvme/nvme0/nvme0n1";
+    link(r, "sys/class/block/nvme0n1p2", &format!("{nvme}/nvme0n1p2"));
+    link(r, "sys/class/block/nvme0n1p1", &format!("{nvme}/nvme0n1p1"));
+    // A USB disk: its xHCI controller counts.
+    link(
+        r,
+        "sys/class/block/sdb1",
+        "../../devices/pci0000:00/0000:00:08.3/0000:06:00.0/usb3/3-1/3-1:1.0/host0/sda/sdb1",
+    );
+    write(r, "proc/swaps", "Filename Type Size Used Priority\n");
+    // A screen on the integrated GPU, an unplugged one on the dGPU.
+    link(
+        r,
+        "sys/class/drm/card1",
+        "../../devices/pci0000:00/0000:00:08.1/0000:05:00.0/drm/card1",
+    );
+    write(r, "sys/class/drm/card1-eDP-1/status", "connected\n");
+    write(r, "sys/class/drm/card1-eDP-1/enabled", "enabled\n");
+    link(
+        r,
+        "sys/class/drm/card0",
+        "../../devices/pci0000:00/0000:00:01.1/0000:01:00.0/drm/card0",
+    );
+    write(r, "sys/class/drm/card0-DP-1/status", "disconnected\n");
+    write(r, "sys/class/drm/card0-DP-1/enabled", "disabled\n");
+    // The default route over Wi-Fi.
+    write(
+        r,
+        "proc/net/route",
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+         wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n\
+         wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n",
+    );
+    link(
+        r,
+        "sys/class/net/wlan0",
+        "../../devices/pci0000:00/0000:00:02.2/0000:03:00.0/net/wlan0",
+    );
+
+    let h = probe(r);
+    let uses = |a: &str| {
+        h.pci
+            .iter()
+            .find(|d| d.address == a)
+            .unwrap()
+            .host_use
+            .clone()
+    };
+    assert!(uses("0000:01:00.0").is_empty());
+    assert_eq!(
+        uses("0000:02:00.0"),
+        [
+            HostUse::Storage {
+                device: "dm-0".into(),
+                mounts: vec!["/".into()]
+            },
+            HostUse::Storage {
+                device: "nvme0n1p1".into(),
+                mounts: vec!["/boot".into()]
+            },
+        ]
+    );
+    assert_eq!(
+        uses("0000:06:00.0"),
+        [HostUse::Storage {
+            device: "sdb1".into(),
+            mounts: vec!["/mnt/My Data".into()]
+        }]
+    );
+    assert_eq!(
+        uses("0000:05:00.0"),
+        [HostUse::Display {
+            connector: "eDP-1".into()
+        }]
+    );
+    assert_eq!(
+        uses("0000:03:00.0"),
+        [HostUse::Network {
+            interface: "wlan0".into()
+        }]
+    );
+    assert_eq!(
+        uses("0000:02:00.0")[1].to_string(),
+        "nvme0n1p1 挂载在 /boot"
+    );
 }

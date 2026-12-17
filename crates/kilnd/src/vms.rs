@@ -4,7 +4,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 
 use kiln_api::{VmDocument, VmSummary};
-use kiln_spec::{CURRENT_SCHEMA, Issue, Seed, SpecError};
+use kiln_spec::{Issue, Seed, SpecError};
 
 use crate::daemon::Daemon;
 
@@ -53,6 +53,7 @@ pub fn list(d: &Daemon) -> Result<Vec<VmSummary>, StoreError> {
         }
         let doc = read(d, name)?;
         out.push(VmSummary {
+            state: d.machines.state(&doc.name),
             name: doc.name,
             description: doc
                 .spec
@@ -102,7 +103,8 @@ pub fn read(d: &Daemon, name: &str) -> Result<VmDocument, StoreError> {
 }
 
 /// Validates and stores a configuration. A missing identity seed is
-/// generated; a file from an older schema is stored migrated.
+/// generated; a file from an older schema is stored upgraded, comments
+/// and layout kept.
 pub fn write(d: &Daemon, name: &str, text: &str) -> Result<VmDocument, StoreError> {
     if !kiln_spec::valid_name(name) {
         return Err(StoreError::Invalid(vec![Issue::new(
@@ -117,14 +119,8 @@ pub fn write(d: &Daemon, name: &str, text: &str) -> Result<VmDocument, StoreErro
             format!("地址里的名称是 {name}，文件里写的是「{}」", spec.name),
         )]));
     }
-    let raw_schema = toml::from_str::<toml::Table>(text)
-        .ok()
-        .and_then(|t| t.get("schema")?.as_integer());
-    let mut stored = if raw_schema == Some(i64::from(CURRENT_SCHEMA)) {
-        text.to_string()
-    } else {
-        kiln_spec::to_toml(&spec)
-    };
+    // An older file is stored upgraded, with the user's comments kept.
+    let mut stored = kiln_spec::migrate_text(text).map_err(|e| StoreError::Invalid(e.issues))?;
     if let Some(with_seed) =
         kiln_spec::ensure_seed(&stored, new_seed()?).map_err(|e| StoreError::Invalid(e.issues))?
     {
@@ -167,6 +163,8 @@ mod tests {
         let d = Daemon::with_config_dir(dir.path());
         let doc = write(&d, "a", VM).unwrap();
         assert!(doc.text.starts_with("# keep me\n"));
+        // VM is a schema 1 file: stored upgraded, comment kept.
+        assert!(doc.text.contains("schema = 2\n"), "{}", doc.text);
         let seed = doc.spec.unwrap().identity.seed.unwrap();
         // Saving again keeps the seed.
         let again = write(&d, "a", &doc.text).unwrap();
@@ -176,7 +174,8 @@ mod tests {
             vec![VmSummary {
                 name: "a".into(),
                 description: String::new(),
-                valid: true
+                valid: true,
+                state: kiln_api::VmState::Stopped,
             }]
         );
     }

@@ -1,21 +1,28 @@
 //! HTTP routes served on the daemon socket, and their OpenAPI description.
 
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use futures_util::Stream;
 use kiln_api::{
-    API_VERSION, ApiError, Health, HealthStatus, HostInfo, Peer, Plan, VersionInfo, VmDocument,
-    VmSummary,
+    API_VERSION, AdjustRequest, Adjusted, ApiError, Health, HealthStatus, HostInfo, Peer, Plan,
+    StateChange, StopResult, UsbAttachRequest, UsbAttached, VersionInfo, VmDocument, VmState,
+    VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
 use crate::daemon::Daemon;
 use crate::listener::PeerInfo;
+use crate::machines::{AdjustError, Machine, StartError, UsbTarget};
 use crate::vms::{self, StoreError};
 
 /// The daemon's OpenAPI document. `api/openapi.json` is generated from it.
@@ -25,7 +32,11 @@ use crate::vms::{self, StoreError};
         title = "Kiln daemon API",
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
-    paths(health, version, whoami, host, list_vms, get_vm, put_vm, vm_plan, plan_text),
+    paths(
+        health, version, whoami, host, host_advice, list_vms, get_vm, put_vm, vm_plan, plan_text,
+        vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
+        list_usb, attach_usb, detach_usb, events
+    ),
     components(schemas(ApiError)),
     modifiers(&NoLicense)
 )]
@@ -57,10 +68,22 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/version", get(version))
         .route("/v1/whoami", get(whoami))
         .route("/v1/host", get(host))
+        .route("/v1/host/advice", get(host_advice))
         .route("/v1/vms", get(list_vms))
         .route("/v1/vms/{name}", get(get_vm).put(put_vm))
         .route("/v1/vms/{name}/plan", get(vm_plan))
         .route("/v1/plan", post(plan_text))
+        .route("/v1/vms/{name}/status", get(vm_status))
+        .route("/v1/vms/{name}/start", post(start_vm))
+        .route("/v1/vms/{name}/shutdown", post(shutdown_vm))
+        .route("/v1/vms/{name}/stop", post(stop_vm))
+        .route("/v1/vms/{name}/reset", post(reset_vm))
+        .route("/v1/vms/{name}/pause", post(pause_vm))
+        .route("/v1/vms/{name}/resume", post(resume_vm))
+        .route("/v1/vms/{name}/adjust", post(adjust_vm))
+        .route("/v1/vms/{name}/usb", get(list_usb).post(attach_usb))
+        .route("/v1/vms/{name}/usb/{id}", delete(detach_usb))
+        .route("/v1/events", get(events))
         .fallback(not_found)
         .layer(middleware::from_fn(require_authorized_peer))
         .with_state(daemon)
@@ -131,6 +154,28 @@ async fn host(State(d): State<Arc<Daemon>>) -> Response {
     Json(probe(&d).await).into_response()
 }
 
+/// The host's kernel and BIOS settings checked against what VMs need,
+/// with suggested kernel command-line options. Changes nothing.
+#[utoipa::path(get, path = "/v1/host/advice", tag = "host",
+    responses(
+        (status = 200, description = "Findings and suggestions", body = kiln_plan::HostAdvice),
+        (status = 422, description = "host.toml is not valid", body = ApiError),
+    ))]
+async fn host_advice(State(d): State<Arc<Daemon>>) -> Response {
+    let config = match d.host_config() {
+        Ok(c) => c,
+        Err(e) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "host_config_invalid",
+                format!("host.toml 有错误：{e}"),
+            );
+        }
+    };
+    let host = probe(&d).await;
+    Json(kiln_plan::advise(&host, &config)).into_response()
+}
+
 /// VM configurations.
 #[utoipa::path(get, path = "/v1/vms", tag = "vms",
     responses((status = 200, description = "All configuration files", body = Vec<VmSummary>)))]
@@ -186,7 +231,7 @@ async fn vm_plan(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Resp
         Err(e) => return e.into_response(),
     };
     match doc.spec {
-        Some(spec) => Json(make_plan(&d, &spec).await).into_response(),
+        Some(spec) => Json(make_plan(&d, &spec, None).await).into_response(),
         None => StoreError::Invalid(doc.issues).into_response(),
     }
 }
@@ -200,9 +245,537 @@ async fn vm_plan(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Resp
     ))]
 async fn plan_text(State(d): State<Arc<Daemon>>, body: String) -> Response {
     match kiln_spec::parse(&body) {
-        Ok(spec) => Json(make_plan(&d, &spec).await).into_response(),
+        Ok(spec) => Json(make_plan(&d, &spec, None).await).into_response(),
         Err(e) => StoreError::Invalid(e.issues).into_response(),
     }
+}
+
+/// Whether a VM runs, with its process and placement while it does.
+#[utoipa::path(get, path = "/v1/vms/{name}/status", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Its state", body = VmStatus),
+        (status = 404, description = "No such VM", body = ApiError),
+    ))]
+async fn vm_status(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    if let Some(m) = d.machines.get(&name) {
+        return Json(status_of(&m)).into_response();
+    }
+    let d2 = d.clone();
+    let name2 = name.clone();
+    match blocking(move || vms::read(&d2, &name2)).await {
+        Ok(_) => Json(VmStatus {
+            state: d.machines.state(&name),
+            vm: name,
+            pid: None,
+            placement: None,
+        })
+        .into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+fn status_of(m: &Machine) -> VmStatus {
+    VmStatus {
+        vm: m.name.clone(),
+        state: m.state(),
+        pid: Some(m.pid),
+        placement: Some(m.placement()),
+    }
+}
+
+/// How often a start plans again when another VM took its CPUs meanwhile.
+const START_ATTEMPTS: usize = 3;
+
+/// Plans the stored VM and starts it; returns once the guest runs. CPUs are
+/// allocated at this moment, from what other VMs hold now.
+#[utoipa::path(post, path = "/v1/vms/{name}/start", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Running", body = VmStatus),
+        (status = 404, description = "No such VM", body = ApiError),
+        (status = 409, description = "It runs already, its CPUs stayed taken, or another running VM wants a different value for a host-wide setting (`host_change_clash`)", body = ApiError),
+        (status = 422, description = "The configuration or its plan has errors", body = ApiError),
+        (status = 500, description = "QEMU or a helper failed to start", body = ApiError),
+    ))]
+async fn start_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let d2 = d.clone();
+    let doc = match blocking(move || vms::read(&d2, &name)).await {
+        Ok(doc) => doc,
+        Err(e) => return e.into_response(),
+    };
+    let Some(spec) = doc.spec else {
+        return StoreError::Invalid(doc.issues).into_response();
+    };
+    let mut last = None;
+    for _ in 0..START_ATTEMPTS {
+        let plan = make_plan(&d, &spec, None).await;
+        match d.machines.start_with(&plan, Some(&spec)).await {
+            Ok(m) => return Json(status_of(&m)).into_response(),
+            // Another VM took the planned CPUs between planning and
+            // starting: plan again with what is held now.
+            Err(StartError::CpuClash(e)) => last = Some(e),
+            Err(e) => return start_error(e),
+        }
+    }
+    start_error(StartError::CpuClash(last.unwrap_or_default()))
+}
+
+fn start_error(e: StartError) -> Response {
+    let (status, code) = match &e {
+        StartError::Running(_) => (StatusCode::CONFLICT, "already_running"),
+        StartError::CpuClash(_) => (StatusCode::CONFLICT, "cpu_clash"),
+        StartError::NotStartable(_) => (StatusCode::UNPROCESSABLE_ENTITY, "not_startable"),
+        StartError::HostClash(_) => (StatusCode::CONFLICT, "host_change_clash"),
+        StartError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "start_failed"),
+    };
+    error(status, code, e.to_string())
+}
+
+/// The running VM `name`, or a 409 answer.
+fn running(d: &Daemon, name: &str) -> Result<Arc<Machine>, Response> {
+    d.machines.get(name).ok_or_else(|| {
+        error(
+            StatusCode::CONFLICT,
+            "vm_not_running",
+            format!("虚拟机 {name} 没有在运行"),
+        )
+    })
+}
+
+fn failed(e: String) -> Response {
+    error(StatusCode::INTERNAL_SERVER_ERROR, "qmp_error", e)
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+struct ShutdownParams {
+    /// Seconds to wait for the guest before stopping it; defaults to
+    /// `[shutdown] timeout` in host.toml.
+    timeout: Option<u64>,
+}
+
+/// Presses the power button and waits for the guest to shut down; stops
+/// QEMU when it has not after the timeout.
+#[utoipa::path(post, path = "/v1/vms/{name}/shutdown", tag = "machines",
+    params(("name" = String, Path, description = "VM name"), ShutdownParams),
+    responses(
+        (status = 200, description = "Stopped", body = StopResult),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn shutdown_vm(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Query(params): Query<ShutdownParams>,
+) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let grace = match params.timeout {
+        Some(secs) => Duration::from_secs(secs),
+        None => d
+            .host_config()
+            .map(|c| c.shutdown.timeout.0)
+            .unwrap_or_else(|_| kiln_spec::ShutdownTimeout::default().0),
+    };
+    match m.shutdown(grace).await {
+        Ok(how) => Json(StopResult { vm: name, how }).into_response(),
+        Err(e) => failed(e),
+    }
+}
+
+/// Stops QEMU at once, without asking the guest: like pulling the plug.
+#[utoipa::path(post, path = "/v1/vms/{name}/stop", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Stopped", body = StopResult),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn stop_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.force_stop().await {
+        Ok(how) => Json(StopResult { vm: name, how }).into_response(),
+        Err(e) => failed(e),
+    }
+}
+
+/// Resets the guest, like the reset button.
+#[utoipa::path(post, path = "/v1/vms/{name}/reset", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Reset", body = VmStatus),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn reset_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.reset().await {
+        Ok(()) => Json(status_of(&m)).into_response(),
+        Err(e) => failed(e),
+    }
+}
+
+/// Changes a running VM: where its threads run (`cpu.pin`,
+/// `emulator_cpus`, `iothread_cpus`), the vCPUs' priority and host tuning
+/// (`isolate_host`, `migrate_irqs`, `performance`, `kvm.halt_poll_ns`).
+/// The VM is planned again from the configuration it runs with plus the
+/// changes; if anything else would differ, nothing changes and the answer
+/// is 409 `restart_needed`. With `save` the changes are also written into
+/// its configuration file.
+#[utoipa::path(post, path = "/v1/vms/{name}/adjust", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    request_body = AdjustRequest,
+    responses(
+        (status = 200, description = "Adjusted", body = Adjusted),
+        (status = 409, description = "Not running, the changes need a restart (`restart_needed`), its CPUs are taken, or another running VM wants a different value for a host-wide setting", body = ApiError),
+        (status = 422, description = "The changed configuration is not valid, or cannot run", body = ApiError),
+        (status = 500, description = "Applying failed; the VM keeps its earlier settings", body = ApiError),
+    ))]
+async fn adjust_vm(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Json(req): Json<AdjustRequest>,
+) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let stored = {
+        let (d2, n) = (d.clone(), name.clone());
+        blocking(move || vms::read(&d2, &n)).await
+    };
+    // The configuration it runs with; a VM started by an older kilnd only
+    // has the stored one.
+    let base = match (m.spec(), &stored) {
+        (Some(s), _) => s,
+        (None, Ok(doc)) if doc.spec.is_some() => doc.spec.clone().unwrap(),
+        (None, Ok(doc)) => return StoreError::Invalid(doc.issues.clone()).into_response(),
+        (None, Err(_)) => return stored.err().unwrap().into_response(),
+    };
+    let spec = match req.changes.apply(&base) {
+        Ok(s) => s,
+        Err(e) => return StoreError::Invalid(e.issues).into_response(),
+    };
+    // Check the file can take the changes before changing anything.
+    let text = if req.save {
+        let doc = match stored {
+            Ok(doc) => doc,
+            Err(e) => return e.into_response(),
+        };
+        match req.changes.write_into(&doc.text) {
+            Ok(t) => Some(t),
+            Err(e) => return StoreError::Invalid(e.issues).into_response(),
+        }
+    } else {
+        None
+    };
+
+    let mut result = None;
+    for _ in 0..START_ATTEMPTS {
+        let plan = make_plan(&d, &spec, Some(m.placement())).await;
+        match d.machines.adjust(&plan, Some(&spec)).await {
+            // Another VM took the planned CPUs meanwhile: plan again.
+            Err(AdjustError::CpuClash(e)) => result = Some(Err(AdjustError::CpuClash(e))),
+            r => {
+                result = Some(r.map(|a| (a, plan)));
+                break;
+            }
+        }
+    }
+    let (adjusted, plan) = match result.expect("at least one attempt") {
+        Ok(r) => r,
+        Err(e) => {
+            let (status, code) = match &e {
+                AdjustError::NotRunning(_) => (StatusCode::CONFLICT, "vm_not_running"),
+                AdjustError::NeedsRestart(_) => (StatusCode::CONFLICT, "restart_needed"),
+                AdjustError::NotStartable(_) => (StatusCode::UNPROCESSABLE_ENTITY, "not_startable"),
+                AdjustError::CpuClash(_) => (StatusCode::CONFLICT, "cpu_clash"),
+                AdjustError::HostClash(_) => (StatusCode::CONFLICT, "host_change_clash"),
+                AdjustError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "adjust_failed"),
+            };
+            return error(status, code, e.to_string());
+        }
+    };
+    let saved = match text {
+        Some(t) => {
+            let n = name.clone();
+            match blocking(move || vms::write(&d, &n, &t)).await {
+                Ok(_) => true,
+                Err(e) => {
+                    return error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "save_failed",
+                        format!("改动已经生效，但没能写进配置文件：{}", store_message(&e)),
+                    );
+                }
+            }
+        }
+        None => false,
+    };
+    Json(Adjusted {
+        vm: name,
+        placement: adjusted.placement,
+        host: adjusted.notes,
+        warnings: plan
+            .notes
+            .iter()
+            .filter(|n| n.level == kiln_plan::Level::Warn)
+            .map(|n| n.message.clone())
+            .collect(),
+        saved,
+    })
+    .into_response()
+}
+
+fn store_message(e: &StoreError) -> String {
+    match e {
+        StoreError::NotFound => "配置文件不见了".into(),
+        StoreError::Invalid(issues) => issues
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；"),
+        StoreError::Io(e) => e.to_string(),
+    }
+}
+
+/// How long pause and resume wait for QEMU to confirm.
+const CONFIRM: Duration = Duration::from_secs(5);
+
+/// Pauses the guest; its memory stays, it does not run.
+#[utoipa::path(post, path = "/v1/vms/{name}/pause", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Paused", body = VmStatus),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn pause_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.pause().await {
+        Ok(()) => {
+            m.wait_state(VmState::Paused, CONFIRM).await;
+            Json(status_of(&m)).into_response()
+        }
+        Err(e) => failed(e),
+    }
+}
+
+/// Lets a paused guest run again.
+#[utoipa::path(post, path = "/v1/vms/{name}/resume", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Running", body = VmStatus),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn resume_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.resume().await {
+        Ok(()) => {
+            m.wait_state(VmState::Running, CONFIRM).await;
+            Json(status_of(&m)).into_response()
+        }
+        Err(e) => failed(e),
+    }
+}
+
+/// USB devices plugged into a running VM, from its configuration or later.
+#[utoipa::path(get, path = "/v1/vms/{name}/usb", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "The devices", body = Vec<UsbAttached>),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn list_usb(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.usb_list().await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => failed(e),
+    }
+}
+
+/// Plugs a host USB device into a running VM, for this run only.
+#[utoipa::path(post, path = "/v1/vms/{name}/usb", tag = "machines",
+    params(("name" = String, Path, description = "VM name")),
+    request_body = UsbAttachRequest,
+    responses(
+        (status = 200, description = "Plugged in", body = UsbAttached),
+        (status = 400, description = "Neither bus and address nor vendor and product", body = ApiError),
+        (status = 404, description = "No such device on the host", body = ApiError),
+        (status = 409, description = "Not running, already plugged in, or the IDs match several devices", body = ApiError),
+    ))]
+async fn attach_usb(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Json(req): Json<UsbAttachRequest>,
+) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let host = probe(&d).await;
+    let target = match usb_target(&req, &host) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let id = match m.usb_attach(target).await {
+        Ok(id) => id,
+        Err(e) if e.contains("已经接入") => {
+            return error(StatusCode::CONFLICT, "usb_attached", e);
+        }
+        Err(e) => return failed(e),
+    };
+    match m.usb_list().await {
+        Ok(list) => match list.into_iter().find(|u| u.id == id) {
+            Some(u) => Json(u).into_response(),
+            None => failed(format!("USB 设备 {id} 接入后没有出现")),
+        },
+        Err(e) => failed(e),
+    }
+}
+
+/// Which host device a request means.
+fn usb_target(req: &UsbAttachRequest, host: &HostInfo) -> Result<UsbTarget, Response> {
+    let bad = || {
+        error(
+            StatusCode::BAD_REQUEST,
+            "bad_usb_request",
+            "写总线和地址（bus、addr），或者厂商和产品 ID（vendor、product），二选一",
+        )
+    };
+    match (req.bus, req.addr, &req.vendor, &req.product) {
+        (Some(bus), Some(addr), None, None) => {
+            if !host.usb.iter().any(|u| u.bus == bus && u.device == addr) {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "usb_not_found",
+                    format!("宿主机上没有总线 {bus} 地址 {addr} 的 USB 设备"),
+                ));
+            }
+            Ok(UsbTarget::Address { bus, addr })
+        }
+        (None, None, Some(v), Some(p)) => {
+            let (Some(vendor), Some(product)) = (
+                kiln_spec::normalize_usb_id(v),
+                kiln_spec::normalize_usb_id(p),
+            ) else {
+                return Err(bad());
+            };
+            let matches: Vec<_> = host
+                .usb
+                .iter()
+                .filter(|u| u.vendor == vendor && u.product == product)
+                .collect();
+            match matches.as_slice() {
+                [] => Err(error(
+                    StatusCode::NOT_FOUND,
+                    "usb_not_found",
+                    format!("宿主机上没有插着 {vendor}:{product} 的 USB 设备"),
+                )),
+                [_] => Ok(UsbTarget::Ids {
+                    vendor: u16::from_str_radix(&vendor[2..], 16).map_err(|_| bad())?,
+                    product: u16::from_str_radix(&product[2..], 16).map_err(|_| bad())?,
+                }),
+                several => {
+                    let at: Vec<_> = several
+                        .iter()
+                        .map(|u| format!("总线 {} 地址 {}", u.bus, u.device))
+                        .collect();
+                    Err(error(
+                        StatusCode::CONFLICT,
+                        "usb_ambiguous",
+                        format!(
+                            "宿主机上有 {} 个 {vendor}:{product}（{}），请按总线和地址指定",
+                            several.len(),
+                            at.join("、")
+                        ),
+                    ))
+                }
+            }
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// Unplugs a USB device from a running VM and waits until it is gone;
+/// returns the devices left.
+#[utoipa::path(delete, path = "/v1/vms/{name}/usb/{id}", tag = "machines",
+    params(
+        ("name" = String, Path, description = "VM name"),
+        ("id" = String, Path, description = "Device ID, from the list"),
+    ),
+    responses(
+        (status = 200, description = "Removed; the devices left", body = Vec<UsbAttached>),
+        (status = 404, description = "No USB device with that ID", body = ApiError),
+        (status = 409, description = "Not running", body = ApiError),
+    ))]
+async fn detach_usb(
+    State(d): State<Arc<Daemon>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    let m = match running(&d, &name) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match m.usb_detach(&id).await {
+        Ok(()) => match m.usb_list().await {
+            Ok(list) => Json(list).into_response(),
+            Err(e) => failed(e),
+        },
+        Err(e) if e.starts_with("没有 ID") => error(StatusCode::NOT_FOUND, "usb_not_found", e),
+        Err(e) => failed(e),
+    }
+}
+
+/// State changes as Server-Sent Events: first one `state` event for every
+/// VM that is not stopped, then each change as it happens.
+#[utoipa::path(get, path = "/v1/events", tag = "machines",
+    responses((status = 200, description = "`event: state` with a StateChange as data",
+        content_type = "text/event-stream", body = StateChange)))]
+async fn events(
+    State(d): State<Arc<Daemon>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    // Subscribe before taking the snapshot, so no change falls in between.
+    let rx = d.machines.subscribe();
+    let initial: VecDeque<StateChange> = d.machines.list().into();
+    let closing = d.machines.closing();
+    let stream = futures_util::stream::unfold(
+        (initial, rx, closing),
+        |(mut initial, mut rx, mut closing)| async move {
+            let change = match initial.pop_front() {
+                Some(c) => c,
+                None => loop {
+                    tokio::select! {
+                        got = rx.recv() => match got {
+                            Ok(c) => break c,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                        },
+                        _ = closing.wait_for(|c| *c) => return None,
+                    }
+                },
+            };
+            let event = Event::default()
+                .event("state")
+                .json_data(&change)
+                .expect("a state change serializes");
+            Some((Ok(event), (initial, rx, closing)))
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn probe(d: &Daemon) -> HostInfo {
@@ -212,11 +785,27 @@ async fn probe(d: &Daemon) -> HostInfo {
         .expect("host probe panicked")
 }
 
-async fn make_plan(d: &Daemon, spec: &kiln_spec::VmSpec) -> Plan {
+/// Plans `spec`; `current` is where the VM runs now when it is being
+/// adjusted.
+async fn make_plan(
+    d: &Daemon,
+    spec: &kiln_spec::VmSpec,
+    current: Option<kiln_plan::Placement>,
+) -> Plan {
     let host = probe(d).await;
-    let (runner, ctx, spec) = (d.plugin_runner(), d.plan.clone(), spec.clone());
+    let (runner, spec) = (d.plugin_runner(), spec.clone());
+    let mut ctx = d.plan.clone();
+    ctx.held = d.machines.held();
+    ctx.current = current;
+    let host_config = d.host_config();
     tokio::task::spawn_blocking(move || {
+        if let Ok(config) = &host_config {
+            ctx.host_config = config.clone();
+        }
         let mut plan = kiln_plan::plan(&spec, &host, &ctx);
+        if let Err(e) = host_config {
+            plan.reject("host.invalid_config", format!("host.toml 有错误：{e}"));
+        }
         runner.apply_all(&spec, &host, &mut plan);
         plan
     })

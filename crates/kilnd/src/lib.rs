@@ -7,6 +7,7 @@
 pub mod api;
 pub mod daemon;
 pub mod listener;
+pub mod machines;
 pub mod policy;
 pub mod vms;
 
@@ -31,6 +32,13 @@ pub async fn serve_with(
     daemon: Daemon,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    // Event streams never end by themselves; end them so the graceful
+    // shutdown does not wait for their clients.
+    let machines = daemon.machines.clone();
+    let shutdown = async move {
+        shutdown.await;
+        machines.close_streams();
+    };
     axum::serve(
         listener,
         api::router(Arc::new(daemon)).into_make_service_with_connect_info::<PeerInfo>(),

@@ -4,6 +4,72 @@
 
 ---
 
+## [v0.2.0] - 2026-12-17（M2 QEMU 生命周期与 QMP · M3 宿主机改动执行与回滚）
+
+Kiln 第一次能真正运行虚拟机：启动、关机、暂停、接管、USB 热插拔、运行中调整；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时按回滚日志还原。M3 的真机验收（直通 RTX 4060 的 Win11）还没做，宿主机改动目前只在假的目录树和用户级 systemd 上测过。
+
+### 新增
+- **`kiln-qmp`**：异步 QMP 客户端。
+  - 握手、按 ID 对应回复、事件流；连接断开时等待中的命令立即失败；
+  - 状态、vCPU 线程、IO 线程、继续、暂停、关机、重置、退出、设备增删的封装。
+- **启动虚拟机**（kilnd）：
+  - 按计划准备目录和 UEFI 变量文件，先启动 swtpm 并等它就绪；
+  - QEMU 在自己的会话里 `-S` 暂停启动，绑好 vCPU、其他线程和 IO 线程后再运行；
+  - 任何一步失败都结束已启动的进程、还原宿主机改动，并报出 QEMU 自己的错误信息。
+- **电源操作与状态**：
+  - 状态：已停止、启动中、运行、暂停、关机中、退出中；
+  - 操作：关机（按电源键，超时后强制）、强制停止、重置、暂停、继续；
+  - 宿主机关机时先正常关闭客户机，最多等 `host.toml` 的 `[shutdown] timeout`（默认 2 分钟）。
+- **接管**：
+  - 每台运行中的虚拟机在运行目录写 `runtime.json`；kilnd 重启后核对进程启动时间，重新连上 QMP，用 pidfd 等它退出；
+  - `kilnd.service` 改为 `KillMode=process`，重启 kilnd 不影响虚拟机。
+- **USB 热插拔**：按总线和地址，或厂商和产品 ID 接入、移除、列出；每台虚拟机默认带 USB 控制器，`[controllers] usb = false` 可去掉。
+- **宿主机统一分配 CPU**：
+  - `/etc/kiln/host.toml`（`[cpu] reserved`，默认每个 L3 域保留第一个核）；
+  - `pin`：`exclusive`（默认，启动时分配空闲的整核）、`shared`（在共享池里浮动，随独占虚拟机启停自动挪动）、`none`、CPU 列表；
+  - 启动那一刻核被别的虚拟机占了，自动重新生成计划（最多 3 次）。
+- **时钟**：`[clock]` 一节（时钟源、`invtsc`、TSC 频率、HPET、RTC、PIT）；Hyper-V 关闭时的规则和警告；宿主机 TSC 不稳定时默认不开 `invtsc`。
+- **磁盘 IO 线程**：每个 virtio 磁盘默认一个（`disk.iothread`）；`cpu.iothread_cpus` 指定位置。
+- **`kiln-exec`：宿主机改动的执行与回滚**：
+  - 每项改动先读当前值、写进回滚日志（`<state_dir>/journal/`，先落盘再修改），再修改；还原时逆序，只还原仍是 Kiln 设的值，被别的程序改过的保留并警告；日志带开机 ID，宿主机重启过的日志作废；
+  - VFIO：设备经 `driver_override` 换到 vfio-pci，停止时换回原驱动；需要时加载 vfio-pci 模块；宿主机进程打开着设备时拒绝解绑；
+  - 中断迁移（跳过直通设备的中断和移不动的中断）、调频、KVM 参数；
+  - `cpu.isolate_host`：经 D-Bus 给 `init.scope`、`system.slice`、`user.slice` 设运行时的 `AllowedCPUs`；QEMU 放进 `machine.slice` 下的 `kiln-<名称>.scope`。
+- **多台虚拟机的宿主机改动**：隔离、中断、调频、KVM 参数在同时运行的虚拟机之间合并，随启停重新计算；KVM 参数值不同时，后启动的被拒绝（409 `host_change_clash`）。kilnd 重启后保留仍在运行的虚拟机的改动，其余全部还原。
+- **高危设备检测**：探测宿主机正在用的设备（亮着的显示器所在的显卡、挂载的分区或交换区所在的存储、默认路由的网卡），直通它们报错 `pci.host_in_use`；在这条 `[[pci]]` 写 `force = true` 后改为警告。
+- **运行中调整**：`POST /v1/vms/{name}/adjust`、`kiln vm adjust`。
+  - 可调绑核、`emulator_cpus`、`iothread_cpus`、`vcpu_nice`、`isolate_host`、`migrate_irqs`、`performance`、`halt_poll_ns`；
+  - 默认只对这次运行生效，`--save` 时同时写回配置并保留注释；
+  - 按改动后的配置重新生成计划，其余有任何不同就拒绝（409 `restart_needed`），什么也不改；失败时恢复原来的设置。
+- **内核参数与 BIOS 建议**：`GET /v1/host/advice`、`kiln host --advice`，只给建议，什么也不改。
+  - 建议 `nohz_full`、`rcu_nocbs`（宿主机保留核以外的 CPU）、`iommu=pt`，Intel 上还有 `intel_iommu=on`；
+  - 检查硬件虚拟化、IOMMU、SMT、TSC 稳定性；`isolcpus` 只说明不建议。
+  - 宿主机探测新增 SMT 状态、`nohz_full` 和 `isolcpus` 实际生效的 CPU。
+- **API 与命令行**：
+  - 新接口：`/v1/vms/{name}/status|start|shutdown|stop|reset|pause|resume|adjust`、`/v1/vms/{name}/usb`、`/v1/host/advice`、`/v1/events`（SSE，先推送当前状态，再推送变化）；
+  - 新命令：`kiln vm start|shutdown|stop|reset|pause|resume|status|adjust`、`kiln usb list|attach|detach`、`kiln events`、`kiln host --advice`；`kiln vm list` 显示状态。
+- **测试**：从 v0.1.1 的 85 项增加到 138 项，另有 2 项真实客户机测试（Debian 13，需设置 `KILN_TEST_IMAGE`）；CI 安装 QEMU 和 swtpm，有 KVM 时运行端到端测试。
+- **文档**：`docs/PLUGINS.md` §8.1 安全模型与代码索引，并有测试核对索引里的文件和符号都存在。
+
+### 修改
+- **配置格式升为 schema 2**（schema 1 的文件读取和保存时自动转换，保留注释）：
+  - `pin = "auto"` 改为 `exclusive`；显式写 `"auto"` 等于不写；
+  - `firmware.secure_boot`、`tpm.enable`、`hyperv.enable` 改为 `"on"` / `"off"` / `"auto"`；
+  - 去掉 `[tuning]`：`isolate_host`、`migrate_irqs`、`performance`（原 `cpu_performance`）、`vcpu_nice`、`guest_pm`（原 `cpu_pm`）放进 `[cpu]`，`halt_poll_ns` 放进新的 `[kvm]`。
+- **计划**：
+  - `placement` 记录分配结果（vCPU、其他线程、IO 线程、共享池、占用的核、保留的核、优先级）；
+  - `performance` 调频和 `halt_poll_ns` 即使宿主机已是这个值也列为宿主机改动，好让同时运行的虚拟机共用。
+- **代码结构**：`kiln-plan/src/build.rs` 和 `kilnd/src/machines.rs` 按职责拆成子模块，只搬代码，不改行为。
+- **插件测试**：只检查输出的测试时限放宽，整个工作区并行测试时不会误报超时。
+
+### 删除
+- M2 开发中曾有的「计划含宿主机改动就拒绝启动」：宿主机改动现在会执行。
+
+### 修复
+- 无（v0.1.1 发布后没有发现需要修复的问题）。
+
+---
+
 ## [v0.1.1] - 2026-12-17（插件机制重做：整份计划进出 · 隔离运行 · assets · 插件开发规范）
 
 按确认的设计重做计划插件机制，替换 v0.1.0 的插件协议（v0.1.0 的插件需要改写）。

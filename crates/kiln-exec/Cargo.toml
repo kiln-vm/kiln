@@ -1,0 +1,21 @@
+[package]
+name = "kiln-exec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Applies a Kiln plan's host changes with an undo journal, and undoes them"
+
+[dependencies]
+kiln-plan.workspace = true
+kiln-spec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

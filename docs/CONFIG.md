@@ -12,7 +12,7 @@
 ## 完整示例
 
 ```toml
-schema = 1                 # 配置格式版本，必填
+schema = 2                 # 配置格式版本，必填
 name = "win11"             # 名称，也是文件名：小写字母、数字、- 和 _
 description = "工控上位机"
 
@@ -24,9 +24,16 @@ cores = 8
 threads = 2                # 每核线程数，默认 1
 sockets = 1                # 默认 1
 model = "host"             # host（默认）或 QEMU CPU 型号
-pin = "auto"               # auto（默认）| none | 宿主机 CPU 列表，如 "0-15"
-# emulator_cpus = "16-31"  # QEMU 其他线程用的 CPU；默认是绑核后剩下的 CPU
+pin = "exclusive"          # exclusive（默认，写 "auto" 也是它）| shared | none | 宿主机 CPU 列表，如 "0-15"
+# emulator_cpus = "16-31"  # QEMU 其他线程用的 CPU；默认是宿主机保留的核
+# iothread_cpus = "16-17"  # 磁盘 IO 线程用的 CPU；默认和 QEMU 其他线程在一起
 cache = "auto"             # auto（默认）| host | emulated
+# 下面几项在虚拟机运行期间改动宿主机，停止时还原；前三项需要独占的核
+isolate_host = true        # 宿主机进程（init/system/user）不占用 vCPU 的 CPU
+migrate_irqs = true        # 宿主机中断移出 vCPU 的 CPU（VFIO 设备的中断除外）
+performance = true         # vCPU 所在 CPU 的调频策略切到 performance
+vcpu_nice = -10            # vCPU 线程的 nice 值，-20 到 19
+guest_pm = true            # 让客户机自己管理 CPU 空闲，只适合 vCPU 独占 CPU 的情况
 
 [memory]
 size = "8G"                # 带单位：M、G、T
@@ -35,16 +42,26 @@ hugepages = false          # 使用宿主机预留的 2M 大页，默认 false
 
 [firmware]
 type = "uefi"              # uefi（默认）| bios
-secure_boot = true         # 随系统：Windows 默认开
+secure_boot = "auto"       # on | off | auto（默认：Windows 开）
 # code = "/path/OVMF_CODE.fd"           # 一般不用写，Kiln 按宿主机的固件描述文件挑选
 # vars_template = "/path/OVMF_VARS.fd"
 
 [tpm]
-enable = true              # 软件 TPM 2.0（swtpm）；随系统：Windows 默认开
+enable = "auto"            # 软件 TPM 2.0（swtpm）：on | off | auto（默认：Windows 开）
 
 [hyperv]
-enable = true              # Hyper-V 优化；随系统：Windows 默认开
+enable = "auto"            # Hyper-V 优化：on | off | auto（默认：Windows 开）
 exclude = []               # 要排除的优化项，如 ["stimer-direct"]
+
+[clock]                    # 每一项都默认 auto，一般不用写
+source = "auto"            # auto | hyperv | kvmclock | tsc
+invtsc = "auto"            # auto | on | off
+tsc_frequency = "auto"     # auto | 频率，如 "2.5GHz"
+hpet = "auto"              # auto | on | off
+rtc_base = "auto"          # auto | utc | localtime
+rtc_driftfix = "auto"      # auto | slew | none
+pit_lost_ticks = "auto"    # auto | discard | delay
+kvmclock = "auto"          # auto | on | off
 
 [[disk]]
 path = "/var/lib/kiln/images/win11.qcow2"   # 绝对路径；/dev/ 下的块设备也可以
@@ -54,6 +71,7 @@ bus = "nvme"               # nvme | virtio | sata；随系统：Windows 默认 n
 cache = "none"             # none（默认，绕过宿主机缓存）| writeback | unsafe
 aio = "native"             # io_uring（默认）| native（需要 cache = "none"）| threads
 discard = true             # 把 TRIM 传给镜像，默认 true
+# iothread = "auto"        # auto | on | off；只有 virtio 磁盘能用，auto 时 virtio 磁盘各有一个 IO 线程
 boot = 1                   # 启动顺序，数字小的先启动
 # serial = "…"             # 默认由身份种子生成
 # readonly = false
@@ -78,6 +96,7 @@ address = "0000:01:00.0"   # 同一 IOMMU 组的设备必须全部列出
 [[pci]]
 address = "0000:01:00.1"
 # rom = "/path/vbios.rom"
+# force = true             # 宿主机正在用的设备（亮着的屏幕、已挂载的存储、默认路由的网卡）默认不能直通；写 true 改为警告
 
 [[usb]]
 vendor = "0x373b"
@@ -91,13 +110,11 @@ vga = "virtio"             # std | virtio | bochs；随系统：Windows 默认 s
 resolution = "1920x1080"
 tablet = true              # USB 绝对定位设备，远程画面里鼠标对得准；默认 true
 
-[tuning]                   # 宿主机调优；每一项改动都会在虚拟机停止时还原
-isolate_host = true        # 宿主机进程（init/system/user）不占用 vCPU 的 CPU
-migrate_irqs = true        # 宿主机中断移出 vCPU 的 CPU（VFIO 设备的中断除外）
-cpu_performance = true     # vCPU 所在 CPU 的调频策略切到 performance
-halt_poll_ns = 50000       # 虚拟机运行期间的 KVM halt_poll_ns
-vcpu_nice = -10            # vCPU 线程的 nice 值，-20 到 19
-cpu_pm = true              # 让客户机自己管理 CPU 空闲，只适合 vCPU 独占 CPU 的情况
+[controllers]
+usb = true                 # USB 控制器；默认 true，虚拟机运行中可以随时接入 USB 设备
+
+[kvm]                      # KVM 模块参数：对整台宿主机生效，运行期间设置，停止时还原
+halt_poll_ns = 50000       # 同时运行的虚拟机必须一致，不一致时后启动的拒绝启动
 
 [identity]
 # seed = "…"               # 64 位十六进制；保存时自动生成，之后不要改
@@ -119,15 +136,66 @@ config = { level = 2 }     # 原样传给插件
 
 ### cpu.pin
 
+CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的「宿主机配置」），其余的核在虚拟机启动时分给它们。
+
 | 写法 | 效果 |
 | :--- | :--- |
-| `auto` | Kiln 按宿主机拓扑选择 CPU：整核分配（客户机每核线程数与宿主机一致时），优先放进同一个 L3 缓存域，优先选固件标出的更快的核，至少给宿主机留一个物理核 |
-| `none` | 不绑核，vCPU 由宿主机调度。此时 `tuning` 里依赖绑核的三项无效 |
-| `"0-7,16-23"` | 手动指定：第 *i* 个 vCPU 绑到列表里第 *i* 小的 CPU；数量必须等于 vCPU 数 |
+| `exclusive`（默认） | 独占。启动时 kilnd 从空闲的物理核里分给它整核（包括超线程的兄弟线程），每个 vCPU 绑到一个核上，运行期间别的虚拟机用不到这些核。挑选规则：优先放进同一个 L3 缓存域，优先选固件标出的更快的核。空闲的整核不够时拒绝启动，并说明哪些虚拟机占用了哪些核 |
+| `shared` | 共享。vCPU 不一一绑定，在共享池里浮动：共享池是除去宿主机保留的核、和独占虚拟机占用的核之后剩下的 CPU。独占虚拟机启动或停止时，共享虚拟机会被自动挪到新的共享池里 |
+| `none` | 不绑核，vCPU 可以在宿主机的任何 CPU 上运行 |
+| `"0-7,16-23"` | 手动指定：第 *i* 个 vCPU 绑到列表里第 *i* 小的 CPU，数量必须等于 vCPU 数。运行期间这些 CPU 归它所有：和正在运行的虚拟机冲突时拒绝启动，用到宿主机保留的核时给警告 |
+
+- **QEMU 的其他线程**（设备模拟、I/O）：`exclusive` 和手动指定时，默认放在宿主机保留的核上，优先选和 vCPU 同一个 L3 缓存域的；`shared` 时和 vCPU 一起在共享池里浮动。`cpu.emulator_cpus` 可以改写。
+- **磁盘的 IO 线程**：每个 virtio 磁盘默认各有一个 IO 线程（`disk.iothread`），读写不用等 QEMU 主线程。NVMe 和 SATA 磁盘没有 IO 线程，写 `iothread = "on"` 会报错。IO 线程默认和 QEMU 的其他线程在一起，`cpu.iothread_cpus` 可以改写。
+- **依赖绑核的三项**（`cpu.isolate_host`、`cpu.migrate_irqs`、`cpu.performance`）只能用于 `exclusive` 和手动指定。
+- **`"auto"`**：和其他项一样，显式写 `pin = "auto"` 等于不写，即 `exclusive`。
+- **预览**：`kiln plan` 按当前其他虚拟机的占用情况算出分配结果，并说明原因；实际分配在启动时进行，可能和预览不同。
+- **旧文件**：schema 1 的 `pin = "auto"` 读取时自动改为 `exclusive`。
+
+### 运行中调整
+
+虚拟机运行时可以改这些项，不用重启（`kiln vm adjust`，或 `POST /v1/vms/{name}/adjust`）：
+
+| 项 | 命令行参数 |
+| :--- | :--- |
+| `cpu.pin` | `--pin` |
+| `cpu.emulator_cpus`、`cpu.iothread_cpus` | `--emulator-cpus`、`--iothread-cpus`（`default` 恢复默认） |
+| `cpu.vcpu_nice` | `--nice`（`default` 恢复默认） |
+| `cpu.isolate_host`、`cpu.migrate_irqs`、`cpu.performance` | `--isolate-host`、`--migrate-irqs`、`--performance`（`on` / `off`） |
+| `kvm.halt_poll_ns` | `--halt-poll-ns`（`default` 恢复默认） |
+
+- **生效范围**：默认只对这次运行生效，虚拟机停止后回到配置文件里的设置；加 `--save` 同时写进配置文件，注释和格式保留。改了 vCPU 位置时，写进去的是 `pin` 的 CPU 列表。
+- **独占的核**：只改别的项时，`exclusive` 的虚拟机保留现在的核。
+- **要重启的改动**：kilnd 按改动后的配置重新生成计划，QEMU 参数、辅助进程或直通设备有任何不同都会拒绝，什么也不改，并列出要重启才能生效的参数。例如从不绑核改成绑核，客户机看到的缓存信息（`cpu.cache` 为 `auto` 时）会变，要重启。
+- **失败**：宿主机改动或移动线程失败时，恢复原来的设置。
 
 ### cpu.cache
 
 `auto` 只在 `model = "host"`、并且所有 vCPU 绑在同一个 L3 缓存域里时，把宿主机的缓存信息交给客户机；其他情况用 QEMU 模拟的缓存信息。
+
+### clock
+
+客户机用哪个时钟计时，以及相关的计时设备。每一项默认 `auto`，按客户机系统和宿主机决定：
+
+| 键 | `auto` 的取值 |
+| :--- | :--- |
+| `source` | Windows 且启用了 Hyper-V 时钟（`hv-time`）：`hyperv`；Windows 没有 Hyper-V 时钟：`tsc`；其他系统：`kvmclock` |
+| `invtsc` | 宿主机 CPU 有恒定 TSC、内核也信任 TSC，并且 `cpu.model = "host"` 时开；`source` 为 `tsc` 时总是开 |
+| `tsc_frequency` | 不指定，由 KVM 取宿主机的 TSC 频率，运行期间不变 |
+| `hpet` | Windows 或 `source` 为 `tsc` 时关，其他用 QEMU 的默认值 |
+| `rtc_base` | Windows：`localtime`；其他：`utc` |
+| `rtc_driftfix` | Windows 或 `source` 为 `tsc` 时 `slew` |
+| `pit_lost_ticks` | Windows 或 `source` 为 `tsc` 时 `discard`，其他用 QEMU 的默认值 |
+| `kvmclock` | `source` 为 `tsc` 时关 |
+
+- **客户机用 TSC 计时**（`source = "tsc"`，没有 Hyper-V 时钟的 Windows 默认就是这样）：
+  - 打开 `invtsc`，宿主机 CPU 没有恒定 TSC 时报错；
+  - 关掉 HPET 和 kvmclock，PIT 丢失的节拍丢弃，RTC 补发丢失的中断；
+  - 启用了 Hyper-V 时不开 `hv-time`（以及依赖它的 `stimer`）；
+  - vCPU 没有绑核，或者 vCPU 所在的 CPU 没有固定调频时给警告。
+- **宿主机 TSC 不稳定**：内核开机时发现各个核的 TSC 对不上，会停用 TSC，改用 HPET 等时钟源。这时 `invtsc = "auto"` 不打开，并在计划里说明；客户机必须用 TSC 计时时仍然打开，并给警告。根本的解决办法在宿主机上，例如更新 BIOS。
+- **矛盾的组合会报错**：例如 `source = "hyperv"` 却关掉了 Hyper-V，或者 `source = "kvmclock"` 却写了 `kvmclock = "off"`。
+- **预览**：计划里的 `clock.summary` 提示列出所有项的实际取值。
 
 ### 身份
 
@@ -142,6 +210,15 @@ config = { level = 2 }     # 原样传给插件
 - **需要沿用原值时**：比如保持 Windows 激活或软件授权，可以逐项写明。
 - **种子**：生成之后不要修改，否则这些值都会变。
 
+### USB 设备
+
+- **配置里的 `[[usb]]`**：开机时接入，按厂商和产品 ID 找设备；没插时 QEMU 等它出现再连接，`optional = true` 时直接跳过。
+- **运行中接入和移除**：只对这次运行生效，不改配置。
+  - 按「总线和地址」接入（`lsusb` 显示的 Bus 和 Device）：只连这一个设备，拔掉再插回不会自动连回；
+  - 按「厂商和产品 ID」接入：拔掉再插回会自动连回；宿主机上有多个相同 ID 的设备时要改用总线和地址。
+  - 移除时等客户机里的设备真正消失才算完成；只能移除 USB 设备。
+- **USB 控制器**：每台虚拟机默认都有，所以随时能接入。`[controllers] usb = false` 可以去掉它，这时不能有 `[[usb]]` 和 VNC 触控板。
+
 ### 插件
 
 - **安装位置**：插件装在 `/usr/lib/kiln/plugins/<名称>/`，用 `sudo kiln plugin install <目录>` 安装，`kiln plugin list` 查看。
@@ -151,8 +228,61 @@ config = { level = 2 }     # 原样传给插件
 
 插件的协议、隔离方式、限制、测试方法和示例，见 [PLUGINS.md](PLUGINS.md)。
 
+## 宿主机配置（host.toml）
+
+所有虚拟机共用的宿主机设置，写在 `/etc/kiln/host.toml`（kilnd 的配置目录下）。文件可以不存在，此时全部取默认值。kilnd 每次生成计划时读取，修改后不需要重启。
+
+```toml
+schema = 1                 # 宿主机配置的格式版本，必填
+
+[cpu]
+reserved = "auto"          # 宿主机自己用的 CPU：auto（默认）| CPU 列表，如 "0-1,16-17"
+
+[shutdown]
+timeout = "2m"             # 宿主机关机时，等客户机自己关机的最长时间；默认 2m，最多 9m
+```
+
+- **`cpu.reserved = "auto"`**：每个 L3 缓存域留一个物理核（编号最小的那个，包括它的超线程兄弟）。例如 16 核 32 线程、两个缓存域的 Ryzen 9 7945HX，会留下 CPU 0-1 和 16-17。
+- **`shutdown.timeout`**：只重启 kilnd 时虚拟机不受影响，新的 kilnd 会接管它们；整台宿主机关机或重启时，kilnd 先给所有虚拟机按电源键，等它们自己关机，超过这个时间还没关的强制关闭。写法如 `"90s"`、`"2m"`；最多 9 分钟，因为 `kilnd.service` 给 kilnd 的停止时间是 10 分钟。
+- **保留的核**：不会分给任何虚拟机的 vCPU；独占虚拟机的 QEMU 其他线程在这些核上运行。
+- **写错时**：`host.toml` 格式错误或字段拼错时，所有计划都会报错 `host.invalid_config`，不会悄悄改用默认值。
+
 ## 格式版本
 
 - 文件里的 `schema` 是配置格式的版本。
-- 格式升级后，旧版本的文件会在读取时自动逐级迁移，保存时写成新格式。
+- 格式升级后，旧版本的文件会在读取时自动逐级迁移，保存时写成新格式；迁移只改动需要改的字段，注释和排版原样保留。
+- **schema 2**（v0.2.0），schema 1 的文件读取时自动转换：
+  - CPU 改为由宿主机统一分配：`cpu.pin` 新增 `shared`，原来的 `auto` 写成 `exclusive`；
+  - 需要「自动」档的开关改为 `"on"`、`"off"`、`"auto"`：`firmware.secure_boot`、`tpm.enable`、`hyperv.enable`，原来的 `true`、`false` 转成 `"on"`、`"off"`；
+  - `[tuning]` 按领域拆开：`isolate_host`、`migrate_irqs`、`vcpu_nice` 移到 `[cpu]`，`cpu_performance` 改名为 `cpu.performance`，`cpu_pm` 改名为 `cpu.guest_pm`，`halt_poll_ns` 移到新的 `[kvm]`；
+  - 迁移时，`[tuning]` 这一节标题上的注释不保留，各项自己的注释保留。
 - 由更新版本的 Kiln 写入的文件会被拒绝，不会只读懂一半。
+
+## 格式规范
+
+现有字段和以后新增的字段都遵守下面的规则。新增性能相关的开关时，规划见 [ROADMAP.md](ROADMAP.md) §5。
+
+- **分节**：按领域放进 `[cpu]`、`[memory]`、`[clock]`、`[disk]` 等节，不建 `[performance]` 这样的总节。
+- **虚拟机配置与宿主机配置**：
+  - 每台虚拟机自己的设置，写在 `vms/<名称>.toml`；
+  - 所有虚拟机共用的宿主机设置（比如给宿主机留几个核），写在 `/etc/kiln/host.toml`。
+- **键名**：用 snake_case，如 `emulator_cpus`、`halt_poll_ns`。
+- **开关**：
+  - 需要「自动」这一档的开关，写 `"on"`、`"off"` 或 `"auto"`；
+  - 只有开和关的，写 `true` 或 `false`。
+- **默认值**：
+  - 值取决于宿主机或客户机的项，默认 `"auto"`，由 Kiln 按环境决定；
+  - 值固定的项，直接写具体的默认值。
+  - `"auto"` 也可以显式写出来，效果和不写一样，用于撤销手动设置。
+- **手动设置优先**：手动写的值总是覆盖 Kiln 的自动选择。
+- **预览**：每个新开关都要在 `kiln plan` 里显示实际值、来源，以及自动选择的原因。
+- **警告与报错**：
+  - 不合理但能运行的组合，给警告；
+  - 一定会出错的组合，才报错。
+- **值的写法**：
+  - 容量带单位：`"8G"`、`"512M"`；
+  - CPU 列表：`"2-7,18-23"`。
+- **未知字段**：一律拒绝。
+- **格式版本**：
+  - 新增字段不改变格式版本；
+  - 改变已有字段的含义时，`schema` 升版本，并写迁移，旧文件读取时自动转换（见上一节）。
