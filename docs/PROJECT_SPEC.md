@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.3.1**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–4 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.4.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–5 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -98,15 +98,19 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   | :--- | :--- | :--- |
   | `--config-dir`（`KILN_CONFIG_DIR`） | `/etc/kiln` | 下有 `vms/` |
   | `--plugins-dir`（`KILN_PLUGINS_DIR`） | `/usr/lib/kiln/plugins` | 已安装的插件，每个一个目录 |
-  | `--state-dir` | `/var/lib/kiln` | 每台虚拟机的持久状态（UEFI 变量、TPM） |
+  | `--state-dir` | `/var/lib/kiln` | 每台虚拟机的持久状态（UEFI 变量、TPM）、配置历史（`history/<名称>/`）、回滚日志 |
   | `--run-dir` | `/run/kiln` | 每台虚拟机的 socket |
-  | `--qemu`（`KILN_QEMU`） | `/usr/bin/qemu-system-x86_64` | QEMU 程序 |
+  | `--qemu`（`KILN_QEMU`） | `/usr/bin/qemu-system-x86_64` | QEMU 程序；虚拟机配置和 `host.toml` 都没写 `[qemu] binary` 时才用它 |
   | `--swtpm` | `/usr/bin/swtpm` | 软件 TPM 程序 |
+  | `--qemu-img` | `/usr/bin/qemu-img` | 建磁盘镜像用 |
   | `--plugin-user` | `kiln-plugin` | 插件以这个专用用户运行（kilnd 为 root 时）；用户不存在时插件不运行 |
 
 - **配置存储**：
   - 写入时先写临时文件再改名，权限 644。
-  - 缺少身份种子时，用 getrandom 生成并写入 `[identity]`，其余文本和注释不变。
+  - 缺少身份种子时写入 `[identity]`，其余文本和注释不变：这台虚拟机已有保存的配置且其中有种子时沿用它（恢复加种子之前的旧版本不会改变序列号、UUID 和 MAC），否则用 getrandom 生成。
+  - 每次保存，内容有变化时把被替换的旧文件存进 `<state_dir>/history/<名称>/<毫秒时间>.toml`，每台虚拟机保留最新 50 份；删除虚拟机时配置文件也存进去，磁盘镜像、UEFI 变量和 TPM 状态不动。保存和删除依次进行。
+  - 每份配置有 `revision`（内容 SHA-256 的前 16 位十六进制）；保存时带上它，文件在此期间被改过就拒绝（409 `config_changed`），网页的「应用并保存」和另一个窗口的保存都不会被悄悄覆盖。
+  - 按字段改配置（`POST /v1/edit`）用 `toml_edit` 改原文：只改指定的键，其余内容、注释和排版不变；改普通值时保留它旁边的注释；删除后变空的段落一起删掉；新加的段落里键按字母顺序写出。
   - 旧格式版本的文件迁移后再保存。
   - 文件名与 `name` 不一致的文件按无效处理。
 - **插件运行**（细节见 [PLUGINS.md](PLUGINS.md) §8）：
@@ -163,12 +167,22 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
 | `GET /v1/host` | 宿主机信息（`HostInfo`） |
 | `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告，并指向 [HOST_TSC.md](HOST_TSC.md)。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
-| `GET /v1/host/status` | 宿主机现在的状态（`HostStatus`）：主机名、DMI 厂商和型号（`product_version` 像型号名时用它，否则用 `product_name`；跳过 `To Be Filled By O.E.M.` 这类占位值）、BIOS 版本、os-release 的 `PRETTY_NAME`、运行时间、负载、内存总量和可用量、QEMU 版本（`--version` 第一行，每个可执行文件只问一次）。随时会变，计划不用它 |
+| `GET /v1/host/status` | 宿主机现在的状态（`HostStatus`）：主机名、DMI 厂商和型号（`product_version` 像型号名时用它，否则用 `product_name`；跳过 `To Be Filled By O.E.M.` 这类占位值）、BIOS 版本、os-release 的 `PRETTY_NAME`、运行时间、负载、内存总量和可用量、QEMU 版本（虚拟机默认用的那个 QEMU 的 `--version` 第一行，每个可执行文件只问一次）。随时会变，计划不用它 |
 | `GET /v1/host/changes` | 正在生效的宿主机改动，来自回滚日志，按所有者分组（`HostChangeGroup`）：虚拟机自己的（VFIO）在前，共用的（`_isolate`、`_irqs`、`_governor`、`_kvm-<参数>`）在后，各带需要它的虚拟机和每一步的对象、原值、现值 |
 | `GET /v1/log?vm=<名称>&limit=<条数>` | kilnd 的事件记录（`LogEntry`：序号、时间、虚拟机、级别、内容），旧的在前，默认最多 200 条：状态变化、宿主机改动完成或还原时的警告、启动失败、关机和强制停止、复位、运行中调整、USB 接入和拔出、kilnd 重启后的接管。只存在内存里，保留最新 1000 条，kilnd 重启后清空 |
-| `GET /v1/vms` | 配置列表：名称、描述、是否有效、运行状态 |
-| `GET /v1/vms/{name}` | 配置原文、解析结果、问题列表；不存在时 404 `vm_not_found` |
-| `PUT /v1/vms/{name}` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存 |
+| `GET /v1/vms` | 配置列表：名称、描述、是否有效、客户机系统（`guest.os`，配置无效时没有）、运行状态 |
+| `GET /v1/vms/{name}` | 配置原文、`revision`、解析结果、问题列表；不存在时 404 `vm_not_found` |
+| `PUT /v1/vms/{name}?create=<bool>&revision=<版本>` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存。`create=true` 时只新建，同名已存在 409 `vm_exists`；带 `revision` 时只在文件仍是这个版本时保存，否则 409 `config_changed`。被替换的旧版本存进历史 |
+| `DELETE /v1/vms/{name}` | 删除已停止的虚拟机的配置，返回 204；配置文件存进历史。没停止 409 `vm_running`，不存在 404 |
+| `GET /v1/vms/{name}/history` | 配置历史（`ConfigVersion`：`id`、被替换的时间、大小），新的在前；删除了的虚拟机也能查 |
+| `GET /v1/vms/{name}/history/{id}` | 一份历史版本的原文（`ConfigVersionText`）；没有 404 |
+| `GET /v1/host/config` | `host.toml` 的原文、`revision`、解析结果（`HostConfigDocument`），以及 kilnd 的 `--qemu`；文件不存在时 `exists` 为 false，原文是 `schema = 1` |
+| `PUT /v1/host/config?revision=<修订号>` | 请求体是 TOML 原文，检查通过后原样保存（注释保留，原子写入，权限 644）；有错时 422，不保存；文件在 `revision` 之后被改过时 409 `config_changed`。运行中的虚拟机不受影响，之后生成的计划按新设置 |
+| `POST /v1/host/config/edit` | 和 `POST /v1/edit` 一样按键路径改 `host.toml` 原文、保留注释，返回 `{"text","config","issues"}`；不保存 |
+| `GET /v1/qemu?binary=<路径>` | 检查一个路径能不能当 QEMU 用：完整路径、是可执行文件、`--version` 5 秒内输出 `QEMU emulator version`；返回 `{"binary","version","problem"}`。不写 `binary` 时检查虚拟机默认用的 QEMU（`host.toml` 的，再没有就是 `--qemu`） |
+| `GET /v1/disks` | 新磁盘镜像的默认目录（`<state_dir>/disks`）和它所在文件系统的剩余空间（`DiskStorage`） |
+| `POST /v1/disks` | 请求体 `{"path", "size"}`：用 `qemu-img create -f qcow2` 建一个空镜像，返回 `{"path", "size_mib"}`，文件权限 600。路径必须是绝对路径、以 `.qcow2` 结尾、不含 `..`；大小 1M 到 64T（`128G`、`1T` 这样写）。路径上已有任何东西（包括符号链接）时 409 `disk_exists`，不覆盖；默认目录不存在时自动建，其他目录必须已存在，否则 422 `bad_disk`；qemu-img 失败或 60 秒没完成时 500 `disk_create_failed`，并删掉没建完的文件 |
+| `POST /v1/edit` | 请求体 `{"text", "edits": [{"path": ["cpu", "cores"], "value": 4}, …]}`：在原文上按字段改，保留注释，并解析结果。`path` 由键和位置组成（`["disk", 0, "path"]`，位置等于长度时追加），`value` 为空或 `null` 时删除；对象写成段落，对象数组写成 `[[…]]`。返回 `{"text", "spec", "issues"}`，什么也不保存。原文不是 TOML 或路径对不上时 422 |
 | `GET /v1/vms/{name}/plan` | 已保存配置的启动计划（插件已执行） |
 | `POST /v1/plan` | 请求体为 TOML，返回未保存配置的计划，用于预览修改 |
 | `GET /v1/vms/{name}/status` | 运行状态；运行时另有 QEMU 进程号和 CPU 位置（`VmStatus`）；配置不存在时 404 |
@@ -195,7 +209,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 - **解析流程**：读取 `schema` → 逐级迁移 → 反序列化（拒绝未知字段）→ 字段校验（一次报出所有问题，带字段路径）。
 - **格式版本**：当前为 2。迁移用 `toml_edit` 直接改文件内容，注释和排版保留；保存旧版本文件时存为升级后的内容。
   - 1 → 2：`cpu.pin = "auto"` 改为 `"exclusive"`。
-- **宿主机配置 `host.toml`**：`<config_dir>/host.toml`，可以不存在；`schema = 1`，`[cpu] reserved = "auto"` 或 CPU 列表；拒绝未知字段；kilnd 每次生成计划时读取，有错误时计划报 `host.invalid_config`。
+- **宿主机配置 `host.toml`**：`<config_dir>/host.toml`，可以不存在；`schema = 1`，`[cpu] reserved = "auto"` 或 CPU 列表，`[qemu] binary` 是虚拟机默认用的 QEMU（完整路径）；拒绝未知字段；kilnd 每次生成计划时读取，有错误时计划报 `host.invalid_config`。
 - **只检查字段本身**，与宿主机有关的检查由计划引擎负责。字段校验包括：
   - 名称、ID、序列号、MAC、PCI 地址、USB ID、端口转发、分辨率的格式；
   - vCPU 上限 255、内存下限 128M；
@@ -328,5 +342,5 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 11. 尚未实现
 
-- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。还没有：编辑配置与新建虚拟机、配置历史、监控图表、远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
+- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。宿主机设置页（`host.toml`：默认 QEMU、保留的核、关机等待），配置编辑（表单和 TOML 原文，保存前看改动和启动计划）、配置历史（对比、恢复）、新建虚拟机（从空白或复制一台，可以顺便建 qcow2 系统盘）、删除虚拟机；对象树每一项都有图标，虚拟机按客户机系统显示。还没有：监控图表、远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
 - 许可证尚未确定。

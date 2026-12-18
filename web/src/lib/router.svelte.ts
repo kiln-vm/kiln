@@ -3,6 +3,8 @@
 
 class Router {
   path = $state(location.pathname);
+  /** Asked before leaving the page; false keeps the user where they are. */
+  guard: (() => boolean) | null = null;
 
   constructor() {
     addEventListener('popstate', () => (this.path = location.pathname));
@@ -11,6 +13,7 @@ class Router {
 
   go(path: string, replace = false): void {
     if (path === this.path) return;
+    if (this.guard && !this.guard()) return;
     if (replace) history.replaceState(null, '', path);
     else history.pushState(null, '', path);
     this.path = path;

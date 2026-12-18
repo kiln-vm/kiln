@@ -104,10 +104,12 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
     args.extend(b.ports);
     args.extend(b.devices);
     args.extend(b.tail);
+    // The VM's own QEMU, else host.toml's, else kilnd's --qemu.
     let binary = spec
         .qemu
         .binary
         .clone()
+        .or_else(|| ctx.host_config.qemu.binary.clone())
         .unwrap_or_else(|| ctx.qemu_binary.clone());
     let mut plan = Plan {
         plan_version: PLAN_VERSION,

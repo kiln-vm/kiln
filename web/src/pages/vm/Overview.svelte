@@ -4,6 +4,7 @@
   import { live, STATE_LABEL } from '../../lib/live.svelte';
   import { pciClass, pciName } from '../../lib/pci';
   import EventTable from '../../lib/ui/EventTable.svelte';
+  import OsIcon from '../../lib/ui/OsIcon.svelte';
   import StateDot from '../../lib/ui/StateDot.svelte';
   import Adjust from './Adjust.svelte';
 
@@ -49,7 +50,7 @@
       {#if running}<tr><th scope="row">QEMU 进程</th><td class="m">{status?.pid ?? '—'}</td></tr>{/if}
       {#if spec}
         {#if spec.description}<tr><th scope="row">说明</th><td>{spec.description}</td></tr>{/if}
-        <tr><th scope="row">客户机</th><td>{OS[spec.guest?.os ?? 'other']}</td></tr>
+        <tr><th scope="row">客户机</th><td><span class="st"><OsIcon os={spec.guest?.os ?? 'other'} />{OS[spec.guest?.os ?? 'other']}</span></td></tr>
         <tr><th scope="row">CPU</th><td>{cpuText} · 绑核 {PIN[spec.cpu.pin ?? 'exclusive'] ?? spec.cpu.pin}</td></tr>
         <tr><th scope="row">内存</th><td class="m">{spec.memory.size}{spec.memory.hugepages ? ' · 大页' : ''}{spec.memory.prealloc ? ' · 预分配' : ''}</td></tr>
         <tr><th scope="row">固件</th><td>{(spec.firmware?.type ?? 'uefi').toUpperCase()} · 安全启动 {SW[spec.firmware?.secure_boot ?? 'auto']} · TPM {SW[spec.tpm?.enable ?? 'auto']}</td></tr>

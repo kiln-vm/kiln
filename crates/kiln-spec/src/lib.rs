@@ -15,9 +15,9 @@ mod tune;
 mod validate;
 
 pub use cpulist::{CpuList, MAX_CPU};
-pub use edit::{Seed, ensure_seed};
+pub use edit::{KeyPart, Seed, TextEdit, edit_raw, edit_text, ensure_seed};
 pub use host::{
-    HOST_SCHEMA, HostConfig, HostCpu, HostShutdown, Reserved, ShutdownTimeout, parse_host,
+    HOST_SCHEMA, HostConfig, HostCpu, HostQemu, HostShutdown, Reserved, ShutdownTimeout, parse_host,
 };
 pub use migrate::{Migration, migrate_text, migrate_with};
 pub use model::*;

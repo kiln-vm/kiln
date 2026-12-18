@@ -19,6 +19,7 @@ kiln-plan.workspace = true
 kiln-plugin.workspace = true
 kiln-qmp.workspace = true
 kiln-spec.workspace = true
+sha2.workspace = true
 nix = { workspace = true, features = ["user", "fs", "process", "sched", "signal"] }
 serde_json.workspace = true
 toml.workspace = true

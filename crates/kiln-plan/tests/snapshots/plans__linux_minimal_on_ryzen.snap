@@ -372,7 +372,7 @@ expression: p
     {
       "level": "warn",
       "code": "identity.no_seed",
-      "message": "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会自动生成种子",
+      "message": "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会补上种子（已保存过的虚拟机沿用原来的种子）",
       "source": "kiln"
     },
     {

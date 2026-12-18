@@ -1,7 +1,7 @@
 // Typed calls to kilnd through the gateway (`/api/*`), and the gateway's own
 // login endpoints (`/auth/*`).
 
-import { operations, type ApiError as ApiErrorBody, type Operations } from './types';
+import { operations, type ApiError as ApiErrorBody, type Issue, type Operations } from './types';
 
 export type OpId = keyof Operations;
 type Op<K extends OpId> = Operations[K];
@@ -21,6 +21,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Problems in a submitted configuration, field by field. */
+    readonly issues: Issue[] = [],
   ) {
     super(message);
     this.name = 'ApiError';
@@ -88,6 +90,7 @@ async function answer(res: Response): Promise<unknown> {
     res.status,
     body?.code ?? `http_${res.status}`,
     body?.message ?? (typeof data === 'string' && data ? data : `HTTP ${res.status}`),
+    body?.issues ?? [],
   );
 }
 

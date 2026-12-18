@@ -130,7 +130,7 @@ name = "my-plugin"         # /usr/lib/kiln/plugins/my-plugin/
 config = { level = 2 }     # 原样传给插件
 
 [qemu]
-# binary = "/usr/bin/qemu-system-x86_64"   # 默认用守护进程的 --qemu
+# binary = "/usr/bin/qemu-system-x86_64"   # 只这台用；不写时用 host.toml 的 [qemu] binary，再没有就用 kilnd 的 --qemu
 # machine = "q35"                          # q35（最新版本）或 pc-q35-<版本>
 # extra_args = ["-device", "virtio-rng-pci"]  # 原样追加到命令行
 ```
@@ -249,7 +249,12 @@ reserved = "auto"          # 宿主机自己用的 CPU：auto（默认）| CPU �
 
 [shutdown]
 timeout = "2m"             # 宿主机关机时，等客户机自己关机的最长时间；默认 2m，最多 9m
+
+[qemu]
+binary = "/usr/bin/qemu-system-x86_64"   # 所有虚拟机默认用的 QEMU；不写时用 kilnd 的 --qemu
 ```
+
+- **用哪个 QEMU**：虚拟机自己的 `[qemu] binary` 优先；没写时用 `host.toml` 的 `[qemu] binary`；再没有就用 kilnd 启动参数 `--qemu`（默认 `/usr/bin/qemu-system-x86_64`）。都要写完整路径。网页「系统 → 设置」和虚拟机「配置 → QEMU」里能改，填路径时会显示这个程序的版本，不是 QEMU 时提示。
 
 - **`cpu.reserved = "auto"`**：每个 L3 缓存域留一个物理核（编号最小的那个，包括它的超线程兄弟）。例如 16 核 32 线程、两个缓存域的 Ryzen 9 7945HX，会留下 CPU 0-1 和 16-17。
 - **`shutdown.timeout`**：只重启 kilnd 时虚拟机不受影响，新的 kilnd 会接管它们；整台宿主机关机或重启时，kilnd 先给所有虚拟机按电源键，等它们自己关机，超过这个时间还没关的强制关闭。写法如 `"90s"`、`"2m"`；最多 9 分钟，因为 `kilnd.service` 给 kilnd 的停止时间是 10 分钟。

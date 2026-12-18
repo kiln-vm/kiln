@@ -8,6 +8,7 @@
   import EventTable from '../../lib/ui/EventTable.svelte';
   import Meter from '../../lib/ui/Meter.svelte';
   import NoteMark from '../../lib/ui/NoteMark.svelte';
+  import OsIcon from '../../lib/ui/OsIcon.svelte';
   import StateDot from '../../lib/ui/StateDot.svelte';
 
   let { host, status, advice, statuses }: {
@@ -114,7 +115,7 @@
           {#each live.vms as vm (vm.name)}
             {@const s = byVm.get(vm.name)}
             <tr>
-              <th scope="row"><a href={`/vms/${encodeURIComponent(vm.name)}`}><b>{vm.name}</b></a></th>
+              <th scope="row"><a class="vmname" href={`/vms/${encodeURIComponent(vm.name)}`}><OsIcon os={vm.os} /><b>{vm.name}</b></a></th>
               <td><span class="st"><StateDot state={vm.state} valid={vm.valid} />{vm.valid ? STATE_LABEL[vm.state ?? 'stopped'] : '配置有错误'}</span></td>
               <td class="m">{s?.placement ? s.placement.vcpus.length : '—'}</td>
               <td class="m">{s?.placement ? formatCpus(s.placement.vcpus) : '—'}</td>
@@ -136,6 +137,7 @@
 </div>
 
 <style>
+  .vmname { display: inline-flex; align-items: center; gap: 6px; }
   .grid { padding: 12px 16px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 12px; align-content: start; }
   .wide { grid-column: 1 / -1; }
   .wait { margin: 0; padding: 12px; color: var(--text-3); }

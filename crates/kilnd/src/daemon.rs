@@ -18,6 +18,8 @@ pub struct Daemon {
     /// Root of the host tree to probe; `/` except in tests.
     pub host_root: PathBuf,
     pub plan: PlanContext,
+    /// `qemu-img`, for creating disk images.
+    pub qemu_img: PathBuf,
     /// Uid and gid plugins run as when kilnd is root.
     pub plugin_user: Option<(u32, u32)>,
     /// The VMs kilnd runs; shared by every copy of these settings.
@@ -31,6 +33,7 @@ impl Default for Daemon {
             plugins_dir: PathBuf::from(DEFAULT_PLUGINS_DIR),
             host_root: PathBuf::from("/"),
             plan: PlanContext::default(),
+            qemu_img: PathBuf::from("/usr/bin/qemu-img"),
             plugin_user: None,
             machines: Arc::default(),
         }
@@ -39,11 +42,16 @@ impl Default for Daemon {
 
 impl Daemon {
     /// Settings rooted in `config_dir`, otherwise defaults.
+    /// The state directory (history, UEFI variables) is `state/` inside
+    /// it; tests that start VMs set their own.
     pub fn with_config_dir(config_dir: impl Into<PathBuf>) -> Self {
-        Daemon {
-            config_dir: config_dir.into(),
+        let config_dir: PathBuf = config_dir.into();
+        let mut d = Daemon {
+            config_dir: config_dir.clone(),
             ..Daemon::default()
-        }
+        };
+        d.plan.state_dir = config_dir.join("state").display().to_string();
+        d
     }
 
     pub fn vms_dir(&self) -> PathBuf {
@@ -62,6 +70,19 @@ impl Daemon {
     /// `host.toml` in the config directory; defaults when it is missing.
     pub fn host_config(&self) -> Result<kiln_spec::HostConfig, String> {
         read_host_config(&self.config_dir)
+    }
+
+    /// The QEMU a VM runs when its configuration names none: host.toml's,
+    /// else `--qemu`.
+    pub fn default_qemu(&self) -> String {
+        self.host_config()
+            .ok()
+            .and_then(|c| c.qemu.binary)
+            .unwrap_or_else(|| self.plan.qemu_binary.clone())
+    }
+
+    pub fn host_config_path(&self) -> PathBuf {
+        self.config_dir.join("host.toml")
     }
 
     pub fn vm_path(&self, name: &str) -> PathBuf {

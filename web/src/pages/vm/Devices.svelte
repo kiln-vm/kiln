@@ -2,11 +2,10 @@
   import { ApiError, call } from '../../lib/api/client';
   import type { HostInfo, UsbAttached, UsbDevice, VmSpec } from '../../lib/api/types';
   import { hostUse, pciClass, pciName, vendorShort } from '../../lib/pci';
+  import { usbKey, usbName } from '../../lib/usb';
 
   let { name, spec, host, running }: { name: string; spec: VmSpec | null; host: HostInfo | null; running: boolean } = $props();
 
-  const hex = (v: string | null | undefined) => (v ?? '').replace(/^0x/, '').toLowerCase();
-  const usbKey = (v: string | null | undefined, p: string | null | undefined) => `${hex(v)}:${hex(p)}`;
 
   let attached = $state<UsbAttached[] | null>(null);
   let busy = $state('');
@@ -31,9 +30,6 @@
 
   function hostUsb(bus: number | null | undefined, addr: number | null | undefined): UsbDevice | undefined {
     return host?.usb.find((u) => u.bus === bus && u.device === addr);
-  }
-  function usbName(u: UsbDevice | undefined, fallback: string): string {
-    return u ? [u.manufacturer_name, u.product_name].filter(Boolean).join(' ') || fallback : fallback;
   }
 
   /** Host devices not in this VM now, and not hubs. */

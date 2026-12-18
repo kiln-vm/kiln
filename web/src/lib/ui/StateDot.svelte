@@ -1,15 +1,10 @@
 <script lang="ts">
   import type { VmState } from '../api/types';
+  import { stateFill } from '../state-color';
 
   let { state, valid = true }: { state: VmState | undefined; valid?: boolean } = $props();
 
-  const fill = $derived(
-    !valid ? 'var(--bad)'
-    : state === 'running' ? 'var(--ok-dot)'
-    : state === 'paused' ? 'var(--warn-dot)'
-    : state === 'starting' || state === 'stopping' || state === 'shutting_down' ? 'var(--accent)'
-    : 'transparent',
-  );
+  const fill = $derived(stateFill(state, valid));
   const ring = $derived(fill === 'transparent' ? 'var(--text-4)' : fill);
 </script>
 

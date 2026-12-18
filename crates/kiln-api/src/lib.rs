@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use kiln_hostinfo::{HostInfo, HostStatus};
 pub use kiln_plan::{HostAdvice, Level, Plan};
-pub use kiln_spec::{Issue, VmSpec, valid_name as valid_vm_name};
+pub use kiln_spec::{Issue, KeyPart, TextEdit, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
 /// Version segment of every daemon route (`/v1/...`).
@@ -98,6 +98,9 @@ pub struct VmSummary {
     pub description: String,
     /// The file parses and validates.
     pub valid: bool,
+    /// `guest.os`; absent when the file does not validate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<kiln_spec::GuestOs>,
     /// Whether it runs.
     #[serde(default)]
     pub state: VmState,
@@ -263,6 +266,10 @@ pub struct UsbAttachRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VmDocument {
     pub name: String,
+    /// Names this content; pass it back when saving to refuse the save if
+    /// the file changed in between.
+    #[serde(default)]
+    pub revision: String,
     /// The file as stored, comments included.
     pub text: String,
     /// The parsed configuration, when valid.
@@ -270,6 +277,106 @@ pub struct VmDocument {
     /// Why it is not valid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<Issue>,
+}
+
+/// An earlier version of a VM's configuration, kept when a save replaced
+/// it (or the VM was deleted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ConfigVersion {
+    pub id: String,
+    /// When it was replaced, in milliseconds since the Unix epoch.
+    pub time: u64,
+    /// Bytes.
+    pub size: u64,
+}
+
+/// One earlier version with its text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ConfigVersionText {
+    pub id: String,
+    pub time: u64,
+    pub text: String,
+}
+
+/// Edits to apply to a configuration file's text (`POST /v1/edit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EditRequest {
+    /// The file to start from.
+    pub text: String,
+    pub edits: Vec<kiln_spec::TextEdit>,
+}
+
+/// The edited file, parsed; not stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EditedText {
+    pub text: String,
+    /// The parsed configuration, when valid.
+    pub spec: Option<VmSpec>,
+    /// Why it is not valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+}
+
+/// `host.toml`, the settings shared by every VM.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct HostConfigDocument {
+    /// Whether the file exists; without it every setting is the default and
+    /// `text` is a minimal file to start from.
+    pub exists: bool,
+    pub text: String,
+    /// Pass it back when saving (see `PUT /v1/vms/{name}`).
+    pub revision: String,
+    /// The parsed settings, when valid.
+    pub config: Option<kiln_spec::HostConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+    /// kilnd's `--qemu`: used when neither the VM nor host.toml names one.
+    pub kilnd_qemu: String,
+}
+
+/// An edited `host.toml`, parsed; not stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct HostConfigEdited {
+    pub text: String,
+    pub config: Option<kiln_spec::HostConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+}
+
+/// Whether a path runs as QEMU.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct QemuCheck {
+    pub binary: String,
+    /// First line of `--version`, when it ran.
+    pub version: Option<String>,
+    /// Why it cannot be used.
+    pub problem: Option<String>,
+}
+
+/// A new disk image to create (`POST /v1/disks`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct NewDisk {
+    /// Absolute path ending in `.qcow2`; nothing may exist there yet.
+    pub path: String,
+    /// Virtual size, such as `128G` or `1T`.
+    pub size: String,
+}
+
+/// A disk image Kiln created.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CreatedDisk {
+    pub path: String,
+    /// Virtual size in MiB; the file grows as the guest writes.
+    pub size_mib: u64,
+}
+
+/// Where new disk images go by default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DiskStorage {
+    /// `<state_dir>/disks`; created when the first image goes there.
+    pub dir: String,
+    /// Free space on its file system, when it can be measured.
+    pub free_bytes: Option<u64>,
 }
 
 #[cfg(test)]

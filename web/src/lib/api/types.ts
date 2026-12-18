@@ -105,6 +105,25 @@ export type ClockInfo = {
 export type ClockSource = 'auto' | 'hyperv' | 'kvmclock' | 'tsc';
 
 /**
+ * An earlier version of a VM's configuration, kept when a save replaced
+ * it (or the VM was deleted).
+ */
+export type ConfigVersion = {
+  id: string;
+  /** Bytes. */
+  size: number;
+  /** When it was replaced, in milliseconds since the Unix epoch. */
+  time: number;
+};
+
+/** One earlier version with its text. */
+export type ConfigVersionText = {
+  id: string;
+  text: string;
+  time: number;
+};
+
+/**
  * Controllers the VM gets even with nothing attached, so devices can be
  * plugged in while it runs.
  */
@@ -179,6 +198,13 @@ export type CpuInfo = {
 
 export type CpuVendor = 'amd' | 'intel' | 'other';
 
+/** A disk image Kiln created. */
+export type CreatedDisk = {
+  path: string;
+  /** Virtual size in MiB; the file grows as the guest writes. */
+  size_mib: number;
+};
+
 export type Disk = {
   aio?: DiskAio;
   /** Boot order, lowest first. */
@@ -219,6 +245,14 @@ export type DiskFormat = 'qcow2' | 'raw';
 
 export type DiskMedia = 'disk' | 'cdrom';
 
+/** Where new disk images go by default. */
+export type DiskStorage = {
+  /** `<state_dir>/disks`; created when the first image goes there. */
+  dir: string;
+  /** Free space on its file system, when it can be measured. */
+  free_bytes?: number | null;
+};
+
 export type Display = {
   /** Initial resolution: `1920x1080`. */
   resolution?: string | null;
@@ -233,6 +267,22 @@ export type Display = {
 };
 
 export type DisplayKind = 'none' | 'vnc';
+
+/** Edits to apply to a configuration file's text (`POST /v1/edit`). */
+export type EditRequest = {
+  edits: TextEdit[];
+  /** The file to start from. */
+  text: string;
+};
+
+/** The edited file, parsed; not stored. */
+export type EditedText = {
+  /** Why it is not valid. */
+  issues?: Issue[];
+  /** The parsed configuration, when valid. */
+  spec?: VmSpec | null;
+  text: string;
+};
 
 export type Firmware = {
   /** UEFI code image; normally chosen from the host's firmware descriptors. */
@@ -378,6 +428,46 @@ export type HostChangeStep = {
   target: string;
 };
 
+/** The contents of `host.toml`. */
+export type HostConfig = {
+  cpu?: HostCpu;
+  qemu?: HostQemu;
+  schema: number;
+  shutdown?: HostShutdown;
+};
+
+/** `host.toml`, the settings shared by every VM. */
+export type HostConfigDocument = {
+  /** The parsed settings, when valid. */
+  config?: HostConfig | null;
+  /**
+   * Whether the file exists; without it every setting is the default and
+   * `text` is a minimal file to start from.
+   */
+  exists: boolean;
+  issues?: Issue[];
+  /** kilnd's `--qemu`: used when neither the VM nor host.toml names one. */
+  kilnd_qemu: string;
+  /** Pass it back when saving (see `PUT /v1/vms/{name}`). */
+  revision: string;
+  text: string;
+};
+
+/** An edited `host.toml`, parsed; not stored. */
+export type HostConfigEdited = {
+  config?: HostConfig | null;
+  issues?: Issue[];
+  text: string;
+};
+
+export type HostCpu = {
+  /**
+   * CPUs kept for the host: never given to a VM's vCPUs, and where the
+   * QEMU threads of exclusive VMs run.
+   */
+  reserved?: string;
+};
+
 /** What Kiln knows about the host. */
 export type HostInfo = {
   /**
@@ -401,6 +491,24 @@ export type HostInfo = {
   /** Pieces that could not be read, for diagnostics. */
   problems: string[];
   usb: UsbDevice[];
+};
+
+/** QEMU for every VM that does not name its own. */
+export type HostQemu = {
+  /**
+   * Absolute path of `qemu-system-x86_64`. A VM's own `[qemu] binary`
+   * wins over it; without either, kilnd's `--qemu` is used.
+   */
+  binary?: string | null;
+};
+
+/** What happens to running VMs when the host shuts down. */
+export type HostShutdown = {
+  /**
+   * How long guests get to shut down by themselves before they are
+   * stopped, e.g. `"2m"` or `"90s"`; at most 9 minutes.
+   */
+  timeout?: string;
 };
 
 /** Answer of `GET /v1/host/status`. */
@@ -494,6 +602,12 @@ export type KernelInfo = {
 };
 
 /**
+ * One step in a path through a configuration file: a key, or a position
+ * in an array (`[[disk]]` sections included).
+ */
+export type KeyPart = number | string;
+
+/**
  * KVM module parameters, set while the VM runs and restored when it
  * stops. They apply to the whole host: VMs that run together must agree.
  */
@@ -578,6 +692,14 @@ export type Network = {
   model?: NicModel | null;
   /** Existing tap interface, for `mode = "tap"`. */
   tap?: string | null;
+};
+
+/** A new disk image to create (`POST /v1/disks`). */
+export type NewDisk = {
+  /** Absolute path ending in `.qcow2`; nothing may exist there yet. */
+  path: string;
+  /** Virtual size, such as `128G` or `1T`. */
+  size: string;
 };
 
 export type NicModel = 'virtio' | 'e1000e';
@@ -702,6 +824,15 @@ export type Prepare = {
   to: string;
 };
 
+/** Whether a path runs as QEMU. */
+export type QemuCheck = {
+  binary: string;
+  /** Why it cannot be used. */
+  problem?: string | null;
+  /** First line of `--version`, when it ran. */
+  version?: string | null;
+};
+
 export type QemuCommand = {
   args: Arg[];
   /** `binary` and `args` rendered, ready for exec. */
@@ -752,6 +883,21 @@ export type Stopped = 'graceful' | 'forced';
 
 /** A switch with an automatic setting: `"auto"`, `"on"` or `"off"`. */
 export type Switch = 'auto' | 'on' | 'off';
+
+/** Sets or removes one setting. */
+export type TextEdit = {
+  /**
+   * Where, e.g. `["cpu", "cores"]` or `["disk", 0, "path"]`. A position
+   * equal to the array's length appends.
+   */
+  path: KeyPart[];
+  /**
+   * The new value; absent or `null` removes the setting (a section left
+   * empty goes too). An object makes a section, an array of objects a
+   * list of sections (`[[disk]]`).
+   */
+  value?: unknown;
+};
 
 export type Tpm = {
   /** A software TPM 2.0 (swtpm); `auto` turns it on for Windows guests. */
@@ -847,6 +993,11 @@ export type VmDocument = {
   /** Why it is not valid. */
   issues?: Issue[];
   name: string;
+  /**
+   * Names this content; pass it back when saving to refuse the save if
+   * the file changed in between.
+   */
+  revision?: string;
   /** The parsed configuration, when valid. */
   spec?: VmSpec | null;
   /** The file as stored, comments included. */
@@ -897,6 +1048,8 @@ export type VmStatus = {
 export type VmSummary = {
   description?: string;
   name: string;
+  /** `guest.os`; absent when the file does not validate. */
+  os?: GuestOs | null;
   /** Whether it runs. */
   state?: VmState;
   /** The file parses and validates. */
@@ -905,19 +1058,29 @@ export type VmSummary = {
 
 /** Where each operation lives and how its body is sent. */
 export const operations = {
+  disk_storage: { method: 'GET', path: '/v1/disks' },
+  create_disk: { method: 'POST', path: '/v1/disks', body: 'application/json' },
+  edit_text: { method: 'POST', path: '/v1/edit', body: 'application/json' },
   events: { method: 'GET', path: '/v1/events', stream: true },
   health: { method: 'GET', path: '/v1/health' },
   host: { method: 'GET', path: '/v1/host' },
   host_advice: { method: 'GET', path: '/v1/host/advice' },
   host_changes: { method: 'GET', path: '/v1/host/changes' },
+  get_host_config: { method: 'GET', path: '/v1/host/config' },
+  put_host_config: { method: 'PUT', path: '/v1/host/config', body: 'application/toml' },
+  edit_host_config: { method: 'POST', path: '/v1/host/config/edit', body: 'application/json' },
   host_status: { method: 'GET', path: '/v1/host/status' },
   event_log: { method: 'GET', path: '/v1/log' },
   plan_text: { method: 'POST', path: '/v1/plan', body: 'application/toml' },
+  check_qemu: { method: 'GET', path: '/v1/qemu' },
   version: { method: 'GET', path: '/v1/version' },
   list_vms: { method: 'GET', path: '/v1/vms' },
+  delete_vm: { method: 'DELETE', path: '/v1/vms/{name}' },
   get_vm: { method: 'GET', path: '/v1/vms/{name}' },
   put_vm: { method: 'PUT', path: '/v1/vms/{name}', body: 'application/toml' },
   adjust_vm: { method: 'POST', path: '/v1/vms/{name}/adjust', body: 'application/json' },
+  vm_history: { method: 'GET', path: '/v1/vms/{name}/history' },
+  vm_history_version: { method: 'GET', path: '/v1/vms/{name}/history/{id}' },
   pause_vm: { method: 'POST', path: '/v1/vms/{name}/pause' },
   vm_plan: { method: 'GET', path: '/v1/vms/{name}/plan' },
   reset_vm: { method: 'POST', path: '/v1/vms/{name}/reset' },
@@ -934,6 +1097,35 @@ export const operations = {
 
 /** What each operation takes and answers. */
 export interface Operations {
+  /** Where new disk images go by default, and the free space there. */
+  disk_storage: {
+    path: never;
+    query: never;
+    body: never;
+    ok: DiskStorage;
+  };
+  /**
+   * Creates an empty qcow2 disk image with qemu-img. Never overwrites: the
+   * path must be free. The default directory (`<state_dir>/disks`) is made
+   * when missing; any other directory must exist.
+   */
+  create_disk: {
+    path: never;
+    query: never;
+    body: NewDisk;
+    ok: CreatedDisk;
+  };
+  /**
+   * Applies field edits to a configuration's text, keeping comments and
+   * layout, and parses the result; for form editing. With no edits it only
+   * parses. Nothing is stored.
+   */
+  edit_text: {
+    path: never;
+    query: never;
+    body: EditRequest;
+    ok: EditedText;
+  };
   /**
    * State changes as Server-Sent Events: first one `state` event for every
    * VM that is not stopped, then each change as it happens. New entries of
@@ -983,6 +1175,33 @@ export interface Operations {
     body: never;
     ok: HostChangeGroup[];
   };
+  /** `host.toml`: its text, the parsed settings and kilnd's own `--qemu`. */
+  get_host_config: {
+    path: never;
+    query: never;
+    body: never;
+    ok: HostConfigDocument;
+  };
+  /**
+   * Saves `host.toml` as written, after checking it. Running VMs keep their
+   * plans; the settings apply to plans made from now on.
+   */
+  put_host_config: {
+    path: never;
+    query: { revision?: string; };
+    body: string;
+    ok: HostConfigDocument;
+  };
+  /**
+   * Applies field edits to a `host.toml` text, keeping comments, and parses
+   * the result; for the settings form. Nothing is stored.
+   */
+  edit_host_config: {
+    path: never;
+    query: never;
+    body: EditRequest;
+    ok: HostConfigEdited;
+  };
   /**
    * Who the host is and how it is doing now: names, uptime, load, memory,
    * QEMU version. Changes from moment to moment; plans do not use it.
@@ -1011,6 +1230,17 @@ export interface Operations {
     body: string;
     ok: Plan;
   };
+  /**
+   * Whether a path is a QEMU that can be used: an absolute path to an
+   * executable file whose `--version` says QEMU. Runs it with `--version`
+   * only.
+   */
+  check_qemu: {
+    path: never;
+    query: { binary?: string; };
+    body: never;
+    ok: QemuCheck;
+  };
   /** Daemon and API version. */
   version: {
     path: never;
@@ -1025,6 +1255,16 @@ export interface Operations {
     body: never;
     ok: VmSummary[];
   };
+  /**
+   * Deletes a stopped VM's configuration. The file is kept in the history;
+   * disks and UEFI / TPM state are not touched.
+   */
+  delete_vm: {
+    path: { name: string; };
+    query: never;
+    body: never;
+    ok: void;
+  };
   /** One VM configuration: the file and its parsed form. */
   get_vm: {
     path: { name: string; };
@@ -1034,11 +1274,12 @@ export interface Operations {
   };
   /**
    * Creates or replaces a VM configuration. The body is the TOML file; an
-   * identity seed is added when missing, comments are kept.
+   * identity seed is added when missing, comments are kept. The version it
+   * replaces is kept in the history.
    */
   put_vm: {
     path: { name: string; };
-    query: never;
+    query: { create?: boolean; revision?: string; };
     body: string;
     ok: VmDocument;
   };
@@ -1056,6 +1297,20 @@ export interface Operations {
     query: never;
     body: AdjustRequest;
     ok: Adjusted;
+  };
+  /** Earlier versions of a VM's configuration, newest first, at most 50. */
+  vm_history: {
+    path: { name: string; };
+    query: never;
+    body: never;
+    ok: ConfigVersion[];
+  };
+  /** One earlier version with its text. */
+  vm_history_version: {
+    path: { name: string; id: string; };
+    query: never;
+    body: never;
+    ok: ConfigVersionText;
   };
   /** Pauses the guest; its memory stays, it does not run. */
   pause_vm: {

@@ -20,6 +20,8 @@ pub struct HostConfig {
     pub cpu: HostCpu,
     #[serde(default)]
     pub shutdown: HostShutdown,
+    #[serde(default)]
+    pub qemu: HostQemu,
 }
 
 impl Default for HostConfig {
@@ -28,8 +30,19 @@ impl Default for HostConfig {
             schema: HOST_SCHEMA,
             cpu: HostCpu::default(),
             shutdown: HostShutdown::default(),
+            qemu: HostQemu::default(),
         }
     }
+}
+
+/// QEMU for every VM that does not name its own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostQemu {
+    /// Absolute path of `qemu-system-x86_64`. A VM's own `[qemu] binary`
+    /// wins over it; without either, kilnd's `--qemu` is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
 }
 
 /// What happens to running VMs when the host shuts down.
@@ -174,14 +187,22 @@ pub fn parse_host(text: &str) -> Result<HostConfig, SpecError> {
     let config: HostConfig = table
         .try_into()
         .map_err(|e: toml::de::Error| SpecError::one("", e.to_string().trim_end().to_string()))?;
+    let mut issues = Vec::new();
     if let Reserved::Cpus(list) = &config.cpu.reserved
         && list.is_empty()
     {
-        return Err(SpecError {
-            issues: vec![Issue::new("cpu.reserved", "不能为空：宿主机至少要留一个核")],
-        });
+        issues.push(Issue::new("cpu.reserved", "不能为空：宿主机至少要留一个核"));
     }
-    Ok(config)
+    if let Some(b) = &config.qemu.binary
+        && !b.starts_with('/')
+    {
+        issues.push(Issue::new("qemu.binary", "要写完整路径，从 / 开始"));
+    }
+    if issues.is_empty() {
+        Ok(config)
+    } else {
+        Err(SpecError { issues })
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +219,8 @@ mod tests {
         let c = parse_host("schema = 1\n[shutdown]\ntimeout = \"90s\"").unwrap();
         assert_eq!(c.shutdown.timeout.0, std::time::Duration::from_secs(90));
         assert_eq!(c.shutdown.timeout.to_string(), "90s");
+        let c = parse_host("schema = 1\n[qemu]\nbinary = \"/opt/q/qemu\"").unwrap();
+        assert_eq!(c.qemu.binary.as_deref(), Some("/opt/q/qemu"));
         for (text, wants) in [
             ("[cpu]\nreserved = \"auto\"", "缺少 schema"),
             ("schema = 2", "更新版本"),
@@ -206,6 +229,7 @@ mod tests {
             ("schema = 1\n[shutdown]\ntimeout = \"10m\"", "9 分钟"),
             ("schema = 1\n[shutdown]\ntimeout = \"2h\"", "不是时长"),
             ("schema = 1\n[shutdown]\ntimeout = \"0s\"", "1 秒"),
+            ("schema = 1\n[qemu]\nbinary = \"qemu\"", "完整路径"),
         ] {
             let e = parse_host(text).unwrap_err().to_string();
             assert!(e.contains(wants), "{text}: {e}");

@@ -95,6 +95,20 @@ fn acpi_tables_are_passed_in_order() {
 }
 
 #[test]
+fn qemu_comes_from_the_vm_then_host_toml_then_kilnd() {
+    let mut ctx = PlanContext {
+        qemu_binary: "/kilnd/qemu".into(),
+        ..PlanContext::default()
+    };
+    let mut s = spec("linux-minimal");
+    assert_eq!(plan(&s, &ryzen(), &ctx).qemu.binary, "/kilnd/qemu");
+    ctx.host_config.qemu.binary = Some("/host/qemu".into());
+    assert_eq!(plan(&s, &ryzen(), &ctx).qemu.binary, "/host/qemu");
+    s.qemu.binary = Some("/vm/qemu".into());
+    assert_eq!(plan(&s, &ryzen(), &ctx).qemu.binary, "/vm/qemu");
+}
+
+#[test]
 fn linux_minimal_on_ryzen() {
     let p = plan(&spec("linux-minimal"), &ryzen(), &PlanContext::default());
     assert!(p.ok, "{:#?}", p.notes);

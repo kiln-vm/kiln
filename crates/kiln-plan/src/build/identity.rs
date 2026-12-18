@@ -8,7 +8,7 @@ impl Builder<'_> {
         let (seed, temporary) = match id.seed.as_deref().map(str::parse::<Seed>) {
             Some(Ok(s)) => (s, false),
             _ => {
-                self.notes.warn("identity.no_seed", "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会自动生成种子");
+                self.notes.warn("identity.no_seed", "配置里没有身份种子，序列号、UUID、MAC 是临时值；保存配置时 Kiln 会补上种子（已保存过的虚拟机沿用原来的种子）");
                 (Seed::from_bytes([0; 32]), true)
             }
         };

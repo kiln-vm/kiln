@@ -4,8 +4,8 @@
   import { live, STATE_LABEL } from '../lib/live.svelte';
   import EventTable from '../lib/ui/EventTable.svelte';
   import PageHead from '../lib/ui/PageHead.svelte';
-  import Pending from '../lib/ui/Pending.svelte';
   import Changes from './vm/Changes.svelte';
+  import Config from './vm/Config.svelte';
   import Devices from './vm/Devices.svelte';
   import Overview from './vm/Overview.svelte';
   import PlanView from './vm/Plan.svelte';
@@ -118,7 +118,7 @@
 {:else if tab === 'events'}
   <div class="pad"><section class="panel" aria-label="事件"><EventTable entries={live.recent(name)} showVm={false} empty="kilnd 启动以来这台虚拟机还没有事件。" /></section></div>
 {:else if tab === 'config'}
-  <Pending what="配置" step={5} />
+  <Config {name} {doc} {host} running={!stopped} onsaved={(d) => (doc = d)} />
 {:else}
   <div class="pad"><section class="panel"><h2>找不到这一页</h2></section></div>
 {/if}

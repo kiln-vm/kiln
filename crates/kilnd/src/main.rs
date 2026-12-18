@@ -53,6 +53,10 @@ struct Args {
     #[arg(long, default_value = "/usr/bin/swtpm")]
     swtpm: String,
 
+    /// qemu-img, for creating disk images.
+    #[arg(long, default_value = "/usr/bin/qemu-img")]
+    qemu_img: PathBuf,
+
     /// Dedicated user plan plugins run as, when kilnd runs as root.
     #[arg(long, default_value = "kiln-plugin")]
     plugin_user: String,
@@ -119,6 +123,7 @@ fn main() -> anyhow::Result<()> {
             ..kiln_plan::PlanContext::default()
         },
         plugin_user,
+        qemu_img: args.qemu_img.clone(),
         machines: std::sync::Arc::new(kilnd::machines::Machines::with_host_changes(
             kilnd::machines::HostChanges::system(
                 &args.host_root,

@@ -3,9 +3,130 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.3.1"
+    "version": "0.4.0"
   },
   "paths": {
+    "/v1/disks": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Where new disk images go by default, and the free space there.",
+        "operationId": "disk_storage",
+        "responses": {
+          "200": {
+            "description": "The default directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskStorage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Creates an empty qcow2 disk image with qemu-img. Never overwrites: the\npath must be free. The default directory (`<state_dir>/disks`) is made\nwhen missing; any other directory must exist.",
+        "operationId": "create_disk",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDisk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedDisk"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Something is at that path already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not an image Kiln makes: path or size",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "qemu-img failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/edit": {
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Applies field edits to a configuration's text, keeping comments and\nlayout, and parses the result; for form editing. With no edits it only\nparses. Nothing is stored.",
+        "operationId": "edit_text",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The edited text; `issues` when it is not a valid configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditedText"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The starting text is not TOML, or a path does not fit it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/events": {
       "get": {
         "tags": [
@@ -124,6 +245,128 @@
         }
       }
     },
+    "/v1/host/config": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "`host.toml`: its text, the parsed settings and kilnd's own `--qemu`.",
+        "operationId": "get_host_config",
+        "responses": {
+          "200": {
+            "description": "The file, or a minimal one when it does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostConfigDocument"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Saves `host.toml` as written, after checking it. Running VMs keep their\nplans; the settings apply to plans made from now on.",
+        "operationId": "put_host_config",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "description": "Only replace this revision: refuse with 409 `config_changed` when\nthe file changed since.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/toml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostConfigDocument"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Changed since `revision`; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not valid; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/config/edit": {
+      "post": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Applies field edits to a `host.toml` text, keeping comments, and parses\nthe result; for the settings form. Nothing is stored.",
+        "operationId": "edit_host_config",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The edited text; `issues` when it is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostConfigEdited"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The starting text is not TOML, or a path does not fit it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/host/status": {
       "get": {
         "tags": [
@@ -231,6 +474,38 @@
         }
       }
     },
+    "/v1/qemu": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Whether a path is a QEMU that can be used: an absolute path to an\nexecutable file whose `--version` says QEMU. Runs it with `--version`\nonly.",
+        "operationId": "check_qemu",
+        "parameters": [
+          {
+            "name": "binary",
+            "in": "query",
+            "description": "The path to check; without it, the QEMU VMs use by default\n(host.toml's, else kilnd's `--qemu`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version, or why it cannot be used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QemuCheck"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/version": {
       "get": {
         "tags": [
@@ -321,7 +596,7 @@
         "tags": [
           "vms"
         ],
-        "summary": "Creates or replaces a VM configuration. The body is the TOML file; an\nidentity seed is added when missing, comments are kept.",
+        "summary": "Creates or replaces a VM configuration. The body is the TOML file; an\nidentity seed is added when missing, comments are kept. The version it\nreplaces is kept in the history.",
         "operationId": "put_vm",
         "parameters": [
           {
@@ -329,6 +604,24 @@
             "in": "path",
             "description": "VM name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "create",
+            "in": "query",
+            "description": "Only create: refuse with 409 `vm_exists` when the VM exists.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "description": "Only replace this revision (from `GET /v1/vms/{name}`): refuse with\n409 `config_changed` when the file changed since.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -355,8 +648,61 @@
               }
             }
           },
+          "409": {
+            "description": "Exists (`create`) or changed since `revision`; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Not valid; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Deletes a stopped VM's configuration. The file is kept in the history;\ndisks and UEFI / TPM state are not touched.",
+        "operationId": "delete_vm",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -429,6 +775,92 @@
           },
           "500": {
             "description": "Applying failed; the VM keeps its earlier settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/history": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Earlier versions of a VM's configuration, newest first, at most 50.",
+        "operationId": "vm_history",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved versions; empty when there are none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConfigVersion"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/history/{id}": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "One earlier version with its text.",
+        "operationId": "vm_history_version",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Version id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigVersionText"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such version",
             "content": {
               "application/json": {
                 "schema": {
@@ -1248,6 +1680,54 @@
           "tsc"
         ]
       },
+      "ConfigVersion": {
+        "type": "object",
+        "description": "An earlier version of a VM's configuration, kept when a save replaced\nit (or the VM was deleted).",
+        "required": [
+          "id",
+          "time",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was replaced, in milliseconds since the Unix epoch.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConfigVersionText": {
+        "type": "object",
+        "description": "One earlier version with its text.",
+        "required": [
+          "id",
+          "time",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Controllers": {
         "type": "object",
         "description": "Controllers the VM gets even with nothing attached, so devices can be\nplugged in while it runs.",
@@ -1385,6 +1865,25 @@
           "other"
         ]
       },
+      "CreatedDisk": {
+        "type": "object",
+        "description": "A disk image Kiln created.",
+        "required": [
+          "path",
+          "size_mib"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Virtual size in MiB; the file grows as the guest writes.",
+            "minimum": 0
+          }
+        }
+      },
       "Disk": {
         "type": "object",
         "required": [
@@ -1501,6 +2000,28 @@
           "cdrom"
         ]
       },
+      "DiskStorage": {
+        "type": "object",
+        "description": "Where new disk images go by default.",
+        "required": [
+          "dir"
+        ],
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "`<state_dir>/disks`; created when the first image goes there."
+          },
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Free space on its file system, when it can be measured.",
+            "minimum": 0
+          }
+        }
+      },
       "Display": {
         "type": "object",
         "properties": {
@@ -1538,6 +2059,56 @@
           "none",
           "vnc"
         ]
+      },
+      "EditRequest": {
+        "type": "object",
+        "description": "Edits to apply to a configuration file's text (`POST /v1/edit`).",
+        "required": [
+          "text",
+          "edits"
+        ],
+        "properties": {
+          "edits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TextEdit"
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "The file to start from."
+          }
+        }
+      },
+      "EditedText": {
+        "type": "object",
+        "description": "The edited file, parsed; not stored.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "description": "Why it is not valid."
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VmSpec",
+                "description": "The parsed configuration, when valid."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
       },
       "Firmware": {
         "type": "object",
@@ -1949,6 +2520,112 @@
           }
         }
       },
+      "HostConfig": {
+        "type": "object",
+        "description": "The contents of `host.toml`.",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "cpu": {
+            "$ref": "#/components/schemas/HostCpu"
+          },
+          "qemu": {
+            "$ref": "#/components/schemas/HostQemu"
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "shutdown": {
+            "$ref": "#/components/schemas/HostShutdown"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostConfigDocument": {
+        "type": "object",
+        "description": "`host.toml`, the settings shared by every VM.",
+        "required": [
+          "exists",
+          "text",
+          "revision",
+          "kilnd_qemu"
+        ],
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostConfig",
+                "description": "The parsed settings, when valid."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exists": {
+            "type": "boolean",
+            "description": "Whether the file exists; without it every setting is the default and\n`text` is a minimal file to start from."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          },
+          "kilnd_qemu": {
+            "type": "string",
+            "description": "kilnd's `--qemu`: used when neither the VM nor host.toml names one."
+          },
+          "revision": {
+            "type": "string",
+            "description": "Pass it back when saving (see `PUT /v1/vms/{name}`)."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "HostConfigEdited": {
+        "type": "object",
+        "description": "An edited `host.toml`, parsed; not stored.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "HostCpu": {
+        "type": "object",
+        "properties": {
+          "reserved": {
+            "type": "string",
+            "description": "CPUs kept for the host: never given to a VM's vCPUs, and where the\nQEMU threads of exclusive VMs run."
+          }
+        },
+        "additionalProperties": false
+      },
       "HostInfo": {
         "type": "object",
         "description": "What Kiln knows about the host.",
@@ -2018,6 +2695,31 @@
             }
           }
         }
+      },
+      "HostQemu": {
+        "type": "object",
+        "description": "QEMU for every VM that does not name its own.",
+        "properties": {
+          "binary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute path of `qemu-system-x86_64`. A VM's own `[qemu] binary`\nwins over it; without either, kilnd's `--qemu` is used."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostShutdown": {
+        "type": "object",
+        "description": "What happens to running VMs when the host shuts down.",
+        "properties": {
+          "timeout": {
+            "type": "string",
+            "description": "How long guests get to shut down by themselves before they are\nstopped, e.g. `\"2m\"` or `\"90s\"`; at most 9 minutes."
+          }
+        },
+        "additionalProperties": false
       },
       "HostStatus": {
         "type": "object",
@@ -2292,6 +2994,18 @@
             "type": "string"
           }
         }
+      },
+      "KeyPart": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "One step in a path through a configuration file: a key, or a position\nin an array (`[[disk]]` sections included)."
       },
       "Kvm": {
         "type": "object",
@@ -2579,6 +3293,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewDisk": {
+        "type": "object",
+        "description": "A new disk image to create (`POST /v1/disks`).",
+        "required": [
+          "path",
+          "size"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path ending in `.qcow2`; nothing may exist there yet."
+          },
+          "size": {
+            "type": "string",
+            "description": "Virtual size, such as `128G` or `1T`."
+          }
+        }
       },
       "NicModel": {
         "type": "string",
@@ -2977,6 +3709,32 @@
           }
         ]
       },
+      "QemuCheck": {
+        "type": "object",
+        "description": "Whether a path runs as QEMU.",
+        "required": [
+          "binary"
+        ],
+        "properties": {
+          "binary": {
+            "type": "string"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it cannot be used."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First line of `--version`, when it ran."
+          }
+        }
+      },
       "QemuCommand": {
         "type": "object",
         "required": [
@@ -3143,6 +3901,25 @@
           "on",
           "off"
         ]
+      },
+      "TextEdit": {
+        "type": "object",
+        "description": "Sets or removes one setting.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyPart"
+            },
+            "description": "Where, e.g. `[\"cpu\", \"cores\"]` or `[\"disk\", 0, \"path\"]`. A position\nequal to the array's length appends."
+          },
+          "value": {
+            "description": "The new value; absent or `null` removes the setting (a section left\nempty goes too). An object makes a section, an array of objects a\nlist of sections (`[[disk]]`)."
+          }
+        }
       },
       "Tpm": {
         "type": "object",
@@ -3434,6 +4211,10 @@
           "name": {
             "type": "string"
           },
+          "revision": {
+            "type": "string",
+            "description": "Names this content; pass it back when saving to refuse the save if\nthe file changed in between."
+          },
           "spec": {
             "oneOf": [
               {
@@ -3609,6 +4390,17 @@
           },
           "name": {
             "type": "string"
+          },
+          "os": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GuestOs",
+                "description": "`guest.os`; absent when the file does not validate."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/VmState",

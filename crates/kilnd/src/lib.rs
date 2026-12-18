@@ -6,6 +6,8 @@
 
 pub mod api;
 pub mod daemon;
+pub mod disks;
+pub mod hostconf;
 pub mod listener;
 pub mod machines;
 pub mod policy;

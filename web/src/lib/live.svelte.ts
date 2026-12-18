@@ -83,7 +83,10 @@ class Live {
       this.updated = new Date();
     });
     es.addEventListener('log', (e) => {
-      this.#merge([JSON.parse((e as MessageEvent<string>).data) as LogEntry]);
+      const entry = JSON.parse((e as MessageEvent<string>).data) as LogEntry;
+      this.#merge([entry]);
+      // A configuration was created, saved or deleted: the list may differ.
+      if (entry.message.startsWith('配置：')) void this.refresh();
     });
     es.addEventListener('error', () => {
       this.link = 'down';

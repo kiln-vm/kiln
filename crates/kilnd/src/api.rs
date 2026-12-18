@@ -14,9 +14,11 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use kiln_api::{
-    API_VERSION, AdjustRequest, Adjusted, ApiError, Health, HealthStatus, HostChangeGroup,
-    HostInfo, HostStatus, LogEntry, Peer, Plan, StateChange, StopResult, UsbAttachRequest,
-    UsbAttached, VersionInfo, VmDocument, VmState, VmStatus, VmSummary,
+    API_VERSION, AdjustRequest, Adjusted, ApiError, ConfigVersion, ConfigVersionText, CreatedDisk,
+    DiskStorage, EditRequest, EditedText, Health, HealthStatus, HostChangeGroup,
+    HostConfigDocument, HostConfigEdited, HostInfo, HostStatus, LogEntry, NewDisk, Peer, Plan,
+    QemuCheck, StateChange, StopResult, UsbAttachRequest, UsbAttached, VersionInfo, VmDocument,
+    VmState, VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
@@ -33,7 +35,7 @@ use crate::vms::{self, StoreError};
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
     paths(
-        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, vm_plan, plan_text,
+        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, vm_plan, plan_text,
         vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
         list_usb, attach_usb, detach_usb, events
     ),
@@ -73,7 +75,14 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/host/changes", get(host_changes))
         .route("/v1/log", get(event_log))
         .route("/v1/vms", get(list_vms))
-        .route("/v1/vms/{name}", get(get_vm).put(put_vm))
+        .route("/v1/vms/{name}", get(get_vm).put(put_vm).delete(delete_vm))
+        .route("/v1/vms/{name}/history", get(vm_history))
+        .route("/v1/vms/{name}/history/{id}", get(vm_history_version))
+        .route("/v1/edit", post(edit_text))
+        .route("/v1/disks", get(disk_storage).post(create_disk))
+        .route("/v1/host/config", get(get_host_config).put(put_host_config))
+        .route("/v1/host/config/edit", post(edit_host_config))
+        .route("/v1/qemu", get(check_qemu))
         .route("/v1/vms/{name}/plan", get(vm_plan))
         .route("/v1/plan", post(plan_text))
         .route("/v1/vms/{name}/status", get(vm_status))
@@ -203,20 +212,325 @@ async fn get_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Respo
         .into_response_or_error()
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct PutParams {
+    /// Only create: refuse with 409 `vm_exists` when the VM exists.
+    #[serde(default)]
+    create: bool,
+    /// Only replace this revision (from `GET /v1/vms/{name}`): refuse with
+    /// 409 `config_changed` when the file changed since.
+    revision: Option<String>,
+}
+
 /// Creates or replaces a VM configuration. The body is the TOML file; an
-/// identity seed is added when missing, comments are kept.
+/// identity seed is added when missing, comments are kept. The version it
+/// replaces is kept in the history.
 #[utoipa::path(put, path = "/v1/vms/{name}", tag = "vms",
-    params(("name" = String, Path, description = "VM name")),
+    params(("name" = String, Path, description = "VM name"), PutParams),
     request_body(content = String, content_type = "application/toml"),
     responses(
         (status = 200, description = "Stored", body = VmDocument),
+        (status = 409, description = "Exists (`create`) or changed since `revision`; nothing stored", body = ApiError),
         (status = 422, description = "Not valid; nothing stored", body = ApiError),
     ))]
-async fn put_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>, body: String) -> Response {
-    blocking(move || vms::write(&d, &name, &body))
+async fn put_vm(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Query(p): Query<PutParams>,
+    body: String,
+) -> Response {
+    let d2 = d.clone();
+    let n = name.clone();
+    let check = vms::WriteCheck {
+        create: p.create,
+        revision: p.revision,
+    };
+    let existed = d.vm_path(&name).exists();
+    match blocking(move || vms::write_checked(&d2, &n, &body, &check)).await {
+        Ok(doc) => {
+            let running = d.machines.state(&name) != VmState::Stopped;
+            d.machines.log().info(
+                Some(&name),
+                if !existed {
+                    "配置：新建".to_string()
+                } else if running {
+                    "配置：已保存，下次启动时生效".to_string()
+                } else {
+                    "配置：已保存".to_string()
+                },
+            );
+            Json(doc).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Deletes a stopped VM's configuration. The file is kept in the history;
+/// disks and UEFI / TPM state are not touched.
+#[utoipa::path(delete, path = "/v1/vms/{name}", tag = "vms",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 404, description = "No such VM", body = ApiError),
+        (status = 409, description = "Not stopped", body = ApiError),
+    ))]
+async fn delete_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let d2 = d.clone();
+    let n = name.clone();
+    match blocking(move || vms::delete(&d2, &n)).await {
+        Ok(()) => {
+            d.machines
+                .log()
+                .warn(Some(&name), "配置：已删除（旧配置留在历史里）");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Earlier versions of a VM's configuration, newest first, at most 50.
+#[utoipa::path(get, path = "/v1/vms/{name}/history", tag = "vms",
+    params(("name" = String, Path, description = "VM name")),
+    responses((status = 200, description = "Saved versions; empty when there are none", body = Vec<ConfigVersion>)))]
+async fn vm_history(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    blocking(move || vms::history(&d, &name))
         .await
         .map(Json)
         .into_response_or_error()
+}
+
+/// One earlier version with its text.
+#[utoipa::path(get, path = "/v1/vms/{name}/history/{id}", tag = "vms",
+    params(("name" = String, Path, description = "VM name"), ("id" = String, Path, description = "Version id")),
+    responses(
+        (status = 200, description = "The version", body = ConfigVersionText),
+        (status = 404, description = "No such version", body = ApiError),
+    ))]
+async fn vm_history_version(
+    State(d): State<Arc<Daemon>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    blocking(move || vms::history_version(&d, &name, &id))
+        .await
+        .map(Json)
+        .into_response_or_error()
+}
+
+/// Applies field edits to a configuration's text, keeping comments and
+/// layout, and parses the result; for form editing. With no edits it only
+/// parses. Nothing is stored.
+#[utoipa::path(post, path = "/v1/edit", tag = "vms",
+    request_body = EditRequest,
+    responses(
+        (status = 200, description = "The edited text; `issues` when it is not a valid configuration", body = EditedText),
+        (status = 422, description = "The starting text is not TOML, or a path does not fit it", body = ApiError),
+    ))]
+async fn edit_text(Json(req): Json<EditRequest>) -> Response {
+    match kiln_spec::edit_text(&req.text, &req.edits) {
+        Ok(text) => {
+            let (spec, issues) = match kiln_spec::parse(&text) {
+                Ok(s) => (Some(s), Vec::new()),
+                Err(e) => (None, e.issues),
+            };
+            Json(EditedText { text, spec, issues }).into_response()
+        }
+        Err(e) => StoreError::Invalid(e.issues).into_response(),
+    }
+}
+
+/// `host.toml`: its text, the parsed settings and kilnd's own `--qemu`.
+#[utoipa::path(get, path = "/v1/host/config", tag = "host",
+    responses((status = 200, description = "The file, or a minimal one when it does not exist", body = HostConfigDocument)))]
+async fn get_host_config(State(d): State<Arc<Daemon>>) -> Response {
+    blocking(move || crate::hostconf::read(&d))
+        .await
+        .map(Json)
+        .into_response_or_error()
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct HostConfigParams {
+    /// Only replace this revision: refuse with 409 `config_changed` when
+    /// the file changed since.
+    revision: Option<String>,
+}
+
+/// Saves `host.toml` as written, after checking it. Running VMs keep their
+/// plans; the settings apply to plans made from now on.
+#[utoipa::path(put, path = "/v1/host/config", tag = "host",
+    params(HostConfigParams),
+    request_body(content = String, content_type = "application/toml"),
+    responses(
+        (status = 200, description = "Stored", body = HostConfigDocument),
+        (status = 409, description = "Changed since `revision`; nothing stored", body = ApiError),
+        (status = 422, description = "Not valid; nothing stored", body = ApiError),
+    ))]
+async fn put_host_config(
+    State(d): State<Arc<Daemon>>,
+    Query(p): Query<HostConfigParams>,
+    body: String,
+) -> Response {
+    let d2 = d.clone();
+    match blocking(move || crate::hostconf::write(&d2, &body, p.revision.as_deref())).await {
+        Ok(doc) => {
+            d.machines.log().info(None, "设置：已保存 host.toml");
+            Json(doc).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Applies field edits to a `host.toml` text, keeping comments, and parses
+/// the result; for the settings form. Nothing is stored.
+#[utoipa::path(post, path = "/v1/host/config/edit", tag = "host",
+    request_body = EditRequest,
+    responses(
+        (status = 200, description = "The edited text; `issues` when it is not valid", body = HostConfigEdited),
+        (status = 422, description = "The starting text is not TOML, or a path does not fit it", body = ApiError),
+    ))]
+async fn edit_host_config(Json(req): Json<EditRequest>) -> Response {
+    match kiln_spec::edit_raw(&req.text, &req.edits) {
+        Ok(text) => {
+            let (config, issues) = crate::hostconf::parse(&text);
+            Json(HostConfigEdited {
+                text,
+                config,
+                issues,
+            })
+            .into_response()
+        }
+        Err(e) => StoreError::Invalid(e.issues).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct QemuParams {
+    /// The path to check; without it, the QEMU VMs use by default
+    /// (host.toml's, else kilnd's `--qemu`).
+    binary: Option<String>,
+}
+
+/// Whether a path is a QEMU that can be used: an absolute path to an
+/// executable file whose `--version` says QEMU. Runs it with `--version`
+/// only.
+#[utoipa::path(get, path = "/v1/qemu", tag = "host",
+    params(QemuParams),
+    responses((status = 200, description = "The version, or why it cannot be used", body = QemuCheck)))]
+async fn check_qemu(State(d): State<Arc<Daemon>>, Query(p): Query<QemuParams>) -> Response {
+    use std::os::unix::fs::PermissionsExt;
+    let binary = match p
+        .binary
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+    {
+        Some(b) => b,
+        None => {
+            let d2 = d.clone();
+            tokio::task::spawn_blocking(move || d2.default_qemu())
+                .await
+                .expect("reading host.toml panicked")
+        }
+    };
+    let answer = |version: Option<String>, problem: Option<String>| {
+        Json(QemuCheck {
+            binary: binary.clone(),
+            version,
+            problem,
+        })
+        .into_response()
+    };
+    if !binary.starts_with('/') {
+        return answer(None, Some("要写完整路径，从 / 开始".into()));
+    }
+    match std::fs::metadata(&binary) {
+        Err(_) => return answer(None, Some("这个路径上没有文件".into())),
+        Ok(m) if !m.is_file() => return answer(None, Some("这不是一个文件".into())),
+        Ok(m) if m.permissions().mode() & 0o111 == 0 => {
+            return answer(None, Some("文件不能执行（没有 x 权限）".into()));
+        }
+        Ok(_) => {}
+    }
+    let out = tokio::process::Command::new(&binary)
+        .arg("--version")
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(5), out).await {
+        Ok(Ok(o)) if o.status.success() => {
+            let first = String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if first.contains("QEMU emulator version") {
+                answer(Some(first), None)
+            } else {
+                answer(None, Some(format!("--version 的输出不像 QEMU：{first}")))
+            }
+        }
+        Ok(Ok(o)) => answer(
+            None,
+            Some(format!(
+                "--version 失败：{}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+        ),
+        Ok(Err(e)) => answer(None, Some(format!("运行不了：{e}"))),
+        Err(_) => answer(None, Some("--version 5 秒内没有结束".into())),
+    }
+}
+
+/// Where new disk images go by default, and the free space there.
+#[utoipa::path(get, path = "/v1/disks", tag = "vms",
+    responses((status = 200, description = "The default directory", body = DiskStorage)))]
+async fn disk_storage(State(d): State<Arc<Daemon>>) -> Response {
+    let d2 = d.clone();
+    Json(
+        tokio::task::spawn_blocking(move || crate::disks::storage(&d2))
+            .await
+            .expect("storage probe panicked"),
+    )
+    .into_response()
+}
+
+/// Creates an empty qcow2 disk image with qemu-img. Never overwrites: the
+/// path must be free. The default directory (`<state_dir>/disks`) is made
+/// when missing; any other directory must exist.
+#[utoipa::path(post, path = "/v1/disks", tag = "vms",
+    request_body = NewDisk,
+    responses(
+        (status = 200, description = "Created", body = CreatedDisk),
+        (status = 409, description = "Something is at that path already", body = ApiError),
+        (status = 422, description = "Not an image Kiln makes: path or size", body = ApiError),
+        (status = 500, description = "qemu-img failed", body = ApiError),
+    ))]
+async fn create_disk(State(d): State<Arc<Daemon>>, Json(req): Json<NewDisk>) -> Response {
+    use crate::disks::DiskError;
+    match crate::disks::create(&d, &req).await {
+        Ok(made) => {
+            d.machines.log().info(
+                None,
+                format!(
+                    "建了磁盘镜像 {}（{}）",
+                    made.path,
+                    kiln_spec::MemSize::from_mib(made.size_mib)
+                ),
+            );
+            Json(made).into_response()
+        }
+        Err(e @ DiskError::Bad(_)) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, "bad_disk", e.to_string())
+        }
+        Err(e @ DiskError::Exists(_)) => error(StatusCode::CONFLICT, "disk_exists", e.to_string()),
+        Err(e @ DiskError::Failed(_)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "disk_create_failed",
+            e.to_string(),
+        ),
+    }
 }
 
 /// The start plan for a stored VM, with its plugins applied.
@@ -569,6 +883,7 @@ fn store_message(e: &StoreError) -> String {
             .collect::<Vec<_>>()
             .join("；"),
         StoreError::Io(e) => e.to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -844,7 +1159,11 @@ async fn host_status(State(d): State<Arc<Daemon>>) -> Response {
     let mut status = tokio::task::spawn_blocking(move || kiln_hostinfo::probe_status(&root))
         .await
         .expect("host status probe panicked");
-    status.qemu = qemu_version(&d.plan.qemu_binary).await;
+    let d2 = d.clone();
+    let qemu = tokio::task::spawn_blocking(move || d2.default_qemu())
+        .await
+        .expect("reading host.toml panicked");
+    status.qemu = qemu_version(&qemu).await;
     Json(status).into_response()
 }
 
@@ -971,6 +1290,9 @@ impl IntoResponse for StoreError {
                 tracing::error!(error = %e, "configuration storage");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string())
             }
+            e @ StoreError::Exists => error(StatusCode::CONFLICT, "vm_exists", e.to_string()),
+            e @ StoreError::Changed => error(StatusCode::CONFLICT, "config_changed", e.to_string()),
+            e @ StoreError::Running => error(StatusCode::CONFLICT, "vm_running", e.to_string()),
         }
     }
 }

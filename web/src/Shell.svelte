@@ -4,8 +4,10 @@
   import { live, STATE_LABEL } from './lib/live.svelte';
   import { router } from './lib/router.svelte';
   import Logo from './lib/ui/Logo.svelte';
-  import StateDot from './lib/ui/StateDot.svelte';
-  import Pending from './lib/ui/Pending.svelte';
+  import OsIcon from './lib/ui/OsIcon.svelte';
+  import TreeIcon from './lib/ui/TreeIcon.svelte';
+  import NewVm from './pages/NewVm.svelte';
+  import Settings from './pages/Settings.svelte';
   import HostPage from './pages/HostPage.svelte';
   import VmPage from './pages/VmPage.svelte';
 
@@ -33,10 +35,13 @@
     { label: 'PCI 设备', href: '/hardware/pci' },
     { label: 'USB 设备', href: '/hardware/usb' },
   ];
-  const system: Item[] = [{ label: '关于', href: '/system' }];
+  const system: Item[] = [
+    { label: '设置', href: '/system/settings' },
+    { label: '关于', href: '/system' },
+  ];
 
   function current(href: string): boolean {
-    return href === '/' ? section === '' || section === 'host' : router.path === href || router.path.startsWith(`${href}/`);
+    return href === '/' ? section === '' || section === 'host' : router.path === href || (href !== '/system' && router.path.startsWith(`${href}/`));
   }
 
   const time = $derived(live.updated?.toLocaleTimeString('zh-CN', { hour12: false }) ?? '—');
@@ -59,13 +64,13 @@
     <nav class="tree" aria-label="对象树">
       <div class="group">清单</div>
       <a class="item" href="/" aria-current={current('/') ? 'page' : undefined}>
-        <span class="icon host" aria-hidden="true"></span><span class="label">宿主机</span>
+        <TreeIcon kind="host" /><span class="label">宿主机</span>
       </a>
-      <div class="item static"><span class="icon folder" aria-hidden="true"></span><span class="label">虚拟机</span><span class="meta m">{live.vms.length}</span></div>
+      <div class="item static"><TreeIcon kind="vms" /><span class="label">虚拟机</span><span class="meta m">{live.vms.length}</span></div>
       {#each live.vms as vm (vm.name)}
         <a class="item indent" href={`/vms/${encodeURIComponent(vm.name)}`} aria-current={vmName === vm.name ? 'page' : undefined}
           title={vm.valid ? STATE_LABEL[vm.state ?? 'stopped'] : '配置有错误'}>
-          <StateDot state={vm.state} valid={vm.valid} />
+          <OsIcon os={vm.os} state={vm.state} valid={vm.valid} badge />
           <span class="label">{vm.name}</span>
           <span class="meta">{vm.valid ? (vm.state && vm.state !== 'stopped' ? STATE_LABEL[vm.state] : '') : '配置错误'}</span>
         </a>
@@ -73,12 +78,12 @@
 
       <div class="group">硬件</div>
       {#each hardware as i (i.href)}
-        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><span class="icon dev" aria-hidden="true"></span><span class="label">{i.label}</span></a>
+        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><TreeIcon kind={i.href.endsWith('usb') ? 'usb' : 'pci'} /><span class="label">{i.label}</span></a>
       {/each}
 
       <div class="group">系统</div>
       {#each system as i (i.href)}
-        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><span class="icon sys" aria-hidden="true"></span><span class="label">{i.label}</span></a>
+        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><TreeIcon kind={i.href.endsWith('settings') ? 'settings' : 'about'} /><span class="label">{i.label}</span></a>
       {/each}
     </nav>
 
@@ -92,7 +97,9 @@
       {:else if router.path === '/hardware/usb'}
         <HostPage tab="devices" hardware="usb" />
       {:else if router.path === '/new'}
-        <Pending what="新建虚拟机" step={5} />
+        <NewVm />
+      {:else if router.path === '/system/settings'}
+        <Settings />
       {:else if router.path === '/system'}
         <div class="pad">
           <section class="panel">
@@ -143,11 +150,6 @@
   .item[aria-current='page'] { background: var(--select); box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { font-size: 11.5px; color: var(--text-3); font-weight: 400; }
-  .icon { width: 10px; height: 10px; flex-shrink: 0; border: 1px solid var(--text-3); }
-  .icon.host { background: var(--text-3); }
-  .icon.folder { border-style: solid; border-width: 2px 1px 1px; }
-  .icon.dev { border-radius: 0; background: linear-gradient(var(--text-3), var(--text-3)) center / 4px 4px no-repeat; }
-  .icon.sys { border-radius: 50%; }
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .pad { padding: 12px 16px; }
