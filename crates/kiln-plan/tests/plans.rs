@@ -886,3 +886,48 @@ fn kernel_and_bios_advice() {
         assert!(c.contains(&code.to_string()), "{code} in {c:?}");
     }
 }
+
+/// 4 cores / 8 threads numbered the other common way: CPU n and n+4 are
+/// one physical core.
+fn split_numbering() -> HostInfo {
+    let mut h = small_intel();
+    h.cpu.cpus = (0..8)
+        .map(|id| LogicalCpu {
+            id,
+            online: true,
+            core: id % 4,
+            siblings: vec![id % 4, id % 4 + 4],
+            l3: (0..8).collect(),
+            ..Default::default()
+        })
+        .collect();
+    h
+}
+
+#[test]
+fn listed_cpus_pair_guest_smt_with_host_siblings() {
+    let vm = |pin: &str, threads: u32| {
+        kiln_spec::parse(&format!(
+            "schema = 2\nname = \"p\"\n[cpu]\ncores = 2\nthreads = {threads}\npin = \"{pin}\"\n[memory]\nsize = \"1G\"\n"
+        ))
+        .unwrap()
+    };
+    let ctx = PlanContext::default();
+    let split = |p: &Plan| p.notes.iter().any(|n| n.code == "placement.threads_split");
+    let host = split_numbering();
+    // Cores 2 and 3: guest core 0 → CPUs 2 and 6, guest core 1 → 3 and 7.
+    let p = plan(&vm("2-3,6-7", 2), &host, &ctx);
+    assert_eq!(p.placement.vcpus, [2, 6, 3, 7]);
+    assert!(!split(&p));
+    // Not whole cores: listed order, with the warning.
+    let p = plan(&vm("1-3,6", 2), &host, &ctx);
+    assert_eq!(p.placement.vcpus, [1, 2, 3, 6]);
+    assert!(split(&p));
+    // Without guest SMT nothing changes.
+    let p = plan(&vm("3,7", 1), &host, &ctx);
+    assert_eq!(p.placement.vcpus, [3, 7]);
+    // Adjacent numbering (this Ryzen) was already right and stays so.
+    let p = plan(&vm("4-7", 2), &ryzen(), &ctx);
+    assert_eq!(p.placement.vcpus, [4, 5, 6, 7]);
+    assert!(!split(&p));
+}

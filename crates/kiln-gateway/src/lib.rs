@@ -6,6 +6,7 @@
 
 pub mod guard;
 pub mod proxy;
+pub mod screen;
 pub mod session;
 pub mod token;
 pub mod web;
@@ -63,6 +64,7 @@ pub fn state(settings: Settings) -> AppState {
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
+        .route("/api/v1/vms/{name}/vnc", get(screen::vnc))
         .route("/api/{*rest}", any(proxy::forward))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_login));
     Router::new()

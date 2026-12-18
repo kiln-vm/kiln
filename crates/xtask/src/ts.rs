@@ -113,6 +113,11 @@ fn operation(
         .get("responses")
         .and_then(Value::as_object)
         .context("responses")?;
+    // Protocol switches (the VNC stream) are not fetch calls: the web code
+    // opens those as WebSockets itself.
+    if responses.contains_key("101") && !responses.keys().any(|c| c.starts_with('2')) {
+        return Ok(());
+    }
     let (status, ok) = responses
         .iter()
         .find(|(code, _)| code.starts_with('2'))

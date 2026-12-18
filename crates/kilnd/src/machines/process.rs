@@ -14,6 +14,19 @@ pub(super) fn start_time(pid: Pid) -> Option<u64> {
     fields.nth(18)?.parse().ok()
 }
 
+/// How many seconds process `pid` has been running.
+pub(crate) fn running_secs(pid: Pid) -> Option<u64> {
+    let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK).ok()??;
+    let up: f64 = fs::read_to_string("/proc/uptime")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let started = start_time(pid)? as f64 / ticks as f64;
+    Some((up - started).max(0.0) as u64)
+}
+
 /// A process kilnd watches: one it started, or one it took over.
 pub(super) enum Process {
     Own(Box<Proc>),

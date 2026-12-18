@@ -637,6 +637,12 @@ pub struct Display {
     /// A USB tablet, so the remote pointer lines up with the guest's.
     #[serde(default = "yes")]
     pub tablet: bool,
+    /// Whether the web console may take over keyboard and mouse. Off: the
+    /// remote screen only shows the picture, and kilnd drops any input a
+    /// viewer sends. Read when a viewer connects, so it applies without a
+    /// restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
 }
 
 fn vnc() -> DisplayKind {
@@ -650,6 +656,7 @@ impl Default for Display {
             vga: None,
             resolution: None,
             tablet: true,
+            input: false,
         }
     }
 }

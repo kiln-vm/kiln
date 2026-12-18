@@ -107,14 +107,14 @@
 <style>
   .wrap { position: relative; }
   svg { display: block; font-size: 10.5px; }
-  .grid { stroke: var(--line-faint, #e6e9ed); stroke-width: 1; }
+  .grid { stroke: var(--line-faint); stroke-width: 1; }
   .ylab { fill: var(--text-3); text-anchor: end; dominant-baseline: central; font-variant-numeric: tabular-nums; }
   .xlab { fill: var(--text-3); text-anchor: middle; font-variant-numeric: tabular-nums; }
   path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-  circle { stroke: #fff; stroke-width: 2; }
+  circle { stroke: var(--panel); stroke-width: 2; }
   .cross { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 3 3; }
   .legend { display: flex; gap: 14px; margin-bottom: 4px; font-size: 12px; color: var(--text-2, var(--text)); }
   i { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
-  .tip { position: absolute; z-index: 2; pointer-events: none; min-width: 170px; padding: 6px 8px; background: #fff; border: 1px solid var(--line); box-shadow: 0 2px 6px rgb(0 0 0 / 0.12); font-size: 12px; line-height: 1.6; }
+  .tip { position: absolute; z-index: 2; pointer-events: none; min-width: 170px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 2px 6px var(--shadow); font-size: 12px; line-height: 1.6; }
   .tip .muted { font-size: 11.5px; }
 </style>

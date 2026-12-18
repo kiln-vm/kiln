@@ -109,6 +109,11 @@ impl Host {
         Host::new("/")
     }
 
+    /// Whether this is the real host (rooted at `/`), not a test tree.
+    pub fn is_system(&self) -> bool {
+        self.root == std::path::Path::new("/")
+    }
+
     pub fn with_faults(root: impl Into<PathBuf>, faults: Faults) -> Host {
         Host {
             root: root.into(),

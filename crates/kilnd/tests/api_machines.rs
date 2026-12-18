@@ -326,3 +326,105 @@ async fn a_killed_kilnd_is_replaced_and_takes_over() {
     .unwrap();
     second.wait().unwrap();
 }
+
+#[tokio::test]
+async fn the_remote_screen_is_piped_and_input_needs_the_config() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if !usable_kvm() {
+        return;
+    }
+    let dir = common::test_dir();
+    let (client, stop_daemon) = start(dir.path());
+    let screen = VM
+        .replace("name = \"api\"", "name = \"scr\"")
+        .replace("type = \"none\"", "type = \"vnc\"");
+    client.put_vm("scr", &screen).await.unwrap();
+    client.put_vm("api", VM).await.unwrap();
+    let up = |vm: &str, control: bool| {
+        let path = format!(
+            "/v1/vms/{vm}/vnc{}",
+            if control { "?control=true" } else { "" }
+        );
+        let client = client.clone();
+        async move { client.upgrade(&path, "kiln-vnc").await }
+    };
+    assert_eq!(
+        api_code(up("scr", false).await.unwrap_err()),
+        (409, "vm_not_running".into())
+    );
+
+    client.start_vm("scr").await.unwrap();
+    client.start_vm("api").await.unwrap();
+    assert_eq!(
+        api_code(up("api", false).await.unwrap_err()),
+        (409, "no_display".into())
+    );
+    assert_eq!(
+        api_code(up("scr", true).await.unwrap_err()),
+        (403, "input_disabled".into())
+    );
+    // Not an upgrade at all.
+    let plain = client
+        .get_json::<serde_json::Value>("/v1/vms/scr/vnc")
+        .await
+        .unwrap_err();
+    assert_eq!(api_code(plain), (400, "upgrade_required".into()));
+
+    // Watching: QEMU's greeting comes through, and the handshake works.
+    let mut s = up("scr", false).await.unwrap();
+    let mut version = [0u8; 12];
+    timeout(WAIT, s.read_exact(&mut version))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&version, b"RFB 003.008\n");
+    s.write_all(b"RFB 003.008\n").await.unwrap();
+    let n = s.read_u8().await.unwrap();
+    let mut types = vec![0u8; n as usize];
+    s.read_exact(&mut types).await.unwrap();
+    assert_eq!(types, [1]);
+
+    // Allowed in the configuration: control is accepted, and logged.
+    client
+        .put_vm("scr", &format!("{screen}input = true\n"))
+        .await
+        .unwrap();
+    let control = up("scr", true).await.unwrap();
+    drop(control);
+    let mut seen = false;
+    for _ in 0..50 {
+        let log: Vec<kiln_api::LogEntry> = client.get_json("/v1/log").await.unwrap();
+        if log.iter().any(|e| e.message.contains("接管了键鼠")) {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen, "taking control is logged");
+
+    for vm in ["scr", "api"] {
+        client.stop_vm(vm).await.unwrap();
+    }
+    let _ = stop_daemon.send(());
+}
+
+#[tokio::test]
+async fn a_non_root_daemon_refuses_host_changes_before_touching_anything() {
+    if !usable_kvm() || nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let dir = common::test_dir();
+    let (client, stop_daemon) = start(dir.path());
+    let vm = VM
+        .replace("name = \"api\"", "name = \"tuned\"")
+        .replace("pin = \"none\"", "pin = \"exclusive\"\nperformance = true");
+    client.put_vm("tuned", &vm).await.unwrap();
+    let (status, code) = api_code(client.start_vm("tuned").await.unwrap_err());
+    assert_eq!((status, code.as_str()), (422, "not_startable"));
+    assert_eq!(
+        client.vm_status("tuned").await.unwrap().state,
+        VmState::Stopped
+    );
+    assert!(client.host_changes().await.unwrap().is_empty());
+    let _ = stop_daemon.send(());
+}

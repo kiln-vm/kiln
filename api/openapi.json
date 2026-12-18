@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "paths": {
     "/v1/disks": {
@@ -356,6 +356,37 @@
           },
           "422": {
             "description": "The starting text is not TOML, or a path does not fit it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/cpus": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Who uses which host CPU now: the host's reserved CPUs and, for every VM\nthat is up, where its vCPUs and other threads run.",
+        "operationId": "host_cpus",
+        "responses": {
+          "200": {
+            "description": "The allocation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpuAllocation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "host.toml is not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1124,6 +1155,236 @@
         }
       }
     },
+    "/v1/vms/{name}/snapshots": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "A stopped VM's snapshots, newest first.",
+        "operationId": "list_snapshots",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Its snapshots; empty when there are none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Snapshot"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Takes a snapshot of a stopped VM: an internal snapshot on every writable\nqcow2 disk, and a copy of its UEFI variables and TPM state. The VM does\nnot start meanwhile.",
+        "operationId": "take_snapshot",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The VM is not stopped, or another snapshot operation runs (`vm_busy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration is not valid, or a disk is not qcow2 (`snapshot_unsupported`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/snapshots/{id}": {
+      "delete": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Deletes a snapshot from the disks and its record.",
+        "operationId": "delete_snapshot",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snapshot id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "No such snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The VM is not stopped (`vm_busy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/snapshots/{id}/revert": {
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Rolls a stopped VM back to a snapshot: its disks and firmware state.\nWhat was written since is lost; the snapshot stays.",
+        "operationId": "revert_snapshot",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snapshot id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rolled back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The VM is not stopped (`vm_busy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/vms/{name}/start": {
       "post": {
         "tags": [
@@ -1448,6 +1709,80 @@
           },
           "409": {
             "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/vnc": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "The VM's remote screen as a raw RFB stream: send `Connection: upgrade`\nand `Upgrade: kiln-vnc`; after `101` the connection carries VNC. The\npicture always passes; keyboard, pointer, clipboard and resolution\nchanges from the viewer are dropped unless `control` is asked and\nallowed. The gateway offers it to browsers as a WebSocket.",
+        "operationId": "vm_vnc",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "control",
+            "in": "query",
+            "description": "Take over keyboard and mouse; only when the VM's configuration has\n`display.input = true`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switched to RFB"
+          },
+          "400": {
+            "description": "Not an upgrade request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`input_disabled`: control asked, but the configuration does not allow it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`vm_not_running` or `no_display`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`vnc_unavailable`: QEMU's VNC socket did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -1834,6 +2169,27 @@
         },
         "additionalProperties": false
       },
+      "CpuAllocation": {
+        "type": "object",
+        "description": "Who uses which host CPU now (`GET /v1/host/cpus`).",
+        "required": [
+          "reserved",
+          "vms"
+        ],
+        "properties": {
+          "reserved": {
+            "type": "string",
+            "description": "CPUs the host keeps (host.toml's `cpu.reserved`, worked out)."
+          },
+          "vms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VmCpus"
+            },
+            "description": "VMs that are up, by name."
+          }
+        }
+      },
       "CpuBusy": {
         "type": "object",
         "required": [
@@ -2064,6 +2420,10 @@
       "Display": {
         "type": "object",
         "properties": {
+          "input": {
+            "type": "boolean",
+            "description": "Whether the web console may take over keyboard and mouse. Off: the\nremote screen only shows the picture, and kilnd drops any input a\nviewer sends. Read when a viewer connects, so it applies without a\nrestart."
+          },
           "resolution": {
             "type": [
               "string",
@@ -3416,6 +3776,18 @@
           }
         }
       },
+      "NewSnapshot": {
+        "type": "object",
+        "description": "Body of `POST /v1/vms/{name}/snapshots`.",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "NicModel": {
         "type": "string",
         "enum": [
@@ -3957,6 +4329,47 @@
           "none"
         ]
       },
+      "Snapshot": {
+        "type": "object",
+        "description": "A snapshot of a stopped VM: every writable qcow2 disk at that moment\n(qcow2 internal snapshots) and a copy of its firmware state (UEFI\nvariables, TPM).",
+        "required": [
+          "id",
+          "created",
+          "disks"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was taken, in milliseconds since the Unix epoch.",
+            "minimum": 0
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The disk images it covers."
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the user called it."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Images among `disks` that no longer have it (changed outside Kiln)."
+          }
+        }
+      },
       "StateChange": {
         "type": "object",
         "description": "A change of state; also what `GET /v1/events` sends.",
@@ -4422,6 +4835,28 @@
           "bochs"
         ]
       },
+      "VmCpus": {
+        "type": "object",
+        "required": [
+          "vm",
+          "threads",
+          "placement"
+        ],
+        "properties": {
+          "placement": {
+            "$ref": "#/components/schemas/Placement"
+          },
+          "threads": {
+            "type": "integer",
+            "format": "int32",
+            "description": "vCPUs per guest core (`cpu.threads`): a guest core's vCPUs move\ntogether.",
+            "minimum": 0
+          },
+          "vm": {
+            "type": "string"
+          }
+        }
+      },
       "VmDocument": {
         "type": "object",
         "description": "One VM configuration file with its parsed form.",
@@ -4642,6 +5077,15 @@
           },
           "state": {
             "$ref": "#/components/schemas/VmState"
+          },
+          "uptime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long QEMU has been running, in seconds.",
+            "minimum": 0
           },
           "vm": {
             "type": "string"

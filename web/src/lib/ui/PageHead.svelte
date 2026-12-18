@@ -2,12 +2,13 @@
   import type { Snippet } from 'svelte';
   import Tabs, { type Tab } from './Tabs.svelte';
 
-  let { title, sub, tabs, actions }: { title: string; sub?: string; tabs?: Tab[]; actions?: Snippet } = $props();
+  let { title, sub, tabs, actions, meta }: { title: string; sub?: string; tabs?: Tab[]; actions?: Snippet; meta?: Snippet } = $props();
 </script>
 
 <div class="head">
   <div class="row">
     <h1>{title}</h1>
+    {#if meta}{@render meta()}{/if}
     {#if sub}<span class="sub">{sub}</span>{/if}
     {#if actions}<div class="actions">{@render actions()}</div>{/if}
   </div>

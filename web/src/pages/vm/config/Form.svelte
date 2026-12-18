@@ -166,7 +166,7 @@
     <div class="form">
       <label for="f-dt">远程画面</label>
       <select id="f-dt" class="input" value={spec.display?.type ?? 'vnc'} onchange={(e) => set(['display', 'type'], text(e), 'vnc')}>
-        <option value="vnc">VNC（网页上只看画面）</option>
+        <option value="vnc">VNC（网页上看画面）</option>
         <option value="none">无（画面走直通的显卡）</option>
       </select>
       {#if (spec.display?.type ?? 'vnc') !== 'none'}
@@ -179,6 +179,8 @@
         </select>
         <label for="f-res">分辨率</label>
         <input id="f-res" class="input m short" placeholder="自动" value={spec.display?.resolution ?? ''} onchange={(e) => set(['display', 'resolution'], text(e))} />
+        <span class="lbl">键鼠</span>
+        <label><input type="checkbox" checked={spec.display?.input ?? false} onchange={(e) => set(['display', 'input'], checked(e), false)} />允许网页接管键鼠（默认只看画面；保存后马上生效）</label>
       {/if}
     </div>
   </section>

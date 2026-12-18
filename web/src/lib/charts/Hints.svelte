@@ -20,8 +20,8 @@
   .hints { list-style: none; margin: 0; padding: 0; }
   li { display: flex; gap: 8px; align-items: flex-start; padding: 7px 12px; border-bottom: 1px solid var(--line-faint); font-size: 12.5px; line-height: 1.55; }
   li:last-child { border-bottom: 0; }
-  .mark { flex-shrink: 0; width: 16px; height: 16px; margin-top: 1px; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; background: var(--accent); }
-  li.warn .mark { background: var(--warn, #b7791f); }
+  .mark { flex-shrink: 0; width: 16px; height: 16px; margin-top: 1px; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--on-fill); background: var(--accent); }
+  li.warn .mark { background: var(--warn-mark); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .calm { margin: 0; padding: 8px 12px; font-size: 12.5px; }
   .ok { color: var(--ok); font-weight: 700; margin-right: 6px; }

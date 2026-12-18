@@ -41,8 +41,8 @@
   .n { width: 1%; color: var(--text-4); text-align: right; user-select: none; white-space: nowrap; }
   .s { width: 1%; user-select: none; }
   .x { white-space: pre-wrap; word-break: break-all; }
-  tr.add { background: #e8f5ea; }
-  tr.del { background: #fbeceb; }
+  tr.add { background: var(--add-bg); }
+  tr.del { background: var(--del-bg); }
   tr.add .s { color: var(--ok); }
   tr.del .s { color: var(--bad); }
   tr.gap td { color: var(--text-4); background: var(--panel-head); text-align: center; }

@@ -39,7 +39,7 @@
       <ellipse cx="5.3" cy="14.5" rx="2.2" ry="1.1" fill="#f0a818" />
       <ellipse cx="10.7" cy="14.5" rx="2.2" ry="1.1" fill="#f0a818" />
     {:else}
-      <rect x="1.5" y="2" width="13" height="9" fill="#e3e7ec" stroke="#5b6470" stroke-width="1.4" />
+      <rect x="1.5" y="2" width="13" height="9" fill="var(--icon-fill)" stroke="var(--icon-ink)" stroke-width="1.4" />
       <path d="M8 11v3M5.5 14.3h5" stroke="#5b6470" stroke-width="1.4" fill="none" />
     {/if}
   </svg>

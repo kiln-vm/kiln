@@ -49,12 +49,13 @@ use launch::*;
 pub use log::EventLog;
 use machine::*;
 use placement::*;
+pub(crate) use process::running_secs;
 use process::*;
 use recover::*;
 pub use usb::UsbTarget;
 
 pub use kiln_api::{StateChange, Stopped, UsbAttached, VmState as State};
-use kiln_plan::{Helper, Level, PinMode, Placement, Plan, Prepare};
+use kiln_plan::{Helper, HostChange, Level, PinMode, Placement, Plan, Prepare};
 use kiln_qmp::{Events, Qmp, Vcpu};
 use kiln_spec::{CpuList, VmSpec};
 use nix::sched::{CpuSet, sched_setaffinity};
@@ -104,6 +105,8 @@ pub enum StartError {
     HostClash(String),
     /// Starting failed: QEMU or a helper refused or crashed.
     Failed(String),
+    /// Its disks are being worked on (a snapshot).
+    Busy(String),
 }
 
 impl std::fmt::Display for StartError {
@@ -113,7 +116,8 @@ impl std::fmt::Display for StartError {
             | StartError::CpuClash(m)
             | StartError::NotStartable(m)
             | StartError::HostClash(m)
-            | StartError::Failed(m) => f.write_str(m),
+            | StartError::Failed(m)
+            | StartError::Busy(m) => f.write_str(m),
         }
     }
 }
@@ -131,6 +135,22 @@ pub struct Machines {
     host_changes: Arc<HostChanges>,
     /// What happened since kilnd started.
     log: Arc<EventLog>,
+    /// Stopped VMs whose files are being worked on (snapshots); they do not
+    /// start meanwhile.
+    held_off: Mutex<std::collections::HashSet<String>>,
+}
+
+/// Keeps a stopped VM from starting until it is dropped.
+#[derive(Debug)]
+pub struct HeldOff<'a> {
+    machines: &'a Machines,
+    vm: String,
+}
+
+impl Drop for HeldOff<'_> {
+    fn drop(&mut self) {
+        self.machines.held_off.lock().unwrap().remove(&self.vm);
+    }
 }
 
 impl Default for Machines {
@@ -152,7 +172,22 @@ impl Machines {
             closing: watch::channel(false).0,
             host_changes: Arc::new(host_changes),
             log: Arc::default(),
+            held_off: Mutex::default(),
         }
+    }
+
+    /// Keeps `vm` stopped while its files are worked on. `None` when it is
+    /// not stopped, or something else holds it already.
+    pub fn hold_stopped(&self, vm: &str) -> Option<HeldOff<'_>> {
+        let slots = self.slots.lock().unwrap();
+        let mut held = self.held_off.lock().unwrap();
+        if slots.contains_key(vm) || !held.insert(vm.to_string()) {
+            return None;
+        }
+        Some(HeldOff {
+            machines: self,
+            vm: vm.to_string(),
+        })
     }
 
     /// The event log.
@@ -342,11 +377,36 @@ impl Machines {
         spec: Option<&VmSpec>,
     ) -> Result<Arc<Machine>, StartError> {
         startable(plan).map_err(StartError::NotStartable)?;
+        if !plan.host_changes.is_empty() && !self.host_changes.privileged() {
+            let mut kinds: Vec<&str> = plan
+                .host_changes
+                .iter()
+                .map(|c| match c.change {
+                    HostChange::VfioBind { .. } => "把直通设备换到 vfio-pci",
+                    HostChange::KvmParam { .. } => "改 KVM 参数",
+                    HostChange::CpuGovernor { .. } => "调频",
+                    HostChange::IsolateHost { .. } => "让宿主机进程避开 vCPU 的核",
+                    HostChange::IrqAffinity { .. } => "迁移中断",
+                })
+                .collect();
+            kinds.dedup();
+            return Err(StartError::NotStartable(format!(
+                "这台虚拟机启动时要改宿主机（{}），只有以 root 运行的 kilnd 能做；现在的 kilnd 以 uid {} 运行。请用 systemd 的 kilnd.service 启动 kilnd，或者去掉这些设置。宿主机没有被改动",
+                kinds.join("、"),
+                nix::unistd::geteuid()
+            )));
+        }
         {
             let mut slots = self.slots.lock().unwrap();
             if slots.contains_key(&plan.vm) {
                 return Err(StartError::Running(format!(
                     "虚拟机 {} 已经在运行",
+                    plan.vm
+                )));
+            }
+            if self.held_off.lock().unwrap().contains(&plan.vm) {
+                return Err(StartError::Busy(format!(
+                    "虚拟机 {} 正在拍快照或回滚，完成后再启动",
                     plan.vm
                 )));
             }

@@ -11,8 +11,10 @@ pub mod hostconf;
 pub mod listener;
 pub mod machines;
 pub mod policy;
+pub mod snapshots;
 pub mod stats;
 pub mod vms;
+pub mod vnc;
 
 use std::future::Future;
 use std::sync::Arc;

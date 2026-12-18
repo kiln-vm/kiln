@@ -4,10 +4,13 @@
   import { live, STATE_LABEL } from '../lib/live.svelte';
   import EventTable from '../lib/ui/EventTable.svelte';
   import PageHead from '../lib/ui/PageHead.svelte';
+  import StateDot from '../lib/ui/StateDot.svelte';
   import Changes from './vm/Changes.svelte';
   import Config from './vm/Config.svelte';
   import Devices from './vm/Devices.svelte';
   import Monitor from './vm/Monitor.svelte';
+  import Screen from './vm/Screen.svelte';
+  import Snapshots from './vm/Snapshots.svelte';
   import Overview from './vm/Overview.svelte';
   import PlanView from './vm/Plan.svelte';
 
@@ -16,10 +19,12 @@
   const base = $derived(`/vms/${encodeURIComponent(name)}`);
   const tabs = $derived([
     { label: '摘要', href: base },
+    { label: '画面', href: `${base}/screen` },
     { label: '监控', href: `${base}/monitor` },
     { label: '启动计划', href: `${base}/plan` },
     { label: '配置', href: `${base}/config` },
     { label: '设备', href: `${base}/devices` },
+    { label: '快照', href: `${base}/snapshots` },
     { label: '宿主机改动', href: `${base}/changes` },
     { label: '事件', href: `${base}/events` },
   ]);
@@ -82,10 +87,22 @@
   const running = $derived(vmState === 'running');
   const paused = $derived(vmState === 'paused');
   const stopped = $derived(vmState === 'stopped');
+  const uptime = (s: number) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  // Uptime ticks while the page is open.
+  $effect(() => {
+    if (!running && !paused) return;
+    const t = setInterval(() => { if (status?.uptime_secs != null) status = { ...status, uptime_secs: status.uptime_secs + 1 }; }, 1000);
+    return () => clearInterval(t);
+  });
   const changing = $derived(vmState === 'starting' || vmState === 'stopping' || vmState === 'shutting_down');
 </script>
 
-<PageHead title={name} sub={summary ? `虚拟机 · ${summary.valid ? STATE_LABEL[vmState] : '配置有错误'}` : '虚拟机'} {tabs}>
+<PageHead title={name} sub={summary?.description ?? undefined} {tabs}>
+  {#snippet meta()}
+    <span class="state" style:color={summary && !summary.valid ? 'var(--bad)' : vmState === 'running' ? 'var(--ok)' : 'var(--text-2)'}>
+      <StateDot state={vmState} valid={summary?.valid ?? true} />{summary && !summary.valid ? '配置有错误' : STATE_LABEL[vmState]}{#if (running || paused) && status?.uptime_secs != null}<span class="m"> · {uptime(status.uptime_secs)}</span>{/if}
+    </span>
+  {/snippet}
   {#snippet actions()}
     {#if stopped}
       <button class="btn primary" type="button" disabled={!!busy || !summary?.valid} onclick={() => act('start_vm', '启动')}>启动</button>
@@ -111,12 +128,16 @@
 {:else if tab === ''}
   <Overview {name} state={vmState} valid={summary?.valid ?? true} spec={doc?.spec ?? null} {status} {host}
     onadjusted={() => { loadDoc(); call('vm_status', { path: { name } }).then((s) => (status = s), () => {}); }} />
+{:else if tab === 'screen'}
+  <Screen {name} running={running || paused} spec={doc?.spec ?? null} />
 {:else if tab === 'monitor'}
   <Monitor {name} running={running || paused} />
 {:else if tab === 'plan'}
   <PlanView {plan} {planError} />
 {:else if tab === 'devices'}
   <Devices {name} spec={doc?.spec ?? null} {host} running={running || paused} />
+{:else if tab === 'snapshots'}
+  <Snapshots {name} {stopped} />
 {:else if tab === 'changes'}
   <Changes {name} running={!stopped} {plan} />
 {:else if tab === 'events'}
@@ -131,5 +152,6 @@
   .pad { padding: 12px 16px 0; }
   .nf { margin: 0; padding: 12px; color: var(--text-3); }
   .progress { margin: 0; color: var(--accent); }
+  .state { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
   .sep { width: 1px; background: var(--line); margin: 0 4px; }
 </style>

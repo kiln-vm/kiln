@@ -7,6 +7,7 @@ const gateway = process.env.KILN_GATEWAY ?? 'http://127.0.0.1:8730';
 const proxy: ProxyOptions = {
   target: gateway,
   changeOrigin: true,
+  ws: true,
   configure(server) {
     server.on('proxyReq', (req) => req.setHeader('origin', gateway));
   },

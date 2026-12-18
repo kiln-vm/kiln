@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { logout } from './lib/api/client';
+  import { call, logout } from './lib/api/client';
+  import type { HostInfo } from './lib/api/types';
+  import { pciName } from './lib/pci';
   import { live, STATE_LABEL } from './lib/live.svelte';
   import { router } from './lib/router.svelte';
+  import { theme, type ThemeChoice } from './lib/theme.svelte';
   import Logo from './lib/ui/Logo.svelte';
   import OsIcon from './lib/ui/OsIcon.svelte';
   import TreeIcon from './lib/ui/TreeIcon.svelte';
@@ -44,18 +47,72 @@
     return href === '/' ? section === '' || section === 'host' : router.path === href || (href !== '/system' && router.path.startsWith(`${href}/`));
   }
 
+  // Hardware counts for the tree, and what the search box looks through.
+  let host = $state<HostInfo | null>(null);
+  onMount(() => {
+    call('host').then((h) => (host = h), () => {});
+  });
+
+  let query = $state('');
+  let open = $state(false);
+  let active = $state(0);
+  type Hit = { label: string; detail: string; href: string };
+  const hits = $derived.by((): Hit[] => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const has = (...xs: (string | null | undefined)[]) => xs.some((x) => x?.toLowerCase().includes(q));
+    const out: Hit[] = [];
+    for (const v of live.vms) if (has(v.name, v.description)) out.push({ label: v.name, detail: '虚拟机', href: `/vms/${encodeURIComponent(v.name)}` });
+    for (const d of host?.pci ?? []) if (has(d.address, pciName(d), d.vendor_name, d.device_name)) out.push({ label: pciName(d), detail: `PCI ${d.address}`, href: '/hardware/pci' });
+    for (const u of host?.usb ?? []) if (has(u.product_name, u.manufacturer_name, `${u.vendor}:${u.product}`.replaceAll('0x', ''))) out.push({ label: [u.manufacturer_name, u.product_name].filter(Boolean).join(' ') || `${u.vendor}:${u.product}`, detail: `USB ${u.bus}-${u.device}`, href: '/hardware/usb' });
+    return out.slice(0, 12);
+  });
+  function go(h: Hit | undefined) {
+    if (!h) return;
+    router.go(h.href.split('#')[0]!);
+    query = '';
+    open = false;
+  }
+  function keys(e: KeyboardEvent) {
+    if (e.key === 'ArrowDown') { active = Math.min(active + 1, hits.length - 1); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(active - 1, 0); e.preventDefault(); }
+    else if (e.key === 'Enter') go(hits[active]);
+    else if (e.key === 'Escape') { query = ''; open = false; }
+  }
+
   const time = $derived(live.updated?.toLocaleTimeString('zh-CN', { hour12: false }) ?? '—');
 </script>
 
 <div class="app">
   <header class="top">
     <a class="brand" href="/"><Logo /><span class="name">Kiln</span><span class="sub">虚拟机管理</span></a>
+    <div class="search" role="combobox" aria-expanded={open && hits.length > 0} aria-haspopup="listbox" aria-controls="search-hits">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"></path></svg>
+      <input type="search" aria-label="搜索" placeholder="搜索虚拟机、设备、PCI 地址" bind:value={query}
+        oninput={() => { open = true; active = 0; }} onfocus={() => (open = true)} onblur={() => setTimeout(() => (open = false), 150)} onkeydown={keys} />
+      {#if open && query.trim()}
+        <ul class="hits" id="search-hits" role="listbox">
+          {#each hits as h, i (h.href + h.detail)}
+            <li role="option" aria-selected={i === active}><button type="button" class:on={i === active} onmousedown={(e) => { e.preventDefault(); go(h); }}><span>{h.label}</span><span class="m">{h.detail}</span></button></li>
+          {:else}
+            <li class="none">没有找到</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
     <div class="right">
       <span class="link">
         <span class="led" class:up={live.link === 'up'} class:down={live.link === 'down'}></span>
         {live.link === 'up' ? 'kilnd 已连接' : live.link === 'down' ? 'kilnd 连接中断' : '正在连接 kilnd'}
       </span>
       {#if live.peer}<span>uid {live.peer.uid}</span>{/if}
+      <label class="theme">外观
+        <select value={theme.choice} onchange={(e) => theme.set(e.currentTarget.value as ThemeChoice)}>
+          <option value="auto">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
       <button class="out" type="button" onclick={signOut}>退出登录</button>
     </div>
   </header>
@@ -78,7 +135,7 @@
 
       <div class="group">硬件</div>
       {#each hardware as i (i.href)}
-        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><TreeIcon kind={i.href.endsWith('usb') ? 'usb' : 'pci'} /><span class="label">{i.label}</span></a>
+        <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><TreeIcon kind={i.href.endsWith('usb') ? 'usb' : 'pci'} /><span class="label">{i.label}</span>{#if host}<span class="meta m">{i.href.endsWith('usb') ? host.usb.filter((u) => !/hub/i.test(u.product_name ?? '')).length : host.pci.length}</span>{/if}</a>
       {/each}
 
       <div class="group">系统</div>
@@ -132,12 +189,23 @@
   .brand:hover { text-decoration: none; color: inherit; }
   .name { font-weight: 600; letter-spacing: 0.02em; }
   .sub { color: var(--top-text-2); }
-  .right { margin-left: auto; display: flex; align-items: center; gap: 16px; font-size: 12.5px; color: #c3ccd6; }
+  .search { position: relative; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; width: 320px; max-width: 40vw; background: var(--top-2); border: 1px solid var(--top-line); color: var(--top-text-2); }
+  .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--top-text); font: inherit; font-size: 12.5px; }
+  .search:focus-within { border-color: var(--accent); }
+  .hits { position: absolute; z-index: 20; top: 28px; left: -1px; right: -1px; margin: 0; padding: 2px 0; list-style: none; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 12px var(--shadow); }
+  .hits button { width: 100%; display: flex; gap: 10px; align-items: center; height: 28px; padding: 0 10px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+  .hits button span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hits button .m { font-size: 11.5px; color: var(--text-3); }
+  .hits button.on, .hits button:hover { background: var(--accent-soft); }
+  .hits .none { padding: 6px 10px; font-size: 12.5px; color: var(--text-3); }
+  .right { margin-left: auto; display: flex; align-items: center; gap: 16px; font-size: 12.5px; color: var(--top-text-3); }
   .link { display: flex; align-items: center; gap: 6px; }
   .led { width: 8px; height: 8px; border-radius: 50%; background: var(--top-text-2); }
   .led.up { background: var(--ok-dot); }
-  .led.down { background: #e5534b; }
-  .out { background: transparent; border: 1px solid var(--top-line); color: #c3ccd6; font: inherit; font-size: 12px; height: 24px; padding: 0 8px; cursor: pointer; }
+  .led.down { background: var(--led-down); }
+  .theme { display: inline-flex; align-items: center; gap: 6px; }
+  .theme select { height: 24px; background: var(--top-2); border: 1px solid var(--top-line); color: var(--top-text); font: inherit; font-size: 12px; color-scheme: dark; }
+  .out { background: transparent; border: 1px solid var(--top-line); color: var(--top-text-3); font: inherit; font-size: 12px; height: 24px; padding: 0 8px; cursor: pointer; }
   .out:hover { background: var(--top-2); color: var(--top-text); }
 
   .body { flex: 1; display: flex; align-items: stretch; min-height: 0; }

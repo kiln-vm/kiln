@@ -366,10 +366,23 @@ fn manual(
             format!("cpu.pin 用了宿主机保留的 CPU {both}，会和宿主机自己的任务争抢"),
         );
     }
-    // Keep the user's order: vCPU i → i-th listed CPU. CpuList sorts, so
-    // the listed order is ascending.
-    let cpus = list.cpus().to_vec();
     let t = spec.cpu.threads as usize;
+    // With SMT in the guest, a list of whole host cores pairs each guest
+    // core with one host core: the cores in ascending order, each one's
+    // threads together. Otherwise vCPU i → the i-th smallest listed CPU.
+    if t > 1
+        && let Some(paired) = by_core(host, list, t)
+    {
+        notes.info(
+            "placement.manual",
+            format!(
+                "手动绑核：客户机的每个核按顺序绑到 CPU {list} 里的一个物理核（超线程兄弟在一起），vCPU 依次绑到 CPU {}（来自 cpu.pin）",
+                paired.iter().map(u32::to_string).collect::<Vec<_>>().join("、")
+            ),
+        );
+        return paired;
+    }
+    let cpus = list.cpus().to_vec();
     if t > 1 {
         for chunk in cpus.chunks(t) {
             let same_core = host
@@ -390,6 +403,40 @@ fn manual(
         format!("手动绑核：vCPU 依次绑到 CPU {list}（来自 cpu.pin）"),
     );
     cpus
+}
+
+/// `list` as whole host cores of `t` threads each, in core order: every
+/// listed CPU's core must have exactly `t` of its threads listed.
+fn by_core(host: &HostInfo, list: &CpuList, t: usize) -> Option<Vec<u32>> {
+    let mut cores: Vec<Vec<u32>> = Vec::new();
+    for id in list.cpus() {
+        let siblings = &host.cpu.cpu(*id)?.siblings;
+        let listed: Vec<u32> = siblings
+            .iter()
+            .copied()
+            .filter(|s| list.contains(*s))
+            .collect();
+        if listed.len() != t {
+            return None;
+        }
+        if !cores.contains(&listed) {
+            cores.push(listed);
+        }
+    }
+    cores.sort_by_key(|c| c[0]);
+    Some(cores.concat())
+}
+
+/// The CPUs the host keeps (`cpu.reserved` of host.toml, `auto` worked
+/// out for this host).
+pub fn host_reserved(host: &HostInfo, config: &kiln_spec::HostConfig) -> CpuList {
+    let online: CpuList = CpuList::new(host.cpu.cpus.iter().filter(|c| c.online).map(|c| c.id));
+    reserved(
+        &config.cpu.reserved,
+        &cores(host),
+        &online,
+        &mut Notes::default(),
+    )
 }
 
 /// Picks whole free cores: the fewest L3 domains, the fastest cores first.

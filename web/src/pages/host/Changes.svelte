@@ -64,7 +64,7 @@
   .body { padding: 12px 16px 16px; }
   .wait { margin: 0; padding: 12px; color: var(--text-3); }
   .scroll { overflow-x: auto; }
-  .owner { font-weight: 600; vertical-align: top; background: #fbfbfc; }
+  .owner { font-weight: 600; vertical-align: top; background: var(--code-bg); }
   .vms { vertical-align: top; }
   .target { white-space: normal; word-break: break-all; }
   .now { color: var(--accent); }

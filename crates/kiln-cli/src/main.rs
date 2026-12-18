@@ -95,6 +95,9 @@ enum VmCommand {
     Resume { name: String },
     /// State of one VM, or of all of them.
     Status { name: Option<String> },
+    /// Snapshots of a stopped VM's disks and firmware state.
+    #[command(subcommand)]
+    Snapshot(SnapshotCommand),
     /// Change a running VM: where its threads run, their priority, host
     /// tuning. Other changes need a restart. Lasts until the VM stops,
     /// unless --save.
@@ -128,6 +131,24 @@ enum VmCommand {
         #[arg(long)]
         save: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SnapshotCommand {
+    /// List a VM's snapshots, newest first.
+    List { name: String },
+    /// Take a snapshot; the VM must be stopped.
+    Create {
+        name: String,
+        /// A name for it.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Roll the disks and firmware state back to a snapshot. What was
+    /// written since is lost.
+    Revert { name: String, id: String },
+    /// Delete a snapshot.
+    Delete { name: String, id: String },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -378,6 +399,52 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
+        Command::Vm(VmCommand::Snapshot(cmd)) => match cmd {
+            SnapshotCommand::List { name } => {
+                let all = client.snapshots(name).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&all)?);
+                } else if all.is_empty() {
+                    println!("没有快照");
+                } else {
+                    for s in all {
+                        println!(
+                            "{:<16} {}  {}{}",
+                            s.id,
+                            local_time(s.created),
+                            s.label.as_deref().unwrap_or("（未命名）"),
+                            if s.missing.is_empty() {
+                                String::new()
+                            } else {
+                                format!("  缺失：{}", s.missing.join("、"))
+                            }
+                        );
+                    }
+                }
+            }
+            SnapshotCommand::Create { name, label } => {
+                let s = client.take_snapshot(name, label.clone()).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&s)?);
+                } else {
+                    println!("已拍快照 {}（{} 块磁盘）", s.id, s.disks.len());
+                }
+            }
+            SnapshotCommand::Revert { name, id } => {
+                let s = client.revert_snapshot(name, id).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&s)?);
+                } else {
+                    println!("已回滚到快照 {}", s.id);
+                }
+            }
+            SnapshotCommand::Delete { name, id } => {
+                client.delete_snapshot(name, id).await?;
+                if !args.json {
+                    println!("已删除快照 {id}");
+                }
+            }
+        },
         Command::Vm(VmCommand::Status { name: Some(name) }) => {
             print_status(args.json, &client.vm_status(name).await?)?;
         }
@@ -573,4 +640,23 @@ fn reason(r: kiln_api::AuthReason) -> &'static str {
         AllowedUser => "allowed by --allow-uid",
         Group => "allowed as a member of the socket group",
     }
+}
+
+/// Milliseconds since the epoch as local `YYYY-MM-DD HH:MM:SS`.
+fn local_time(ms: u64) -> String {
+    let secs = (ms / 1000) as nix::libc::time_t;
+    // SAFETY: localtime_r only writes into the `tm` we pass it.
+    let mut tm: nix::libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { nix::libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return format!("{secs}");
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }

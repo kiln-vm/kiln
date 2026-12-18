@@ -11,7 +11,7 @@
 
 <style>
   .seg { display: inline-flex; border: 1px solid var(--button-line); width: max-content; }
-  .seg button { height: 24px; padding: 0 12px; border: 0; border-right: 1px solid var(--button-line); background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg button { height: 24px; padding: 0 12px; border: 0; border-right: 1px solid var(--button-line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
   .seg button:last-child { border-right: 0; }
   .seg button.on { background: var(--select); font-weight: 600; }
 </style>

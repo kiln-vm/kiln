@@ -33,7 +33,7 @@
         {#each g as c (c.id)}
           {@const o = owners.get(c.id)}
           <div class="m cell" class:off={!c.online} class:res={!o && reserved.has(c.id)}
-            style:background={o?.color} style:color={o ? '#fff' : undefined}
+            style:background={o?.color} style:color={o ? 'var(--on-fill)' : undefined}
             title={`CPU ${c.id} · 核 ${c.core}${o ? ` · ${o.label}` : reserved.has(c.id) ? ' · 宿主机保留' : ' · 空闲'}${c.online ? '' : ' · 离线'}`}>
             {c.id}
           </div>
@@ -53,12 +53,12 @@
   .row { display: flex; align-items: center; gap: 8px; }
   .name { width: 44px; font-size: 11.5px; color: var(--text-2); flex-shrink: 0; }
   .cells { flex: 1; display: grid; gap: 2px; }
-  .cell { height: 24px; display: flex; align-items: center; justify-content: center; font-size: 11px; background: #fff; border: 1px solid var(--line-soft); color: var(--text-2); }
-  .cell.res { background: #d5dbe2; border-color: #d5dbe2; }
+  .cell { height: 24px; display: flex; align-items: center; justify-content: center; font-size: 11px; background: var(--panel); border: 1px solid var(--line-soft); color: var(--text-2); }
+  .cell.res { background: var(--reserved); border-color: var(--reserved); }
   .cell.off { opacity: 0.4; text-decoration: line-through; }
   .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-2); padding-left: 52px; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .legend i { width: 10px; height: 10px; display: inline-block; border: 1px solid transparent; }
-  .legend i.res { background: #d5dbe2; }
-  .legend i.free { background: #fff; border-color: var(--line-soft); }
+  .legend i.res { background: var(--reserved); }
+  .legend i.free { background: var(--panel); border-color: var(--line-soft); }
 </style>

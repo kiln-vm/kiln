@@ -63,6 +63,6 @@
   .notes :global(.mark) { margin-top: 2px; }
   .code { display: block; font-size: 11.5px; color: var(--text-3); }
   .changes { margin: 0; padding: 8px 12px 10px 32px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
-  pre { margin: 0; padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; background: #fbfbfc; }
+  pre { margin: 0; padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; background: var(--code-bg); }
   .small { height: 22px; padding: 0 8px; margin-left: auto; font-size: 12px; font-weight: 400; }
 </style>

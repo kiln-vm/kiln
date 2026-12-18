@@ -150,6 +150,12 @@ fn merge(wants: Option<&BTreeMap<String, HostChange>>) -> Option<HostChange> {
 }
 
 impl HostChanges {
+    /// Whether changes can be made at all: always on a test tree; on the
+    /// real host only as root.
+    pub fn privileged(&self) -> bool {
+        !self.host.is_system() || nix::unistd::geteuid().is_root()
+    }
+
     /// Changes `host`, journaled under `dir`.
     pub fn new(host: Host, dir: impl Into<PathBuf>) -> HostChanges {
         HostChanges {

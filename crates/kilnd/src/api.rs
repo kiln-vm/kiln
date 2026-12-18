@@ -14,11 +14,11 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use kiln_api::{
-    API_VERSION, AdjustRequest, Adjusted, ApiError, ConfigVersion, ConfigVersionText, CreatedDisk,
-    DiskStorage, EditRequest, EditedText, Health, HealthStatus, HostChangeGroup,
-    HostConfigDocument, HostConfigEdited, HostInfo, HostStatus, LogEntry, NewDisk, Peer, Plan,
-    QemuCheck, StateChange, StatsHistory, StopResult, UsbAttachRequest, UsbAttached, VersionInfo,
-    VmDocument, VmState, VmStatus, VmSummary,
+    API_VERSION, AdjustRequest, Adjusted, ApiError, ConfigVersion, ConfigVersionText,
+    CpuAllocation, CreatedDisk, DiskStorage, EditRequest, EditedText, Health, HealthStatus,
+    HostChangeGroup, HostConfigDocument, HostConfigEdited, HostInfo, HostStatus, LogEntry, NewDisk,
+    NewSnapshot, Peer, Plan, QemuCheck, Snapshot, StateChange, StatsHistory, StopResult,
+    UsbAttachRequest, UsbAttached, VersionInfo, VmCpus, VmDocument, VmState, VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
@@ -35,7 +35,7 @@ use crate::vms::{self, StoreError};
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
     paths(
-        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, stats_history, vm_plan, plan_text,
+        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, stats_history, vm_vnc, host_cpus, list_snapshots, take_snapshot, revert_snapshot, delete_snapshot, vm_plan, plan_text,
         vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
         list_usb, attach_usb, detach_usb, events
     ),
@@ -77,6 +77,18 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/vms", get(list_vms))
         .route("/v1/vms/{name}", get(get_vm).put(put_vm).delete(delete_vm))
         .route("/v1/vms/{name}/history", get(vm_history))
+        .route(
+            "/v1/vms/{name}/snapshots",
+            get(list_snapshots).post(take_snapshot),
+        )
+        .route(
+            "/v1/vms/{name}/snapshots/{id}",
+            axum::routing::delete(delete_snapshot),
+        )
+        .route(
+            "/v1/vms/{name}/snapshots/{id}/revert",
+            post(revert_snapshot),
+        )
         .route("/v1/vms/{name}/history/{id}", get(vm_history_version))
         .route("/v1/edit", post(edit_text))
         .route("/v1/disks", get(disk_storage).post(create_disk))
@@ -84,6 +96,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/host/config/edit", post(edit_host_config))
         .route("/v1/qemu", get(check_qemu))
         .route("/v1/stats", get(stats_history))
+        .route("/v1/host/cpus", get(host_cpus))
+        .route("/v1/vms/{name}/vnc", get(vm_vnc))
         .route("/v1/vms/{name}/plan", get(vm_plan))
         .route("/v1/plan", post(plan_text))
         .route("/v1/vms/{name}/status", get(vm_status))
@@ -189,6 +203,42 @@ async fn host_advice(State(d): State<Arc<Daemon>>) -> Response {
     Json(kiln_plan::advise(&host, &config)).into_response()
 }
 
+/// Who uses which host CPU now: the host's reserved CPUs and, for every VM
+/// that is up, where its vCPUs and other threads run.
+#[utoipa::path(get, path = "/v1/host/cpus", tag = "host",
+    responses(
+        (status = 200, description = "The allocation", body = CpuAllocation),
+        (status = 422, description = "host.toml is not valid", body = ApiError),
+    ))]
+async fn host_cpus(State(d): State<Arc<Daemon>>) -> Response {
+    let config = match d.host_config() {
+        Ok(c) => c,
+        Err(e) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "host_config_invalid",
+                format!("host.toml 有错误：{e}"),
+            );
+        }
+    };
+    let host = probe(&d).await;
+    let vms = d
+        .machines
+        .up()
+        .into_iter()
+        .map(|m| VmCpus {
+            vm: m.name.clone(),
+            threads: m.spec().map(|s| s.cpu.threads).unwrap_or(1),
+            placement: m.placement(),
+        })
+        .collect();
+    Json(CpuAllocation {
+        reserved: kiln_plan::host_reserved(&host, &config).to_string(),
+        vms,
+    })
+    .into_response()
+}
+
 /// VM configurations.
 #[utoipa::path(get, path = "/v1/vms", tag = "vms",
     responses((status = 200, description = "All configuration files", body = Vec<VmSummary>)))]
@@ -284,6 +334,150 @@ async fn delete_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Re
             d.machines
                 .log()
                 .warn(Some(&name), "配置：已删除（旧配置留在历史里）");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+impl IntoResponse for crate::snapshots::SnapshotError {
+    fn into_response(self) -> Response {
+        use crate::snapshots::SnapshotError as E;
+        let (status, code) = match &self {
+            E::NotFound => (StatusCode::NOT_FOUND, "snapshot_not_found"),
+            E::Busy(_) => (StatusCode::CONFLICT, "vm_busy"),
+            E::Unsupported(_) => (StatusCode::UNPROCESSABLE_ENTITY, "snapshot_unsupported"),
+            E::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "snapshot_failed"),
+        };
+        error(status, code, self.to_string())
+    }
+}
+
+/// Snapshot ids are the creation time in milliseconds.
+fn snapshot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A stopped VM's snapshots, newest first.
+#[utoipa::path(get, path = "/v1/vms/{name}/snapshots", tag = "vms",
+    params(("name" = String, Path, description = "VM name")),
+    responses(
+        (status = 200, description = "Its snapshots; empty when there are none", body = Vec<Snapshot>),
+        (status = 404, description = "No such VM", body = ApiError),
+    ))]
+async fn list_snapshots(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+    let d2 = d.clone();
+    let n = name.clone();
+    if let Err(e) = blocking(move || vms::read(&d2, &n)).await {
+        return e.into_response();
+    }
+    match crate::snapshots::list(&d, &name).await {
+        Ok(all) => Json(all).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Takes a snapshot of a stopped VM: an internal snapshot on every writable
+/// qcow2 disk, and a copy of its UEFI variables and TPM state. The VM does
+/// not start meanwhile.
+#[utoipa::path(post, path = "/v1/vms/{name}/snapshots", tag = "vms",
+    params(("name" = String, Path, description = "VM name")),
+    request_body = NewSnapshot,
+    responses(
+        (status = 201, description = "Taken", body = Snapshot),
+        (status = 404, description = "No such VM", body = ApiError),
+        (status = 409, description = "The VM is not stopped, or another snapshot operation runs (`vm_busy`)", body = ApiError),
+        (status = 422, description = "The configuration is not valid, or a disk is not qcow2 (`snapshot_unsupported`)", body = ApiError),
+    ))]
+async fn take_snapshot(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Json(req): Json<NewSnapshot>,
+) -> Response {
+    let d2 = d.clone();
+    let n = name.clone();
+    let doc = match blocking(move || vms::read(&d2, &n)).await {
+        Ok(doc) => doc,
+        Err(e) => return e.into_response(),
+    };
+    let Some(spec) = doc.spec else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_config",
+            "配置有错误，改好后再拍快照",
+        );
+    };
+    match crate::snapshots::take(&d, &name, &spec, req.label).await {
+        Ok(s) => {
+            d.machines.log().info(
+                Some(&name),
+                format!(
+                    "快照：已拍{}（{} 块磁盘）",
+                    s.label
+                        .as_deref()
+                        .map(|l| format!("「{l}」"))
+                        .unwrap_or_default(),
+                    s.disks.len()
+                ),
+            );
+            (StatusCode::CREATED, Json(s)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Rolls a stopped VM back to a snapshot: its disks and firmware state.
+/// What was written since is lost; the snapshot stays.
+#[utoipa::path(post, path = "/v1/vms/{name}/snapshots/{id}/revert", tag = "vms",
+    params(("name" = String, Path, description = "VM name"), ("id" = String, Path, description = "Snapshot id")),
+    responses(
+        (status = 200, description = "Rolled back", body = Snapshot),
+        (status = 404, description = "No such snapshot", body = ApiError),
+        (status = 409, description = "The VM is not stopped (`vm_busy`)", body = ApiError),
+    ))]
+async fn revert_snapshot(
+    State(d): State<Arc<Daemon>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    if !kiln_spec::valid_name(&name) || !snapshot_id(&id) {
+        return crate::snapshots::SnapshotError::NotFound.into_response();
+    }
+    match crate::snapshots::revert(&d, &name, &id).await {
+        Ok(s) => {
+            d.machines.log().warn(
+                Some(&name),
+                format!(
+                    "快照：已回滚到{}",
+                    s.label
+                        .as_deref()
+                        .map(|l| format!("「{l}」"))
+                        .unwrap_or_else(|| "快照".into())
+                ),
+            );
+            Json(s).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Deletes a snapshot from the disks and its record.
+#[utoipa::path(delete, path = "/v1/vms/{name}/snapshots/{id}", tag = "vms",
+    params(("name" = String, Path, description = "VM name"), ("id" = String, Path, description = "Snapshot id")),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 404, description = "No such snapshot", body = ApiError),
+        (status = 409, description = "The VM is not stopped (`vm_busy`)", body = ApiError),
+    ))]
+async fn delete_snapshot(
+    State(d): State<Arc<Daemon>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    if !kiln_spec::valid_name(&name) || !snapshot_id(&id) {
+        return crate::snapshots::SnapshotError::NotFound.into_response();
+    }
+    match crate::snapshots::delete(&d, &name, &id).await {
+        Ok(()) => {
+            d.machines.log().info(Some(&name), "快照：已删除一个");
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => e.into_response(),
@@ -587,6 +781,7 @@ async fn vm_status(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Re
             vm: name,
             pid: None,
             placement: None,
+            uptime_secs: None,
         })
         .into_response(),
         Err(e) => e.into_response(),
@@ -599,6 +794,7 @@ fn status_of(m: &Machine) -> VmStatus {
         state: m.state(),
         pid: Some(m.pid),
         placement: Some(m.placement()),
+        uptime_secs: crate::machines::running_secs(nix::unistd::Pid::from_raw(m.pid)),
     }
 }
 
@@ -646,6 +842,7 @@ fn start_error(e: StartError) -> Response {
         StartError::NotStartable(_) => (StatusCode::UNPROCESSABLE_ENTITY, "not_startable"),
         StartError::HostClash(_) => (StatusCode::CONFLICT, "host_change_clash"),
         StartError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "start_failed"),
+        StartError::Busy(_) => (StatusCode::CONFLICT, "vm_busy"),
     };
     error(status, code, e.to_string())
 }
@@ -1096,6 +1293,124 @@ async fn detach_usb(
         Err(e) if e.starts_with("没有 ID") => error(StatusCode::NOT_FOUND, "usb_not_found", e),
         Err(e) => failed(e),
     }
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct VncParams {
+    /// Take over keyboard and mouse; only when the VM's configuration has
+    /// `display.input = true`.
+    #[serde(default)]
+    control: bool,
+}
+
+/// The VM's remote screen as a raw RFB stream: send `Connection: upgrade`
+/// and `Upgrade: kiln-vnc`; after `101` the connection carries VNC. The
+/// picture always passes; keyboard, pointer, clipboard and resolution
+/// changes from the viewer are dropped unless `control` is asked and
+/// allowed. The gateway offers it to browsers as a WebSocket.
+#[utoipa::path(get, path = "/v1/vms/{name}/vnc", tag = "machines",
+    params(("name" = String, Path, description = "VM name"), VncParams),
+    responses(
+        (status = 101, description = "Switched to RFB"),
+        (status = 400, description = "Not an upgrade request", body = ApiError),
+        (status = 403, description = "`input_disabled`: control asked, but the configuration does not allow it", body = ApiError),
+        (status = 409, description = "`vm_not_running` or `no_display`", body = ApiError),
+        (status = 502, description = "`vnc_unavailable`: QEMU's VNC socket did not answer", body = ApiError),
+    ))]
+async fn vm_vnc(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Query(p): Query<VncParams>,
+    mut req: axum::extract::Request,
+) -> Response {
+    use axum::http::header;
+    let wants = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case(crate::vnc::UPGRADE));
+    if !wants {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "upgrade_required",
+            "要用 Upgrade: kiln-vnc 连接",
+        );
+    }
+    let Some(m) = d.machines.get(&name) else {
+        return error(
+            StatusCode::CONFLICT,
+            "vm_not_running",
+            format!("{name} 没在运行"),
+        );
+    };
+    let Some(socket) = crate::vnc::socket(&m.plan()) else {
+        return error(
+            StatusCode::CONFLICT,
+            "no_display",
+            "这台虚拟机没有虚拟显示（display.type = \"none\"），画面在直通的显卡上",
+        );
+    };
+    if p.control {
+        let d2 = d.clone();
+        let n2 = name.clone();
+        let allowed = blocking(move || crate::vms::read(&d2, &n2))
+            .await
+            .ok()
+            .and_then(|doc| doc.spec)
+            .is_some_and(|s| s.display.input);
+        if !allowed {
+            return error(
+                StatusCode::FORBIDDEN,
+                "input_disabled",
+                "这台虚拟机的配置没有允许键鼠输入（display.input），只能看画面",
+            );
+        }
+    }
+    let qemu = match tokio::net::UnixStream::connect(&socket).await {
+        Ok(s) => s,
+        Err(e) => {
+            return error(
+                StatusCode::BAD_GATEWAY,
+                "vnc_unavailable",
+                format!("连不上 VNC：{e}"),
+            );
+        }
+    };
+    let upgrade = hyper::upgrade::on(&mut req);
+    let log = d.clone();
+    tokio::spawn(async move {
+        let viewer = match upgrade.await {
+            Ok(u) => hyper_util::rt::TokioIo::new(u),
+            Err(e) => {
+                tracing::warn!(error = %e, "VNC upgrade failed");
+                return;
+            }
+        };
+        if p.control {
+            log.machines
+                .log()
+                .warn(Some(&name), "远程画面：有人接管了键鼠");
+        }
+        match crate::vnc::pipe(viewer, qemu, p.control).await {
+            Ok(f) if f.dropped > 0 => {
+                tracing::debug!(vm = %name, dropped = f.dropped, "VNC viewer input dropped")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::info!(vm = %name, error = %e, "VNC connection ended"),
+        }
+        if p.control {
+            log.machines
+                .log()
+                .info(Some(&name), "远程画面：键鼠接管结束");
+        }
+    });
+    Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::CONNECTION, "upgrade")
+        .header(header::UPGRADE, crate::vnc::UPGRADE)
+        .body(axum::body::Body::empty())
+        .expect("a valid response")
 }
 
 /// The monitoring samples kept in memory: every 2 seconds, how busy each

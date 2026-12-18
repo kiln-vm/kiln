@@ -8,7 +8,7 @@
   import Hints from '../../lib/charts/Hints.svelte';
   import LineChart from '../../lib/charts/LineChart.svelte';
   import Window from '../../lib/charts/Window.svelte';
-  import { SERIES, pct } from '../../lib/charts/scale';
+  import { series, pct } from '../../lib/charts/scale';
   import { live } from '../../lib/live.svelte';
 
   let { host }: { host: HostInfo | null } = $props();
@@ -37,7 +37,7 @@
   const groupLines = $derived(
     groups.map((g, i) => ({
       name: groups.length > 1 ? `${range(g)}（L3 #${i + 1}）` : '全部 CPU',
-      color: SERIES[i] ?? '#7a8591',
+      color: series()[i] ?? 'var(--text-4)',
       values: samples.map((s) => {
         const xs = s.host.cpus.filter((c) => g.includes(c.cpu)).map((c) => c.busy);
         return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
@@ -95,7 +95,7 @@
 <style>
   .pad { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
   .empty { margin: 0; padding: 4px 0; font-size: 12.5px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); border: 1px solid var(--line); background: #fff; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); border: 1px solid var(--line); background: var(--panel); }
   .tile { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-right: 1px solid var(--line-faint); }
   .tile:last-child { border-right: 0; }
   .lbl { font-size: 12px; color: var(--text-3); }

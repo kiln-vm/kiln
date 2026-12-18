@@ -77,7 +77,7 @@
     </div>
   {/if}
   <div class="legend" aria-hidden="true">
-    <span>空闲</span><span class="ramp"></span><span>满载</span>
+    <span>空闲</span><span class="ramp" style:background={`linear-gradient(90deg, ${busyColor(0)}, ${busyColor(50)}, ${busyColor(100)})`}></span><span>满载</span>
   </div>
 </div>
 
@@ -88,7 +88,7 @@
   .row.small { font-size: 9.5px; }
   .tick { fill: var(--text-3); text-anchor: middle; font-variant-numeric: tabular-nums; }
   .focus { fill: none; stroke: var(--text); stroke-width: 1.5; }
-  .tip { position: absolute; z-index: 2; pointer-events: none; min-width: 150px; padding: 6px 8px; background: #fff; border: 1px solid var(--line); box-shadow: 0 2px 6px rgb(0 0 0 / 0.12); font-size: 12px; line-height: 1.6; }
+  .tip { position: absolute; z-index: 2; pointer-events: none; min-width: 150px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 2px 6px var(--shadow); font-size: 12px; line-height: 1.6; }
   .legend { display: flex; align-items: center; gap: 6px; justify-content: flex-end; margin-top: 4px; font-size: 11px; color: var(--text-3); }
-  .ramp { width: 120px; height: 8px; background: linear-gradient(90deg, #edf3fa, #0b3f80); }
+  .ramp { width: 120px; height: 8px; }
 </style>

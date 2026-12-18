@@ -213,7 +213,7 @@
 <style>
   .bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line-soft); background: var(--panel); }
   .seg { display: inline-flex; border: 1px solid var(--button-line); }
-  .seg button { height: 26px; padding: 0 14px; border: 0; border-right: 1px solid var(--button-line); background: #fff; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .seg button { height: 26px; padding: 0 14px; border: 0; border-right: 1px solid var(--button-line); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
   .seg button:last-child { border-right: 0; }
   .seg button.on { background: var(--select); font-weight: 600; }
   .seg button:disabled { color: var(--text-4); cursor: default; }
@@ -223,10 +223,10 @@
   .wait { margin: 0; color: var(--text-3); }
   .banner { align-items: center; }
   .small { height: 24px; padding: 0 10px; font-size: 12px; margin-left: auto; }
-  .issues { padding: 8px 12px; border: 1px solid #e8cf9c; background: #fdf6e7; font-size: 12.5px; }
+  .issues { padding: 8px 12px; border: 1px solid var(--warn-line); background: var(--warn-soft); font-size: 12.5px; }
   .issues strong { color: var(--warn); }
   .issues ul { margin: 4px 0 0; padding-left: 18px; }
-  .toml { width: 100%; min-height: 560px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); background: #fff; font-size: 12.5px; line-height: 1.6; tab-size: 4; }
+  .toml { width: 100%; min-height: 560px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); background: var(--field); color: var(--text); font-size: 12.5px; line-height: 1.6; tab-size: 4; }
   .toml:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
   .hint { margin: -6px 0 0; font-size: 12px; }
   .danger { border-color: var(--bad-line); }

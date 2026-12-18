@@ -196,6 +196,9 @@ pub struct VmStatus {
     /// Where its threads run, while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<kiln_plan::Placement>,
+    /// How long QEMU has been running, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
 }
 
 /// Changes to a running VM (`POST /v1/vms/{name}/adjust`).
@@ -489,4 +492,47 @@ pub struct StatsHint {
 pub struct StatsHistory {
     pub interval_ms: u64,
     pub samples: Vec<StatsSample>,
+}
+
+/// Who uses which host CPU now (`GET /v1/host/cpus`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CpuAllocation {
+    /// CPUs the host keeps (host.toml's `cpu.reserved`, worked out).
+    pub reserved: String,
+    /// VMs that are up, by name.
+    pub vms: Vec<VmCpus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmCpus {
+    pub vm: String,
+    /// vCPUs per guest core (`cpu.threads`): a guest core's vCPUs move
+    /// together.
+    pub threads: u32,
+    pub placement: kiln_plan::Placement,
+}
+
+/// A snapshot of a stopped VM: every writable qcow2 disk at that moment
+/// (qcow2 internal snapshots) and a copy of its firmware state (UEFI
+/// variables, TPM).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Snapshot {
+    pub id: String,
+    /// What the user called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// When it was taken, in milliseconds since the Unix epoch.
+    pub created: u64,
+    /// The disk images it covers.
+    pub disks: Vec<String>,
+    /// Images among `disks` that no longer have it (changed outside Kiln).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// Body of `POST /v1/vms/{name}/snapshots`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct NewSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }

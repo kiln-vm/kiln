@@ -9,7 +9,7 @@
   import Hints from '../../lib/charts/Hints.svelte';
   import LineChart from '../../lib/charts/LineChart.svelte';
   import Window from '../../lib/charts/Window.svelte';
-  import { SERIES, count, pct } from '../../lib/charts/scale';
+  import { series, count, pct } from '../../lib/charts/scale';
   import { live } from '../../lib/live.svelte';
 
   let { name, running }: { name: string; running: boolean } = $props();
@@ -81,7 +81,7 @@
         <h2 id="m-busy">忙碌与等待</h2>
         <div class="chart">
           <LineChart label="vCPU 平均忙碌和最长等待" {times} {span} min={10} format={(v) => `${Math.round(v)}%`}
-            series={[{ name: '平均忙碌', color: SERIES[0], values: avgBusy }, { name: '最长等待（steal）', color: SERIES[1], values: maxWait }]} />
+            series={[{ name: '平均忙碌', color: series()[0], values: avgBusy }, { name: '最长等待（steal）', color: series()[1], values: maxWait }]} />
         </div>
       </section>
       <section class="panel" aria-labelledby="m-exit">
@@ -89,7 +89,7 @@
         <div class="chart">
           {#if hasExits}
             <LineChart label="每秒 VM exit 次数" {times} {span} min={1000} format={count} extra={exitParts}
-              series={[{ name: '全部', color: SERIES[0], values: exits }]} />
+              series={[{ name: '全部', color: series()[0], values: exits }]} />
           {:else}
             <p class="empty muted">这个 QEMU 没有给出 KVM 的计数（需要 QEMU 7.1 以上的 query-stats）。</p>
           {/if}
@@ -125,7 +125,7 @@
 <style>
   .pad { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
   .empty { margin: 0; padding: 10px 12px; font-size: 12.5px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); border: 1px solid var(--line); background: #fff; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); border: 1px solid var(--line); background: var(--panel); }
   .tile { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-right: 1px solid var(--line-faint); }
   .tile:last-child { border-right: 0; }
   .lbl { font-size: 12px; color: var(--text-3); }
@@ -136,9 +136,9 @@
   .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
   .grid-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .grid-table th, .grid-table td { padding: 5px 10px; border-bottom: 1px solid var(--line-faint); text-align: left; font-weight: 400; }
-  .grid-table th { color: var(--text-3); background: #fafbfc; }
+  .grid-table th { color: var(--text-3); background: var(--code-bg); }
   .r { text-align: right !important; }
   .hot { color: var(--bad); font-weight: 600; }
-  .meter { display: inline-block; width: 60px; height: 6px; margin-right: 8px; background: #edf1f5; vertical-align: middle; }
-  .meter span { display: block; height: 100%; background: #257de0; border-radius: 0 2px 2px 0; }
+  .meter { display: inline-block; width: 60px; height: 6px; margin-right: 8px; background: var(--track); vertical-align: middle; }
+  .meter span { display: block; height: 100%; background: var(--series-1); border-radius: 0 2px 2px 0; }
 </style>

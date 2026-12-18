@@ -130,7 +130,7 @@
   .tag { margin-left: 6px; font-size: 11px; padding: 0 4px; border: 1px solid var(--line); color: var(--text-2); }
   .vfio { color: var(--accent); font-weight: 600; }
   .use { white-space: normal; color: var(--warn); font-size: 12px; }
-  tr.used td:first-child { box-shadow: inset 3px 0 0 #f0a43a; }
+  tr.used td:first-child { box-shadow: inset 3px 0 0 var(--warn-dot); }
   .foot { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-faint); font-size: 12px; color: var(--text-3); }
   code { font-size: 11.5px; }
 </style>

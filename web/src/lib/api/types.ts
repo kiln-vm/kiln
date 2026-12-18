@@ -181,6 +181,14 @@ export type Cpu = {
   vcpu_nice?: number | null;
 };
 
+/** Who uses which host CPU now (`GET /v1/host/cpus`). */
+export type CpuAllocation = {
+  /** CPUs the host keeps (host.toml's `cpu.reserved`, worked out). */
+  reserved: string;
+  /** VMs that are up, by name. */
+  vms: VmCpus[];
+};
+
 export type CpuBusy = {
   busy: number;
   cpu: number;
@@ -259,6 +267,13 @@ export type DiskStorage = {
 };
 
 export type Display = {
+  /**
+   * Whether the web console may take over keyboard and mouse. Off: the
+   * remote screen only shows the picture, and kilnd drops any input a
+   * viewer sends. Read when a viewer connects, so it applies without a
+   * restart.
+   */
+  input?: boolean;
   /** Initial resolution: `1920x1080`. */
   resolution?: string | null;
   /** A USB tablet, so the remote pointer lines up with the guest's. */
@@ -728,6 +743,11 @@ export type NewDisk = {
   size: string;
 };
 
+/** Body of `POST /v1/vms/{name}/snapshots`. */
+export type NewSnapshot = {
+  label?: string | null;
+};
+
 export type NicModel = 'virtio' | 'e1000e';
 
 export type Note = {
@@ -891,6 +911,23 @@ export type ResolvedIdentity = {
 export type RtcBase = 'auto' | 'utc' | 'localtime';
 
 export type RtcDriftfix = 'auto' | 'slew' | 'none';
+
+/**
+ * A snapshot of a stopped VM: every writable qcow2 disk at that moment
+ * (qcow2 internal snapshots) and a copy of its firmware state (UEFI
+ * variables, TPM).
+ */
+export type Snapshot = {
+  /** When it was taken, in milliseconds since the Unix epoch. */
+  created: number;
+  /** The disk images it covers. */
+  disks: string[];
+  id: string;
+  /** What the user called it. */
+  label?: string | null;
+  /** Images among `disks` that no longer have it (changed outside Kiln). */
+  missing?: string[];
+};
 
 /** A change of state; also what `GET /v1/events` sends. */
 export type StateChange = {
@@ -1057,6 +1094,16 @@ export type VersionInfo = {
 
 export type VgaModel = 'std' | 'virtio' | 'bochs';
 
+export type VmCpus = {
+  placement: Placement;
+  /**
+   * vCPUs per guest core (`cpu.threads`): a guest core's vCPUs move
+   * together.
+   */
+  threads: number;
+  vm: string;
+};
+
 /** One VM configuration file with its parsed form. */
 export type VmDocument = {
   /** Why it is not valid. */
@@ -1121,6 +1168,8 @@ export type VmStatus = {
   /** Where its threads run, while it runs. */
   placement?: Placement | null;
   state: VmState;
+  /** How long QEMU has been running, in seconds. */
+  uptime_secs?: number | null;
   vm: string;
 };
 
@@ -1149,6 +1198,7 @@ export const operations = {
   get_host_config: { method: 'GET', path: '/v1/host/config' },
   put_host_config: { method: 'PUT', path: '/v1/host/config', body: 'application/toml' },
   edit_host_config: { method: 'POST', path: '/v1/host/config/edit', body: 'application/json' },
+  host_cpus: { method: 'GET', path: '/v1/host/cpus' },
   host_status: { method: 'GET', path: '/v1/host/status' },
   event_log: { method: 'GET', path: '/v1/log' },
   plan_text: { method: 'POST', path: '/v1/plan', body: 'application/toml' },
@@ -1167,6 +1217,10 @@ export const operations = {
   reset_vm: { method: 'POST', path: '/v1/vms/{name}/reset' },
   resume_vm: { method: 'POST', path: '/v1/vms/{name}/resume' },
   shutdown_vm: { method: 'POST', path: '/v1/vms/{name}/shutdown' },
+  list_snapshots: { method: 'GET', path: '/v1/vms/{name}/snapshots' },
+  take_snapshot: { method: 'POST', path: '/v1/vms/{name}/snapshots', body: 'application/json' },
+  delete_snapshot: { method: 'DELETE', path: '/v1/vms/{name}/snapshots/{id}' },
+  revert_snapshot: { method: 'POST', path: '/v1/vms/{name}/snapshots/{id}/revert' },
   start_vm: { method: 'POST', path: '/v1/vms/{name}/start' },
   vm_status: { method: 'GET', path: '/v1/vms/{name}/status' },
   stop_vm: { method: 'POST', path: '/v1/vms/{name}/stop' },
@@ -1283,6 +1337,16 @@ export interface Operations {
     query: never;
     body: EditRequest;
     ok: HostConfigEdited;
+  };
+  /**
+   * Who uses which host CPU now: the host's reserved CPUs and, for every VM
+   * that is up, where its vCPUs and other threads run.
+   */
+  host_cpus: {
+    path: never;
+    query: never;
+    body: never;
+    ok: CpuAllocation;
   };
   /**
    * Who the host is and how it is doing now: names, uptime, load, memory,
@@ -1444,6 +1508,41 @@ export interface Operations {
     query: { timeout?: number; };
     body: never;
     ok: StopResult;
+  };
+  /** A stopped VM's snapshots, newest first. */
+  list_snapshots: {
+    path: { name: string; };
+    query: never;
+    body: never;
+    ok: Snapshot[];
+  };
+  /**
+   * Takes a snapshot of a stopped VM: an internal snapshot on every writable
+   * qcow2 disk, and a copy of its UEFI variables and TPM state. The VM does
+   * not start meanwhile.
+   */
+  take_snapshot: {
+    path: { name: string; };
+    query: never;
+    body: NewSnapshot;
+    ok: Snapshot;
+  };
+  /** Deletes a snapshot from the disks and its record. */
+  delete_snapshot: {
+    path: { name: string; id: string; };
+    query: never;
+    body: never;
+    ok: void;
+  };
+  /**
+   * Rolls a stopped VM back to a snapshot: its disks and firmware state.
+   * What was written since is lost; the snapshot stays.
+   */
+  revert_snapshot: {
+    path: { name: string; id: string; };
+    query: never;
+    body: never;
+    ok: Snapshot;
   };
   /**
    * Plans the stored VM and starts it; returns once the guest runs. CPUs are

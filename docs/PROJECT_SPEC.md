@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.5.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–6 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.6.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–9 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -98,7 +98,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   | :--- | :--- | :--- |
   | `--config-dir`（`KILN_CONFIG_DIR`） | `/etc/kiln` | 下有 `vms/` |
   | `--plugins-dir`（`KILN_PLUGINS_DIR`） | `/usr/lib/kiln/plugins` | 已安装的插件，每个一个目录 |
-  | `--state-dir` | `/var/lib/kiln` | 每台虚拟机的持久状态（UEFI 变量、TPM）、配置历史（`history/<名称>/`）、回滚日志 |
+  | `--state-dir` | `/var/lib/kiln` | 每台虚拟机的持久状态（UEFI 变量、TPM）、配置历史（`history/<名称>/`）、快照记录（`snapshots/<名称>/`）、回滚日志 |
   | `--run-dir` | `/run/kiln` | 每台虚拟机的 socket |
   | `--qemu`（`KILN_QEMU`） | `/usr/bin/qemu-system-x86_64` | QEMU 程序；虚拟机配置和 `host.toml` 都没写 `[qemu] binary` 时才用它 |
   | `--swtpm` | `/usr/bin/swtpm` | 软件 TPM 程序 |
@@ -137,6 +137,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `Host` 必须是网关自己的名字：监听地址本身，回环时另加 `127.0.0.1` / `localhost` / `[::1]`，以及 `--allow-host` 指定的名字。
   - 会改状态（非 GET/HEAD/OPTIONS）或要求协议升级、并且依赖 Cookie 认证的请求，必须带同源 `Origin`。
   - 带 `Sec-Fetch-Site: cross-site` 的 `/api/`、`/auth/` 请求一律拒绝。
+- **远程画面**：`/api/v1/vms/{name}/vnc`（`?control=true` 接管键鼠）是 WebSocket（子协议 `binary`）。网关先向 kilnd 的同名接口发起 `Upgrade: kiln-vnc`，kilnd 拒绝时把它的错误原样返回；成功后只在两边搬字节，过滤全在 kilnd。
 - **转发**：`/api/<路径>` 转发为 kilnd 的 `/<路径>`。转发时去掉逐跳头以及 `Cookie`、`Authorization`，`Host` 改为 `kilnd`，请求体上限 1 MiB。kilnd 不可达时返回 502（`daemon_unavailable`）。
 - **网页**：
   - 编译时嵌入 `web/dist`；该目录不存在时，使用自带的临时页面（`builtin/`），可以登录并查看守护进程状态。
@@ -151,6 +152,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `host`：宿主机信息摘要（CPU 与 L3 域、内存、KVM、IOMMU、PCI、USB、固件）；`host --advice`：内核参数和 BIOS 的检查与建议值；
   - `vm list`（带运行状态）、`vm show <名称>`、`vm apply <文件>`（名称取自文件）；
   - `vm start <名称>`、`vm shutdown <名称> [--timeout 秒]`、`vm stop <名称>`、`vm reset|pause|resume <名称>`、`vm status [<名称>]`、`vm adjust <名称> [--pin …] [--emulator-cpus …] [--iothread-cpus …] [--nice …] [--isolate-host on|off] [--migrate-irqs on|off] [--performance on|off] [--halt-poll-ns …] [--save]`；
+  - `vm snapshot list|create|revert|delete <名称> [<id>] [--label 名称]`：关机状态的快照。
   - `usb list <虚拟机>`、`usb attach <虚拟机> <厂商:产品>` 或 `usb attach <虚拟机> --bus <总线> --addr <地址>`、`usb detach <虚拟机> <设备 ID>`：只对这次运行生效；
   - `events`：持续输出所有虚拟机的状态变化，直到被中断；
   - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；插件新增或修改的参数和宿主机改动单独标出；计划有错误时退出码为 2；
@@ -166,6 +168,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/version` | `{"name":"kilnd","version":…,"api_version":"v1"}` |
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
 | `GET /v1/host` | 宿主机信息（`HostInfo`） |
+| `GET /v1/host/cpus` | 现在的 CPU 分配（`CpuAllocation`）：宿主机保留的 CPU，以及每台运行中虚拟机的 `cpu.threads` 和线程位置 |
 | `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告，并指向 [HOST_TSC.md](HOST_TSC.md)。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
 | `GET /v1/host/status` | 宿主机现在的状态（`HostStatus`）：主机名、DMI 厂商和型号（`product_version` 像型号名时用它，否则用 `product_name`；跳过 `To Be Filled By O.E.M.` 这类占位值）、BIOS 版本、os-release 的 `PRETTY_NAME`、运行时间、负载、内存总量和可用量、QEMU 版本（虚拟机默认用的那个 QEMU 的 `--version` 第一行，每个可执行文件只问一次）。随时会变，计划不用它 |
 | `GET /v1/host/changes` | 正在生效的宿主机改动，来自回滚日志，按所有者分组（`HostChangeGroup`）：虚拟机自己的（VFIO）在前，共用的（`_isolate`、`_irqs`、`_governor`、`_kvm-<参数>`）在后，各带需要它的虚拟机和每一步的对象、原值、现值 |
@@ -175,6 +178,10 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `PUT /v1/vms/{name}?create=<bool>&revision=<版本>` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存。`create=true` 时只新建，同名已存在 409 `vm_exists`；带 `revision` 时只在文件仍是这个版本时保存，否则 409 `config_changed`。被替换的旧版本存进历史 |
 | `DELETE /v1/vms/{name}` | 删除已停止的虚拟机的配置，返回 204；配置文件存进历史。没停止 409 `vm_running`，不存在 404 |
 | `GET /v1/vms/{name}/history` | 配置历史（`ConfigVersion`：`id`、被替换的时间、大小），新的在前；删除了的虚拟机也能查 |
+| `GET /v1/vms/{name}/snapshots` | 快照（`Snapshot`：`id`、`label`、拍摄时间、涵盖的磁盘、`missing` 已经没有这个快照的磁盘），新的在前 |
+| `POST /v1/vms/{name}/snapshots` | 拍快照，请求体 `{"label": "…"}`（可省略，最长 80 字）。只能在关机时拍：每块可写的 qcow2 磁盘用 `qemu-img snapshot -c kiln-<id>` 拍内部快照，再复制 `<state_dir>/vms/<名称>/`（UEFI 变量、TPM 状态）。有不是 qcow2 的可写磁盘（raw、块设备）时 422 `snapshot_unsupported`，什么也不做；中途失败时删掉已拍的。拍的时候虚拟机不能启动（启动返回 409 `vm_busy`）。成功 201 |
+| `POST /v1/vms/{name}/snapshots/{id}/revert` | 回滚：先确认每块磁盘都还有这个快照，再逐块 `qemu-img snapshot -a`，然后换回保存的固件状态；之后写入的内容丢失，快照保留。虚拟机不在关机状态时 409 `vm_busy` |
+| `DELETE /v1/vms/{name}/snapshots/{id}` | 从磁盘里删掉快照（`qemu-img snapshot -d`）和它的记录；成功 204 |
 | `GET /v1/vms/{name}/history/{id}` | 一份历史版本的原文（`ConfigVersionText`）；没有 404 |
 | `GET /v1/host/config` | `host.toml` 的原文、`revision`、解析结果（`HostConfigDocument`），以及 kilnd 的 `--qemu`；文件不存在时 `exists` 为 false，原文是 `schema = 1` |
 | `PUT /v1/host/config?revision=<修订号>` | 请求体是 TOML 原文，检查通过后原样保存（注释保留，原子写入，权限 644）；有错时 422，不保存；文件在 `revision` 之后被改过时 409 `config_changed`。运行中的虚拟机不受影响，之后生成的计划按新设置 |
@@ -185,8 +192,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `POST /v1/edit` | 请求体 `{"text", "edits": [{"path": ["cpu", "cores"], "value": 4}, …]}`：在原文上按字段改，保留注释，并解析结果。`path` 由键和位置组成（`["disk", 0, "path"]`，位置等于长度时追加），`value` 为空或 `null` 时删除；对象写成段落，对象数组写成 `[[…]]`。返回 `{"text", "spec", "issues"}`，什么也不保存。原文不是 TOML 或路径对不上时 422 |
 | `GET /v1/vms/{name}/plan` | 已保存配置的启动计划（插件已执行） |
 | `POST /v1/plan` | 请求体为 TOML，返回未保存配置的计划，用于预览修改 |
-| `GET /v1/vms/{name}/status` | 运行状态；运行时另有 QEMU 进程号和 CPU 位置（`VmStatus`）；配置不存在时 404 |
-| `POST /v1/vms/{name}/start` | 在这一刻按其他虚拟机的占用生成计划并启动，客户机运行后返回 `VmStatus`。计划分到的 CPU 在启动前被别的虚拟机占走时，重新生成计划再试，最多 3 次。已在运行 409 `already_running`；CPU 一直被占 409 `cpu_clash`；计划有错误或含宿主机改动 422 `not_startable`；QEMU 或辅助进程启动失败 500 `start_failed` |
+| `GET /v1/vms/{name}/status` | 运行状态；运行时另有 QEMU 进程号、CPU 位置和运行时长（`VmStatus`）；配置不存在时 404 |
+| `POST /v1/vms/{name}/start` | 在这一刻按其他虚拟机的占用生成计划并启动，客户机运行后返回 `VmStatus`。计划分到的 CPU 在启动前被别的虚拟机占走时，重新生成计划再试，最多 3 次。已在运行 409 `already_running`；CPU 一直被占 409 `cpu_clash`；计划有错误，或计划含宿主机改动而 kilnd 不是以 root 运行（启动前就拒绝，宿主机不动）422 `not_startable`；正在拍快照或回滚 409 `vm_busy`；QEMU 或辅助进程启动失败 500 `start_failed` |
 | `POST /v1/vms/{name}/shutdown?timeout=<秒>` | 按电源键，等客户机自己关机，超时后强制停止；不写 `timeout` 时用 `host.toml` 的 `[shutdown] timeout`。返回 `{"vm","how"}`，`how` 为 `graceful` 或 `forced` |
 | `POST /v1/vms/{name}/stop` | 立即停止 QEMU，返回同上 |
 | `POST /v1/vms/{name}/reset`、`/pause`、`/resume` | 重置、暂停、继续；暂停和继续等 QEMU 确认（最多 5 秒）后返回 `VmStatus` |
@@ -194,6 +201,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/vms/{name}/usb` | 已接入的 USB 设备 |
 | `POST /v1/vms/{name}/usb` | JSON 请求体：`{"bus","addr"}` 或 `{"vendor","product"}`，二选一，否则 400 `bad_usb_request`。宿主机上没有该设备 404 `usb_not_found`；同一 ID 有多个设备 409 `usb_ambiguous`（列出各自的总线和地址）；已接入 409 `usb_attached`。返回接入的设备 |
 | `DELETE /v1/vms/{name}/usb/{id}` | 移除并等设备消失，返回剩下的设备；没有这个 ID 404 `usb_not_found` |
+| `GET /v1/vms/{name}/vnc?control=<bool>` | 远程画面：带 `Connection: upgrade`、`Upgrade: kiln-vnc` 请求，`101` 之后这条连接就是这台虚拟机的 VNC（RFB）。QEMU 发来的原样转给看的人；看的人发来的逐条解析：画面相关的放行，键盘、鼠标、剪贴板、改分辨率只在 `control=true` 时放行，`control` 要求保存的配置里 `display.input = true`（否则 403 `input_disabled`）；xvp 电源消息一律丢掉；不认识的消息直接断开。没有运行 409 `vm_not_running`，`display.type = "none"` 时 409 `no_display`，不是升级请求 400 `upgrade_required`。接管和结束记进事件 |
 | `GET /v1/stats` | 内存里保留的监控采样（`StatsHistory`，最近 10 分钟、300 个，旧的在前）。每 2 秒一个 `StatsSample`：宿主机每个在线 CPU 的忙碌比例（`/proc/stat`）、当前时钟源；每台运行中的虚拟机每个 vCPU 的忙碌比例和等待比例（vCPU 线程的 `schedstat`：在 CPU 上的时间、准备好却等 CPU 的时间，即宿主机侧的 steal）、最后跑在哪个 CPU（`stat` 第 39 项）、每秒 VM exit 次数（QMP `query-stats` 的 KVM 计数：全部、HLT、端口 IO、MMIO、宿主机中断），QEMU 其他线程的 CPU 时间。全部从宿主机这边读，不碰客户机。提示按过去 30 秒（至少 10 秒）判断：vCPU 平均忙碌 ≥ 90%（`vcpu.saturated`）、某个 vCPU 平均等待 ≥ 5%（`vcpu.waiting`）、VM exit 平均每秒 ≥ 20 万次（`vm.exits_high`，说出最多的原因）、宿主机时钟源不是 tsc（`host.clocksource`） |
 | `GET /v1/events` | Server-Sent Events：先为每台没停止的虚拟机发一条，然后每次状态变化发一条，事件名 `state`，数据 `{"vm","state"}`；事件记录的新条目以事件名 `log` 发送，数据是 `LogEntry`；监控采样每 2 秒以事件名 `stats` 发送，数据是 `StatsSample`（只关心状态的客户端跳过后两种，`kiln-client` 就是这样）；kilnd 退出时结束 |
 
@@ -292,6 +300,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `/etc/kiln/vms/<名称>.toml` | 虚拟机配置 |
 | `/usr/lib/kiln/plugins/<名称>/` | 已安装的计划插件（`plugin.toml`、入口程序、`assets/`） |
 | `/var/lib/kiln/vms/<名称>/` | 每台虚拟机的 UEFI 变量文件、TPM 状态（计划里列出，M2 起创建） |
+| `/var/lib/kiln/snapshots/<名称>/<id>/` | 快照记录：`meta.json` 和拍快照时的固件状态副本（`state/`）；磁盘数据在镜像自己的内部快照里 |
 | `/run/kiln/vms/<名称>/` | 每台虚拟机的 QMP、VNC、swtpm socket（同上） |
 | `~/.config/kiln/gateway-token` | 网关令牌（600） |
 | `packaging/systemd/kilnd.socket` / `kilnd.service` | 系统单元，由 socket 激活；`KillMode=process`、`TimeoutStopSec=10min` |
@@ -343,5 +352,5 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 11. 尚未实现
 
-- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。宿主机设置页（`host.toml`：默认 QEMU、保留的核、关机等待），配置编辑（表单和 TOML 原文，保存前看改动和启动计划）、配置历史（对比、恢复）、新建虚拟机（从空白或复制一台，可以顺便建 qcow2 系统盘）、删除虚拟机；对象树每一项都有图标，虚拟机按客户机系统显示。宿主机和虚拟机的「监控」标签页（忙碌热图、趋势线、VM exit、提示）。还没有：远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
+- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。宿主机设置页（`host.toml`：默认 QEMU、保留的核、关机等待），配置编辑（表单和 TOML 原文，保存前看改动和启动计划）、配置历史（对比、恢复）、新建虚拟机（从空白或复制一台，可以顺便建 qcow2 系统盘）、删除虚拟机；对象树每一项都有图标，虚拟机按客户机系统显示。宿主机和虚拟机的「监控」标签页（忙碌热图、趋势线、VM exit、提示）；虚拟机的「画面」标签页（noVNC，默认只看，配置允许时可接管键鼠）；宿主机「CPU 分配」标签页（按物理核显示占用，拖动 vCPU 改绑核）；顶栏搜索。深色主题（跟随系统或手动切换）；虚拟机「快照」标签页（拍、回滚、删除）。
 - 许可证尚未确定。

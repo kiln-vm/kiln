@@ -186,7 +186,7 @@
   .short { width: 220px; }
   .tiny { width: 90px; }
   .seg { display: inline-flex; border: 1px solid var(--button-line); width: max-content; }
-  .seg button { height: 26px; padding: 0 16px; border: 0; border-right: 1px solid var(--button-line); background: #fff; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .seg button { height: 26px; padding: 0 16px; border: 0; border-right: 1px solid var(--button-line); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
   .seg button:last-child { border-right: 0; }
   .seg button.on { background: var(--select); font-weight: 600; }
   .toml { width: 100%; min-height: 360px; padding: 10px 12px; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.55; resize: vertical; }

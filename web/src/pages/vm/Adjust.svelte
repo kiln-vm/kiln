@@ -150,6 +150,6 @@
   .checks label { display: inline-flex; align-items: center; gap: 6px; }
   .actions { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; justify-content: flex-end; border-top: 1px solid var(--line-faint); padding-top: 10px; }
   .actions .muted { margin-right: auto; font-size: 12px; }
-  .result { margin: 0 12px 12px; padding: 8px 10px; border: 1px solid #b6d4b9; background: #eef7ef; font-size: 12.5px; }
+  .result { margin: 0 12px 12px; padding: 8px 10px; border: 1px solid var(--ok-line); background: var(--ok-soft); font-size: 12.5px; }
   .result.bad { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad); }
 </style>

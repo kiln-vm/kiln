@@ -4,7 +4,7 @@
   import type { HostAdvice, HostChangeGroup, HostInfo, HostStatus, VmDocument, VmStatus } from '../lib/api/types';
   import { live } from '../lib/live.svelte';
   import PageHead from '../lib/ui/PageHead.svelte';
-  import Pending from '../lib/ui/Pending.svelte';
+  import Cpus from './host/Cpus.svelte';
   import Changes from './host/Changes.svelte';
   import Devices from './host/Devices.svelte';
   import Events from './host/Events.svelte';
@@ -102,7 +102,7 @@
 {:else if shown === 'monitor'}
   <Monitor {host} />
 {:else if shown === 'cpus'}
-  <Pending what="CPU 分配" step={8} />
+  <Cpus {host} {running} />
 {:else}
   <div class="pad"><section class="panel"><h2>找不到这一页</h2></section></div>
 {/if}

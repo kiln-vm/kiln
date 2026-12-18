@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use advice::{HostAdvice, advise};
-pub use placement::{PinMode, Placement};
+pub use placement::{PinMode, Placement, host_reserved};
 pub use plugin::{
     FORBIDDEN_FLAGS, PATH_FLAGS, PATH_KEYS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput,
     SchemaSide, merge_plugin_output, plugin_json_schema,

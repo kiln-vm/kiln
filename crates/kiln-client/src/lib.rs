@@ -32,6 +32,9 @@ pub enum Error {
     Api { status: StatusCode, body: ApiError },
     #[error("「{0}」is not a VM name")]
     InvalidName(String),
+    /// A snapshot or device ID that cannot be one.
+    #[error("「{0}」is not a valid ID")]
+    InvalidId(String),
     #[error("kilnd answered {status} with an unreadable body")]
     Status { status: StatusCode },
     #[error("could not decode kilnd's answer: {0}")]
@@ -92,13 +95,36 @@ impl Client {
         let (mut sender, conn) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(async move {
-            if let Err(e) = conn.await {
+            if let Err(e) = conn.with_upgrades().await {
                 log_connection_error(&e);
             }
         });
         req.headers_mut()
             .insert(HOST, HeaderValue::from_static(DAEMON_HOST));
         Ok(sender.send_request(req).await?)
+    }
+
+    /// `GET path` asking to switch to `protocol` (`Upgrade:`); after kilnd
+    /// agrees, the returned stream carries that protocol. Any other answer
+    /// becomes an error, [`Error::Api`] when kilnd explained it.
+    pub async fn upgrade(
+        &self,
+        path: &str,
+        protocol: &str,
+    ) -> Result<TokioIo<hyper::upgrade::Upgraded>, Error> {
+        let req = Request::get(path)
+            .header(hyper::header::CONNECTION, "upgrade")
+            .header(hyper::header::UPGRADE, protocol)
+            .body(Empty::<Bytes>::new())?;
+        let resp = self.send(req).await?;
+        if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
+            let status = resp.status();
+            return match Self::decode::<serde_json::Value>(resp).await {
+                Err(e) => Err(e),
+                Ok(_) => Err(Error::Status { status }),
+            };
+        }
+        Ok(TokioIo::new(hyper::upgrade::on(resp).await?))
     }
 
     /// `GET path`, decoding a JSON answer; non-2xx answers become [`Error::Api`].
@@ -130,6 +156,10 @@ impl Client {
                 Ok(body) => Error::Api { status, body },
                 Err(_) => Error::Status { status },
             });
+        }
+        // 204 and the like: nothing, read as JSON null (fits `()`).
+        if body.is_empty() {
+            return Ok(serde_json::from_slice(b"null")?);
         }
         Ok(serde_json::from_slice(&body)?)
     }
@@ -304,12 +334,56 @@ impl Client {
         .await
     }
 
+    /// A VM's snapshots, newest first.
+    pub async fn snapshots(&self, name: &str) -> Result<Vec<kiln_api::Snapshot>, Error> {
+        self.get_json(&format!("/v1/vms/{}/snapshots", checked(name)?))
+            .await
+    }
+
+    /// Takes a snapshot of a stopped VM.
+    pub async fn take_snapshot(
+        &self,
+        name: &str,
+        label: Option<String>,
+    ) -> Result<kiln_api::Snapshot, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/snapshots", checked(name)?),
+            Some(&kiln_api::NewSnapshot { label }),
+        )
+        .await
+    }
+
+    /// Rolls a stopped VM back to snapshot `id`.
+    pub async fn revert_snapshot(&self, name: &str, id: &str) -> Result<kiln_api::Snapshot, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!(
+                "/v1/vms/{}/snapshots/{}/revert",
+                checked(name)?,
+                snapshot_id(id)?
+            ),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// Deletes snapshot `id`.
+    pub async fn delete_snapshot(&self, name: &str, id: &str) -> Result<(), Error> {
+        self.send_json(
+            hyper::Method::DELETE,
+            &format!("/v1/vms/{}/snapshots/{}", checked(name)?, snapshot_id(id)?),
+            None::<&()>,
+        )
+        .await
+    }
+
     /// Unplugs USB device `id`; returns the devices left.
     pub async fn usb_detach(&self, name: &str, id: &str) -> Result<Vec<UsbAttached>, Error> {
         // Device IDs go into the URL path too.
         let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         if id.is_empty() || !id.chars().all(safe) {
-            return Err(Error::InvalidName(id.to_string()));
+            return Err(Error::InvalidId(id.to_string()));
         }
         self.send_json(
             hyper::Method::DELETE,
@@ -386,6 +460,14 @@ fn parse_event(block: &str) -> Option<Result<StateChange, Error>> {
 }
 
 /// VM names go into the URL path, so only valid names are sent.
+/// Snapshot ids are digits; anything else never reaches the URL.
+fn snapshot_id(id: &str) -> Result<&str, Error> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::InvalidId(id.to_string()));
+    }
+    Ok(id)
+}
+
 fn checked(name: &str) -> Result<&str, Error> {
     if kiln_api::valid_vm_name(name) {
         Ok(name)

@@ -12,6 +12,8 @@ axum.workspace = true
 futures-util.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+hyper.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
 kiln-api.workspace = true
 kiln-exec.workspace = true
 kiln-hostinfo.workspace = true

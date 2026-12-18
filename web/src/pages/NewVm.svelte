@@ -248,7 +248,7 @@
   .wide { width: 100%; max-width: 640px; }
   .check { display: inline-flex; gap: 6px; align-items: center; color: var(--text) !important; }
   .seg { display: inline-flex; border: 1px solid var(--button-line); width: max-content; }
-  .seg button { height: 26px; padding: 0 16px; border: 0; border-right: 1px solid var(--button-line); background: #fff; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .seg button { height: 26px; padding: 0 16px; border: 0; border-right: 1px solid var(--button-line); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
   .seg button:last-child { border-right: 0; }
   .seg button.on { background: var(--select); font-weight: 600; }
   .copy { margin: 0; padding: 0 12px 14px; font-size: 12.5px; line-height: 1.6; }
