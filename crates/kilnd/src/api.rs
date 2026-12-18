@@ -17,8 +17,8 @@ use kiln_api::{
     API_VERSION, AdjustRequest, Adjusted, ApiError, ConfigVersion, ConfigVersionText, CreatedDisk,
     DiskStorage, EditRequest, EditedText, Health, HealthStatus, HostChangeGroup,
     HostConfigDocument, HostConfigEdited, HostInfo, HostStatus, LogEntry, NewDisk, Peer, Plan,
-    QemuCheck, StateChange, StopResult, UsbAttachRequest, UsbAttached, VersionInfo, VmDocument,
-    VmState, VmStatus, VmSummary,
+    QemuCheck, StateChange, StatsHistory, StopResult, UsbAttachRequest, UsbAttached, VersionInfo,
+    VmDocument, VmState, VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
@@ -35,7 +35,7 @@ use crate::vms::{self, StoreError};
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
     paths(
-        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, vm_plan, plan_text,
+        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, stats_history, vm_plan, plan_text,
         vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
         list_usb, attach_usb, detach_usb, events
     ),
@@ -83,6 +83,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/host/config", get(get_host_config).put(put_host_config))
         .route("/v1/host/config/edit", post(edit_host_config))
         .route("/v1/qemu", get(check_qemu))
+        .route("/v1/stats", get(stats_history))
         .route("/v1/vms/{name}/plan", get(vm_plan))
         .route("/v1/plan", post(plan_text))
         .route("/v1/vms/{name}/status", get(vm_status))
@@ -1097,10 +1098,22 @@ async fn detach_usb(
     }
 }
 
+/// The monitoring samples kept in memory: every 2 seconds, how busy each
+/// host CPU was and, per running VM, each vCPU's run time, its wait for a
+/// host CPU (host-side steal) and its VM exits, with hints about what looks
+/// wrong over the last 30 seconds. New samples come as `stats` events on
+/// `GET /v1/events`.
+#[utoipa::path(get, path = "/v1/stats", tag = "machines",
+    responses((status = 200, description = "The last 10 minutes, oldest first", body = StatsHistory)))]
+async fn stats_history(State(d): State<Arc<Daemon>>) -> Json<StatsHistory> {
+    Json(d.stats.history())
+}
+
 /// State changes as Server-Sent Events: first one `state` event for every
 /// VM that is not stopped, then each change as it happens. New entries of
-/// the event log come as `log` events with a `LogEntry`; clients that only
-/// want states skip them.
+/// the event log come as `log` events with a `LogEntry`, and monitoring
+/// samples as `stats` events with a `StatsSample`; clients that only want
+/// states skip them.
 #[utoipa::path(get, path = "/v1/events", tag = "machines",
     responses((status = 200, description = "`event: state` with a StateChange as data",
         content_type = "text/event-stream", body = StateChange)))]
@@ -1110,11 +1123,12 @@ async fn events(
     // Subscribe before taking the snapshot, so no change falls in between.
     let rx = d.machines.subscribe();
     let logs = d.machines.log().subscribe();
+    let stats = d.stats.subscribe();
     let initial: VecDeque<StateChange> = d.machines.list().into();
     let closing = d.machines.closing();
     let stream = futures_util::stream::unfold(
-        (initial, rx, logs, closing),
-        |(mut initial, mut rx, mut logs, mut closing)| async move {
+        (initial, rx, logs, stats, closing),
+        |(mut initial, mut rx, mut logs, mut stats, mut closing)| async move {
             use tokio::sync::broadcast::error::RecvError;
             let event = match initial.pop_front() {
                 Some(c) => state_event(&c),
@@ -1133,11 +1147,19 @@ async fn events(
                             Err(RecvError::Lagged(_)) => {}
                             Err(RecvError::Closed) => return None,
                         },
+                        got = stats.recv() => match got {
+                            Ok(s) => break Event::default()
+                                .event("stats")
+                                .json_data(&s)
+                                .expect("a sample serializes"),
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return None,
+                        },
                         _ = closing.wait_for(|c| *c) => return None,
                     }
                 },
             };
-            Some((Ok(event), (initial, rx, logs, closing)))
+            Some((Ok(event), (initial, rx, logs, stats, closing)))
         },
     );
     Sse::new(stream).keep_alive(KeepAlive::default())

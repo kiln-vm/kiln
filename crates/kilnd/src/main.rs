@@ -130,6 +130,7 @@ fn main() -> anyhow::Result<()> {
                 std::path::Path::new(&args.state_dir).join("journal"),
             ),
         )),
+        stats: std::sync::Arc::default(),
     };
 
     let (std_listener, origin) = match activated {

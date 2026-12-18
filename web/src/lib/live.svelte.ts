@@ -2,7 +2,7 @@
 // `GET /v1/events`), the daemon's identity, and whether it is reachable.
 
 import { ApiError, call, loggedIn } from './api/client';
-import type { LogEntry, Peer, VersionInfo, VmState, VmSummary } from './api/types';
+import type { LogEntry, Peer, StatsSample, VersionInfo, VmState, VmSummary } from './api/types';
 
 export type Link = 'connecting' | 'up' | 'down';
 
@@ -17,6 +17,10 @@ class Live {
   loggedOut = $state(false);
   /** kilnd's event log, oldest first, kept up to date by the event stream. */
   log: LogEntry[] = $state([]);
+  /** Monitoring samples, oldest first: the last 10 minutes. */
+  stats: StatsSample[] = $state.raw([]);
+  /** Milliseconds between samples. */
+  statsInterval = $state(2000);
 
   #events: EventSource | null = null;
 
@@ -30,6 +34,18 @@ class Live {
   stop(): void {
     this.#events?.close();
     this.#events = null;
+  }
+
+  async #loadStats(): Promise<void> {
+    try {
+      const h = await call('stats_history');
+      this.statsInterval = h.interval_ms;
+      // Keep samples that arrived on the stream meanwhile.
+      const last = h.samples.at(-1)?.time ?? 0;
+      this.stats = [...h.samples, ...this.stats.filter((s) => s.time > last)].slice(-STATS_KEPT);
+    } catch {
+      // The stream fills it in.
+    }
   }
 
   async refresh(): Promise<void> {
@@ -74,6 +90,7 @@ class Live {
       this.link = 'up';
       // Changes made while the stream was down are not replayed.
       void this.refresh();
+      void this.#loadStats();
     });
     es.addEventListener('state', (e) => {
       const { vm, state } = JSON.parse((e as MessageEvent<string>).data) as { vm: string; state: VmState };
@@ -87,6 +104,10 @@ class Live {
       this.#merge([entry]);
       // A configuration was created, saved or deleted: the list may differ.
       if (entry.message.startsWith('配置：')) void this.refresh();
+    });
+    es.addEventListener('stats', (e) => {
+      const s = JSON.parse((e as MessageEvent<string>).data) as StatsSample;
+      this.stats = [...this.stats, s].slice(-STATS_KEPT);
     });
     es.addEventListener('error', () => {
       this.link = 'down';
@@ -114,6 +135,7 @@ class Live {
 }
 
 const LOG_KEPT = 500;
+const STATS_KEPT = 300;
 
 export const live = new Live();
 

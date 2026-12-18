@@ -74,6 +74,15 @@ impl Machine {
         self.qmp.vcpus().await.map_err(|e| e.to_string())
     }
 
+    /// KVM's per-vCPU counters, keyed by the vCPU's QOM path.
+    pub async fn vcpu_stats(
+        &self,
+        names: &[&str],
+    ) -> Result<std::collections::HashMap<String, std::collections::HashMap<String, u64>>, String>
+    {
+        self.qmp.vcpu_stats(names).await.map_err(|e| e.to_string())
+    }
+
     /// The IO threads and their host threads.
     pub async fn iothreads(&self) -> Result<Vec<kiln_qmp::IoThread>, String> {
         self.qmp.iothreads().await.map_err(|e| e.to_string())

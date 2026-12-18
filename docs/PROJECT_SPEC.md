@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.4.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–5 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.5.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–6 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -194,7 +194,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/vms/{name}/usb` | 已接入的 USB 设备 |
 | `POST /v1/vms/{name}/usb` | JSON 请求体：`{"bus","addr"}` 或 `{"vendor","product"}`，二选一，否则 400 `bad_usb_request`。宿主机上没有该设备 404 `usb_not_found`；同一 ID 有多个设备 409 `usb_ambiguous`（列出各自的总线和地址）；已接入 409 `usb_attached`。返回接入的设备 |
 | `DELETE /v1/vms/{name}/usb/{id}` | 移除并等设备消失，返回剩下的设备；没有这个 ID 404 `usb_not_found` |
-| `GET /v1/events` | Server-Sent Events：先为每台没停止的虚拟机发一条，然后每次状态变化发一条，事件名 `state`，数据 `{"vm","state"}`；事件记录的新条目以事件名 `log` 发送，数据是 `LogEntry`（只关心状态的客户端跳过它，`kiln-client` 就是这样）；kilnd 退出时结束 |
+| `GET /v1/stats` | 内存里保留的监控采样（`StatsHistory`，最近 10 分钟、300 个，旧的在前）。每 2 秒一个 `StatsSample`：宿主机每个在线 CPU 的忙碌比例（`/proc/stat`）、当前时钟源；每台运行中的虚拟机每个 vCPU 的忙碌比例和等待比例（vCPU 线程的 `schedstat`：在 CPU 上的时间、准备好却等 CPU 的时间，即宿主机侧的 steal）、最后跑在哪个 CPU（`stat` 第 39 项）、每秒 VM exit 次数（QMP `query-stats` 的 KVM 计数：全部、HLT、端口 IO、MMIO、宿主机中断），QEMU 其他线程的 CPU 时间。全部从宿主机这边读，不碰客户机。提示按过去 30 秒（至少 10 秒）判断：vCPU 平均忙碌 ≥ 90%（`vcpu.saturated`）、某个 vCPU 平均等待 ≥ 5%（`vcpu.waiting`）、VM exit 平均每秒 ≥ 20 万次（`vm.exits_high`，说出最多的原因）、宿主机时钟源不是 tsc（`host.clocksource`） |
+| `GET /v1/events` | Server-Sent Events：先为每台没停止的虚拟机发一条，然后每次状态变化发一条，事件名 `state`，数据 `{"vm","state"}`；事件记录的新条目以事件名 `log` 发送，数据是 `LogEntry`；监控采样每 2 秒以事件名 `stats` 发送，数据是 `StatsSample`（只关心状态的客户端跳过后两种，`kiln-client` 就是这样）；kilnd 退出时结束 |
 
 - 对没有在运行的虚拟机做电源操作或 USB 操作：409 `vm_not_running`。
 | 其他路径 | 404 `{"code":"not_found","message":…}` |
@@ -342,5 +343,5 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 11. 尚未实现
 
-- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。宿主机设置页（`host.toml`：默认 QEMU、保留的核、关机等待），配置编辑（表单和 TOML 原文，保存前看改动和启动计划）、配置历史（对比、恢复）、新建虚拟机（从空白或复制一台，可以顺便建 qcow2 系统盘）、删除虚拟机；对象树每一项都有图标，虚拟机按客户机系统显示。还没有：监控图表、远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
+- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。宿主机设置页（`host.toml`：默认 QEMU、保留的核、关机等待），配置编辑（表单和 TOML 原文，保存前看改动和启动计划）、配置历史（对比、恢复）、新建虚拟机（从空白或复制一台，可以顺便建 qcow2 系统盘）、删除虚拟机；对象树每一项都有图标，虚拟机按客户机系统显示。宿主机和虚拟机的「监控」标签页（忙碌热图、趋势线、VM exit、提示）。还没有：远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
 - 许可证尚未确定。

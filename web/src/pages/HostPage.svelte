@@ -8,6 +8,7 @@
   import Changes from './host/Changes.svelte';
   import Devices from './host/Devices.svelte';
   import Events from './host/Events.svelte';
+  import Monitor from './host/Monitor.svelte';
   import Summary from './host/Summary.svelte';
 
   let { tab, hardware }: { tab: string; hardware?: 'pci' | 'usb' } = $props();
@@ -99,7 +100,7 @@
 {:else if shown === 'events'}
   <Events />
 {:else if shown === 'monitor'}
-  <Pending what="监控" step={6} />
+  <Monitor {host} />
 {:else if shown === 'cpus'}
   <Pending what="CPU 分配" step={8} />
 {:else}

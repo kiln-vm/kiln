@@ -225,6 +225,20 @@ impl Machines {
         }
     }
 
+    /// Every VM that is up (started, running or paused).
+    pub fn up(&self) -> Vec<Arc<Machine>> {
+        let slots = self.slots.lock().unwrap();
+        let mut all: Vec<_> = slots
+            .values()
+            .filter_map(|s| match s {
+                Slot::Up(m) => Some(m.clone()),
+                Slot::Starting(_) => None,
+            })
+            .collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all
+    }
+
     /// Names and states of every VM that is not stopped.
     pub fn list(&self) -> Vec<StateChange> {
         let slots = self.slots.lock().unwrap();

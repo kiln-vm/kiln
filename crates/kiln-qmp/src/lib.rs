@@ -234,6 +234,43 @@ impl Qmp {
     }
 
     /// The IO threads (`-object iothread`), by ID.
+    /// KVM's counters for each vCPU (`query-stats`), keyed by the vCPU's
+    /// QOM path. Only plain counters among `names` are kept.
+    pub async fn vcpu_stats(
+        &self,
+        names: &[&str],
+    ) -> Result<HashMap<String, HashMap<String, u64>>> {
+        let reply = self
+            .execute(
+                "query-stats",
+                Some(serde_json::json!({
+                    "target": "vcpu",
+                    "providers": [{ "provider": "kvm", "names": names }],
+                })),
+            )
+            .await?;
+        let mut out = HashMap::new();
+        for item in reply.as_array().into_iter().flatten() {
+            let Some(path) = item.get("qom-path").and_then(Value::as_str) else {
+                continue;
+            };
+            let counters = item
+                .get("stats")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| {
+                    Some((
+                        s.get("name")?.as_str()?.to_string(),
+                        s.get("value")?.as_u64()?,
+                    ))
+                })
+                .collect();
+            out.insert(path.to_string(), counters);
+        }
+        Ok(out)
+    }
+
     pub async fn iothreads(&self) -> Result<Vec<IoThread>> {
         let v = self.execute("query-iothreads", None).await?;
         let mut threads: Vec<IoThread> = parse(v, "query-iothreads")?;

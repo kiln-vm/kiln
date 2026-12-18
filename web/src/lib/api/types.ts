@@ -181,6 +181,11 @@ export type Cpu = {
   vcpu_nice?: number | null;
 };
 
+export type CpuBusy = {
+  busy: number;
+  cpu: number;
+};
+
 export type CpuInfo = {
   cpus: LogicalCpu[];
   /** The CPU flags Kiln's decisions depend on (see [`INTERESTING_FLAGS`]). */
@@ -282,6 +287,19 @@ export type EditedText = {
   /** The parsed configuration, when valid. */
   spec?: VmSpec | null;
   text: string;
+};
+
+/** VM exits per second, by reason (KVM's counters). */
+export type ExitRates = {
+  /** The guest went idle (HLT). */
+  halt: number;
+  /** Port IO. */
+  io: number;
+  /** Host interrupts arriving while the guest ran. */
+  irq: number;
+  /** Memory-mapped IO. */
+  mmio: number;
+  total: number;
 };
 
 export type Firmware = {
@@ -500,6 +518,14 @@ export type HostQemu = {
    * wins over it; without either, kilnd's `--qemu` is used.
    */
   binary?: string | null;
+};
+
+export type HostSample = {
+  /** The kernel's clock source now, such as `tsc` or `hpet`. */
+  clocksource?: string | null;
+  /** How busy each online CPU was, 0–100 (%). */
+  cpus: CpuBusy[];
+  hints?: StatsHint[];
 };
 
 /** What happens to running VMs when the host shuts down. */
@@ -872,6 +898,33 @@ export type StateChange = {
   vm: string;
 };
 
+export type StatsHint = {
+  /** Stable identifier, e.g. `vcpu.saturated`. */
+  code: string;
+  level: Level;
+  message: string;
+};
+
+/** The samples kept in memory (the last 10 minutes). */
+export type StatsHistory = {
+  interval_ms: number;
+  samples: StatsSample[];
+};
+
+/**
+ * What the sampler measured over one interval (`GET /v1/stats`, and the
+ * `stats` events of `GET /v1/events`).
+ */
+export type StatsSample = {
+  host: HostSample;
+  /** Length of the interval in milliseconds. */
+  interval_ms: number;
+  /** End of the interval, in milliseconds since the Unix epoch. */
+  time: number;
+  /** Running VMs. */
+  vms: VmSample[];
+};
+
 /** Answer of `shutdown` and `stop`. */
 export type StopResult = {
   how: Stopped;
@@ -976,6 +1029,22 @@ export type UsbPassthrough = {
   vendor: string;
 };
 
+export type VcpuSample = {
+  /** Time it ran, 0–100 (% of the interval). */
+  busy: number;
+  exits?: ExitRates | null;
+  /** Host CPU it ran on last. */
+  host_cpu?: number | null;
+  index: number;
+  /** Host thread that runs it. */
+  thread: number;
+  /**
+   * Time it was ready but waited for a host CPU (the host-side steal),
+   * 0–100 (% of the interval).
+   */
+  wait: number;
+};
+
 /** Answer of `GET /v1/version`. */
 export type VersionInfo = {
   /** The API version segment, e.g. `v1`. */
@@ -1002,6 +1071,17 @@ export type VmDocument = {
   spec?: VmSpec | null;
   /** The file as stored, comments included. */
   text: string;
+};
+
+export type VmSample = {
+  /** VM exits per second, all vCPUs together; none when QEMU cannot say. */
+  exits?: ExitRates | null;
+  /** What looks wrong over the last 30 seconds. */
+  hints?: StatsHint[];
+  /** CPU time of QEMU's other threads (IO, emulator), in % of one CPU. */
+  other: number;
+  vcpus: VcpuSample[];
+  vm: string;
 };
 
 /** One virtual machine. */
@@ -1073,6 +1153,7 @@ export const operations = {
   event_log: { method: 'GET', path: '/v1/log' },
   plan_text: { method: 'POST', path: '/v1/plan', body: 'application/toml' },
   check_qemu: { method: 'GET', path: '/v1/qemu' },
+  stats_history: { method: 'GET', path: '/v1/stats' },
   version: { method: 'GET', path: '/v1/version' },
   list_vms: { method: 'GET', path: '/v1/vms' },
   delete_vm: { method: 'DELETE', path: '/v1/vms/{name}' },
@@ -1129,8 +1210,9 @@ export interface Operations {
   /**
    * State changes as Server-Sent Events: first one `state` event for every
    * VM that is not stopped, then each change as it happens. New entries of
-   * the event log come as `log` events with a `LogEntry`; clients that only
-   * want states skip them.
+   * the event log come as `log` events with a `LogEntry`, and monitoring
+   * samples as `stats` events with a `StatsSample`; clients that only want
+   * states skip them.
    */
   events: {
     path: never;
@@ -1240,6 +1322,19 @@ export interface Operations {
     query: { binary?: string; };
     body: never;
     ok: QemuCheck;
+  };
+  /**
+   * The monitoring samples kept in memory: every 2 seconds, how busy each
+   * host CPU was and, per running VM, each vCPU's run time, its wait for a
+   * host CPU (host-side steal) and its VM exits, with hints about what looks
+   * wrong over the last 30 seconds. New samples come as `stats` events on
+   * `GET /v1/events`.
+   */
+  stats_history: {
+    path: never;
+    query: never;
+    body: never;
+    ok: StatsHistory;
   };
   /** Daemon and API version. */
   version: {

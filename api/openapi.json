@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/v1/disks": {
@@ -132,7 +132,7 @@
         "tags": [
           "machines"
         ],
-        "summary": "State changes as Server-Sent Events: first one `state` event for every\nVM that is not stopped, then each change as it happens. New entries of\nthe event log come as `log` events with a `LogEntry`; clients that only\nwant states skip them.",
+        "summary": "State changes as Server-Sent Events: first one `state` event for every\nVM that is not stopped, then each change as it happens. New entries of\nthe event log come as `log` events with a `LogEntry`, and monitoring\nsamples as `stats` events with a `StatsSample`; clients that only want\nstates skip them.",
         "operationId": "events",
         "responses": {
           "200": {
@@ -499,6 +499,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QemuCheck"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/stats": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "The monitoring samples kept in memory: every 2 seconds, how busy each\nhost CPU was and, per running VM, each vCPU's run time, its wait for a\nhost CPU (host-side steal) and its VM exits, with hints about what looks\nwrong over the last 30 seconds. New samples come as `stats` events on\n`GET /v1/events`.",
+        "operationId": "stats_history",
+        "responses": {
+          "200": {
+            "description": "The last 10 minutes, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsHistory"
                 }
               }
             }
@@ -1813,6 +1834,24 @@
         },
         "additionalProperties": false
       },
+      "CpuBusy": {
+        "type": "object",
+        "required": [
+          "cpu",
+          "busy"
+        ],
+        "properties": {
+          "busy": {
+            "type": "number",
+            "format": "float"
+          },
+          "cpu": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "CpuInfo": {
         "type": "object",
         "required": [
@@ -2107,6 +2146,43 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "ExitRates": {
+        "type": "object",
+        "description": "VM exits per second, by reason (KVM's counters).",
+        "required": [
+          "total",
+          "halt",
+          "io",
+          "mmio",
+          "irq"
+        ],
+        "properties": {
+          "halt": {
+            "type": "number",
+            "format": "double",
+            "description": "The guest went idle (HLT)."
+          },
+          "io": {
+            "type": "number",
+            "format": "double",
+            "description": "Port IO."
+          },
+          "irq": {
+            "type": "number",
+            "format": "double",
+            "description": "Host interrupts arriving while the guest ran."
+          },
+          "mmio": {
+            "type": "number",
+            "format": "double",
+            "description": "Memory-mapped IO."
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
           }
         }
       },
@@ -2709,6 +2785,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "HostSample": {
+        "type": "object",
+        "required": [
+          "cpus"
+        ],
+        "properties": {
+          "clocksource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The kernel's clock source now, such as `tsc` or `hpet`."
+          },
+          "cpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CpuBusy"
+            },
+            "description": "How busy each online CPU was, 0–100 (%)."
+          },
+          "hints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatsHint"
+            }
+          }
+        }
       },
       "HostShutdown": {
         "type": "object",
@@ -3869,6 +3973,81 @@
           }
         }
       },
+      "StatsHint": {
+        "type": "object",
+        "required": [
+          "level",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable identifier, e.g. `vcpu.saturated`."
+          },
+          "level": {
+            "$ref": "#/components/schemas/Level"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "StatsHistory": {
+        "type": "object",
+        "description": "The samples kept in memory (the last 10 minutes).",
+        "required": [
+          "interval_ms",
+          "samples"
+        ],
+        "properties": {
+          "interval_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatsSample"
+            }
+          }
+        }
+      },
+      "StatsSample": {
+        "type": "object",
+        "description": "What the sampler measured over one interval (`GET /v1/stats`, and the\n`stats` events of `GET /v1/events`).",
+        "required": [
+          "time",
+          "interval_ms",
+          "host",
+          "vms"
+        ],
+        "properties": {
+          "host": {
+            "$ref": "#/components/schemas/HostSample"
+          },
+          "interval_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Length of the interval in milliseconds.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End of the interval, in milliseconds since the Unix epoch.",
+            "minimum": 0
+          },
+          "vms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VmSample"
+            },
+            "description": "Running VMs."
+          }
+        }
+      },
       "StopResult": {
         "type": "object",
         "description": "Answer of `shutdown` and `stop`.",
@@ -4162,6 +4341,56 @@
         },
         "additionalProperties": false
       },
+      "VcpuSample": {
+        "type": "object",
+        "required": [
+          "index",
+          "thread",
+          "busy",
+          "wait"
+        ],
+        "properties": {
+          "busy": {
+            "type": "number",
+            "format": "float",
+            "description": "Time it ran, 0–100 (% of the interval)."
+          },
+          "exits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExitRates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host_cpu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Host CPU it ran on last.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "thread": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Host thread that runs it."
+          },
+          "wait": {
+            "type": "number",
+            "format": "float",
+            "description": "Time it was ready but waited for a host CPU (the host-side steal),\n0–100 (% of the interval)."
+          }
+        }
+      },
       "VersionInfo": {
         "type": "object",
         "description": "Answer of `GET /v1/version`.",
@@ -4229,6 +4458,48 @@
           "text": {
             "type": "string",
             "description": "The file as stored, comments included."
+          }
+        }
+      },
+      "VmSample": {
+        "type": "object",
+        "required": [
+          "vm",
+          "vcpus",
+          "other"
+        ],
+        "properties": {
+          "exits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExitRates",
+                "description": "VM exits per second, all vCPUs together; none when QEMU cannot say."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatsHint"
+            },
+            "description": "What looks wrong over the last 30 seconds."
+          },
+          "other": {
+            "type": "number",
+            "format": "float",
+            "description": "CPU time of QEMU's other threads (IO, emulator), in % of one CPU."
+          },
+          "vcpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcpuSample"
+            }
+          },
+          "vm": {
+            "type": "string"
           }
         }
       },

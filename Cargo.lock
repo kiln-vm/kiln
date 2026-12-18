@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-api"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "kiln-hostinfo",
  "kiln-plan",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-client"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-exec"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "kiln-plan",
  "kiln-spec",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-gateway"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-hostinfo"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-plan"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "insta",
  "kiln-hostinfo",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-plugin"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "kiln-hostinfo",
  "kiln-plan",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-qmp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-spec"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "kilnd"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",

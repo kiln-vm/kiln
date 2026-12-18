@@ -24,6 +24,8 @@ pub struct Daemon {
     pub plugin_user: Option<(u32, u32)>,
     /// The VMs kilnd runs; shared by every copy of these settings.
     pub machines: Arc<Machines>,
+    /// What the monitoring sampler measured.
+    pub stats: Arc<crate::stats::Stats>,
 }
 
 impl Default for Daemon {
@@ -36,6 +38,7 @@ impl Default for Daemon {
             qemu_img: PathBuf::from("/usr/bin/qemu-img"),
             plugin_user: None,
             machines: Arc::default(),
+            stats: Arc::default(),
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod hostconf;
 pub mod listener;
 pub mod machines;
 pub mod policy;
+pub mod stats;
 pub mod vms;
 
 use std::future::Future;
@@ -41,9 +42,11 @@ pub async fn serve_with(
         shutdown.await;
         machines.close_streams();
     };
+    let daemon = Arc::new(daemon);
+    tokio::spawn(stats::run(daemon.clone()));
     axum::serve(
         listener,
-        api::router(Arc::new(daemon)).into_make_service_with_connect_info::<PeerInfo>(),
+        api::router(daemon).into_make_service_with_connect_info::<PeerInfo>(),
     )
     .with_graceful_shutdown(shutdown)
     .await

@@ -7,6 +7,7 @@
   import Changes from './vm/Changes.svelte';
   import Config from './vm/Config.svelte';
   import Devices from './vm/Devices.svelte';
+  import Monitor from './vm/Monitor.svelte';
   import Overview from './vm/Overview.svelte';
   import PlanView from './vm/Plan.svelte';
 
@@ -15,6 +16,7 @@
   const base = $derived(`/vms/${encodeURIComponent(name)}`);
   const tabs = $derived([
     { label: '摘要', href: base },
+    { label: '监控', href: `${base}/monitor` },
     { label: '启动计划', href: `${base}/plan` },
     { label: '配置', href: `${base}/config` },
     { label: '设备', href: `${base}/devices` },
@@ -109,6 +111,8 @@
 {:else if tab === ''}
   <Overview {name} state={vmState} valid={summary?.valid ?? true} spec={doc?.spec ?? null} {status} {host}
     onadjusted={() => { loadDoc(); call('vm_status', { path: { name } }).then((s) => (status = s), () => {}); }} />
+{:else if tab === 'monitor'}
+  <Monitor {name} running={running || paused} />
 {:else if tab === 'plan'}
   <PlanView {plan} {planError} />
 {:else if tab === 'devices'}

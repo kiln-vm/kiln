@@ -400,3 +400,93 @@ mod tests {
         assert_eq!(health, serde_json::json!({"status": "ok"}));
     }
 }
+
+/// What the sampler measured over one interval (`GET /v1/stats`, and the
+/// `stats` events of `GET /v1/events`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct StatsSample {
+    /// End of the interval, in milliseconds since the Unix epoch.
+    pub time: u64,
+    /// Length of the interval in milliseconds.
+    pub interval_ms: u64,
+    pub host: HostSample,
+    /// Running VMs.
+    pub vms: Vec<VmSample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct HostSample {
+    /// How busy each online CPU was, 0–100 (%).
+    pub cpus: Vec<CpuBusy>,
+    /// The kernel's clock source now, such as `tsc` or `hpet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clocksource: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<StatsHint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CpuBusy {
+    pub cpu: u32,
+    pub busy: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmSample {
+    pub vm: String,
+    pub vcpus: Vec<VcpuSample>,
+    /// CPU time of QEMU's other threads (IO, emulator), in % of one CPU.
+    pub other: f32,
+    /// VM exits per second, all vCPUs together; none when QEMU cannot say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exits: Option<ExitRates>,
+    /// What looks wrong over the last 30 seconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<StatsHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VcpuSample {
+    pub index: u32,
+    /// Host thread that runs it.
+    pub thread: i32,
+    /// Host CPU it ran on last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_cpu: Option<u32>,
+    /// Time it ran, 0–100 (% of the interval).
+    pub busy: f32,
+    /// Time it was ready but waited for a host CPU (the host-side steal),
+    /// 0–100 (% of the interval).
+    pub wait: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exits: Option<ExitRates>,
+}
+
+/// VM exits per second, by reason (KVM's counters).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct ExitRates {
+    pub total: f64,
+    /// The guest went idle (HLT).
+    pub halt: f64,
+    /// Port IO.
+    pub io: f64,
+    /// Memory-mapped IO.
+    pub mmio: f64,
+    /// Host interrupts arriving while the guest ran.
+    pub irq: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct StatsHint {
+    pub level: Level,
+    /// Stable identifier, e.g. `vcpu.saturated`.
+    pub code: String,
+    pub message: String,
+}
+
+/// The samples kept in memory (the last 10 minutes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct StatsHistory {
+    pub interval_ms: u64,
+    pub samples: Vec<StatsSample>,
+}
