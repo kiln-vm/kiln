@@ -803,17 +803,22 @@ async fn a_running_vm_is_adjusted_in_place() {
         "{err}"
     );
 
-    // CPUs another VM holds are refused.
-    let mut b = vm_named(dir.path(), "b");
-    b.placement.vcpus = vec![pick(3), pick(3)];
-    b.placement.held = Some(CpuList::new([pick(3)]));
-    machines.start(&b).await.unwrap();
-    let mut onto_b = moved.clone();
-    onto_b.placement.vcpus = vec![pick(3), pick(1)];
-    onto_b.placement.held = Some(CpuList::new([pick(1), pick(3)]));
-    if pick(3) != pick(1) {
+    // CPUs another VM holds are refused. This needs a CPU that `a` does
+    // not hold, so it is skipped on hosts with fewer than four CPUs
+    // (CI runners for private repositories have two).
+    let b_runs = cpus.len() >= 4;
+    if b_runs {
+        let mut b = vm_named(dir.path(), "b");
+        b.placement.vcpus = vec![pick(3), pick(3)];
+        b.placement.held = Some(CpuList::new([pick(3)]));
+        machines.start(&b).await.unwrap();
+        let mut onto_b = moved.clone();
+        onto_b.placement.vcpus = vec![pick(3), pick(1)];
+        onto_b.placement.held = Some(CpuList::new([pick(1), pick(3)]));
         let err = machines.adjust(&onto_b, None).await.unwrap_err();
         assert!(matches!(err, AdjustError::CpuClash(_)), "{err}");
+    } else {
+        eprintln!("skipped the second VM: fewer than four CPUs here");
     }
     assert_eq!(machines.get("a").unwrap().plan(), moved);
 
@@ -825,7 +830,8 @@ async fn a_running_vm_is_adjusted_in_place() {
     assert_eq!(host.allowed(), "");
     assert_eq!(host.journals(), 0);
 
-    for vm in ["a", "b"] {
-        machines.get(vm).unwrap().force_stop().await.unwrap();
+    machines.get("a").unwrap().force_stop().await.unwrap();
+    if b_runs {
+        machines.get("b").unwrap().force_stop().await.unwrap();
     }
 }

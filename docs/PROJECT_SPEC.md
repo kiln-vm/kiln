@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.3.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–4 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.3.1**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–4 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 

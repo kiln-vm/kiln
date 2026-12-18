@@ -25,7 +25,7 @@
 | **M1 配置与计划引擎（纯计算）** | ✅ v0.1.0 | TOML 配置结构、字段级校验、版本迁移；只读宿主机探测；计划引擎；硬件身份随机生成（配置里存种子）；计划插件扩展点；`kiln plan <vm>` | 多组配置的快照测试；输出与现有 Win11 虚拟机的实际参数基本一致 |
 | **M2 QEMU 生命周期与 QMP** | ✅ v0.2.0 | 异步 QMP；用 `pre_exec` 启动；`-S` 暂停启动并取得 vCPU 线程 ID；swtpm 与 OVMF；状态机；电源操作；USB 热插拔；kilnd 重启后接管；SSE 事件推送；宿主机统一分配 CPU（`host.toml`）；`[clock]` 与 Hyper-V 关闭时的时钟规则；`iothread_cpus` | Linux 虚拟机能完整开关机；kilnd 被杀后重启能接管 |
 | **M3 宿主机改动执行与回滚** | ✅ v0.2.1（v0.2.0 含第 1–7 步，v0.2.1 完成真机验收） | VFIO 绑定；cgroup（通过 zbus 调 systemd scope）；中断迁移；调频；`halt_poll_ns`；拒绝高危设备直通；回滚日志放在 `/var/lib/kiln/journal/`，各种退出路径都按倒序还原；多台虚拟机的冲突检测；绑核与优先级；运行中调整（「应用」/「应用并保存」）；内核参数和 BIOS 的检测与建议值 | 直通 RTX 4060 的 Win11 能开机；故障注入测试证明能完全还原 |
-| **M4 前端与远程画面** | 进行中（v0.3.0 含第 1–4 步） | Svelte 5，按设计稿实现；深浅色自适应；WebSocket 转发 + noVNC；实时监控（vCPU 占用率、steal、VM exit 及提示）；拓扑图与拖动绑核；快照与配置历史 | 可以完全替代旧版 vm-studio |
+| **M4 前端与远程画面** | 进行中（v0.3.1 含第 1–4 步） | Svelte 5，按设计稿实现；深浅色自适应；WebSocket 转发 + noVNC；实时监控（vCPU 占用率、steal、VM exit 及提示）；拓扑图与拖动绑核；快照与配置历史 | 可以完全替代旧版 vm-studio |
 | **M5 安全加固** | 计划中 | systemd 沙箱；seccomp；QEMU 以非 root 运行；审计日志；PKGBUILD；`kiln bench`（宿主机侧的定时器与中断延迟） | — |
 
 ## 3. 目标工程结构
