@@ -144,8 +144,16 @@ fn applies_and_undoes_every_change() {
     );
     let journal = applied.journal().path().to_path_buf();
     assert!(journal.exists());
-    // 1 + 2 governors + 4 IRQs + default
-    assert_eq!(applied.journal().steps().len(), 8);
+    // 1 + 2 governors + 4 IRQs + new IRQs + default
+    assert_eq!(applied.journal().steps().len(), 9);
+    // An IRQ allocated meanwhile gets the new default; one moved by
+    // someone else since is theirs.
+    put(root, "proc/irq/40/smp_affinity_list", "0-1\n");
+    put(root, "proc/irq/41/smp_affinity_list", "5\n");
+    let after_run = |root: &Path| {
+        fs::remove_dir_all(root.join("proc/irq/40")).unwrap();
+        fs::remove_dir_all(root.join("proc/irq/41")).unwrap();
+    };
 
     // A second set of changes for the same owner waits for the first.
     let again = apply(&host, &journals, "win11", &changes()).unwrap_err();
@@ -154,6 +162,9 @@ fn applies_and_undoes_every_change() {
     let undone = applied.rollback(&host);
     assert!(undone.complete, "{undone:?}");
     assert!(undone.warnings.is_empty(), "{undone:?}");
+    assert_eq!(read(root, "proc/irq/40/smp_affinity_list"), "0-7");
+    assert_eq!(read(root, "proc/irq/41/smp_affinity_list"), "5");
+    after_run(root);
     assert_eq!(snapshot(root), before);
     assert!(!journal.exists());
 }
@@ -213,7 +224,8 @@ fn refused_irq_moves_are_skipped() {
                 "中断：3 个移到 CPU 0-1，1 个不能移动（每 CPU 中断或由内核管理），直通设备的 2 个留在原处"
             ]
         );
-        assert_eq!(applied.journal().steps().len(), 7);
+        // One IRQ write fewer; new IRQs and the default as usual.
+        assert_eq!(applied.journal().steps().len(), 8);
         assert!(applied.rollback(&host).complete);
         assert_eq!(snapshot(root), before);
     }
@@ -352,8 +364,21 @@ fn fake_kernel(root: &Path, path: &str, value: &str) {
         "modprobe" => {
             fs::create_dir_all(drivers.join(value)).unwrap();
             fs::write(drivers.join(value).join("unbind"), "").unwrap();
+            // What comes with it (and what QEMU loads later), unused.
+            for m in ["vfio_pci", "vfio_pci_core", "vfio_iommu_type1", "vfio"] {
+                let sys = root.join("sys/module").join(m);
+                fs::create_dir_all(&sys).unwrap();
+                fs::write(sys.join("refcnt"), "0\n").unwrap();
+            }
         }
-        "modprobe -r" => fs::remove_dir_all(drivers.join(value)).unwrap(),
+        "modprobe -r" => {
+            let _ = fs::remove_dir_all(drivers.join(value));
+            let module = value.replace('-', "_");
+            fs::remove_dir_all(root.join("sys/module").join(&module)).unwrap();
+            if module == "vfio_pci" {
+                fs::remove_dir_all(root.join("sys/module/vfio_pci_core")).unwrap();
+            }
+        }
         "/sys/bus/pci/drivers_probe" => {
             // Trigger files keep no value.
             fs::write(root.join("sys/bus/pci/drivers_probe"), "").unwrap();
@@ -392,6 +417,8 @@ fn gpu_host() -> tempfile::TempDir {
     let r = dir.path();
     put(r, "proc/sys/kernel/random/boot_id", "boot-1\n");
     put(r, "sys/bus/pci/drivers/snd_hda_intel/unbind", "");
+    // Loaded snd_hda_intel; VFIO is not loaded.
+    put(r, "sys/module/snd_hda_intel/refcnt", "1\n");
     for (a, native) in [
         ("0000:02:00.0", None),
         ("0000:02:00.1", Some("snd_hda_intel")),

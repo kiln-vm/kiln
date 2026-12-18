@@ -69,19 +69,10 @@ pub(super) fn restart_needed(old: &Plan, new: &Plan) -> Vec<String> {
     if old.prepare != new.prepare {
         out.push("准备的文件".into());
     }
-    // A VM's own host changes are its devices.
-    let own = |p: &Plan| -> Vec<HostChange> {
-        p.host_changes
-            .iter()
-            .filter(|e| matches!(e.change, HostChange::VfioBind { .. }))
-            .map(|e| e.change.clone())
-            .collect()
-    };
-    if own(old).iter().any(|c| !own(new).contains(c))
-        || own(new).iter().any(|c| !own(old).contains(c))
-    {
-        out.push("直通设备".into());
-    }
+    // Passthrough devices need no check of their own: each is a QEMU
+    // argument. Their host changes are not compared either: while the VM
+    // runs its devices are on vfio-pci already, so a new plan has nothing
+    // to bind.
     out.dedup();
     out
 }
@@ -225,5 +216,36 @@ impl Machines {
             placement: plan.placement.clone(),
             notes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_plan::{HostChange, HostChangeEntry};
+
+    #[test]
+    fn devices_already_bound_are_no_restart() {
+        let spec = kiln_spec::parse(
+            "schema = 2\nname = \"t\"\n[cpu]\ncores = 1\n[memory]\nsize = \"1G\"\n",
+        )
+        .unwrap();
+        let again = kiln_plan::plan(
+            &spec,
+            &kiln_hostinfo::HostInfo::default(),
+            &kiln_plan::PlanContext::default(),
+        );
+        // Started with the device bound; planned again while it runs, the
+        // device is on vfio-pci already and there is nothing to bind.
+        let mut running = again.clone();
+        running.host_changes.push(HostChangeEntry {
+            id: "vfio:0000:01:00.0".into(),
+            source: "kiln".into(),
+            change: HostChange::VfioBind {
+                address: "0000:01:00.0".into(),
+                from_driver: None,
+            },
+        });
+        assert!(restart_needed(&running, &again).is_empty());
     }
 }

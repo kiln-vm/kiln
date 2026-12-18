@@ -31,6 +31,15 @@ pub enum Step {
         /// once the write succeeded.
         after: String,
     },
+    /// IRQs get `after` as their affinity when they appear while the
+    /// default for new IRQs is changed. Undo gives `restore`, the default
+    /// before, to every IRQ not in `known` that still has `after`.
+    NewIrqs {
+        change: String,
+        known: Vec<String>,
+        after: String,
+        restore: String,
+    },
     /// A PCI function was moved to vfio-pci. Undo unbinds it from
     /// vfio-pci, restores `driver_override` and, when it had a driver,
     /// lets the kernel bind that driver again.
@@ -44,8 +53,14 @@ pub enum Step {
         driver_override: Option<String>,
     },
     /// Kiln loaded this kernel module. Undo unloads it when no device uses
-    /// it any more.
-    Module { change: String, name: String },
+    /// it any more, then those of `also` (modules it brought in, or that
+    /// QEMU loads for it) that nothing uses.
+    Module {
+        change: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+    },
     /// A systemd unit's `AllowedCPUs` was set (until the next boot). Undo
     /// sets `before` back while the unit still has `after`; empty means
     /// unrestricted.
@@ -61,6 +76,7 @@ impl Step {
     pub fn change(&self) -> &str {
         match self {
             Step::Write { change, .. }
+            | Step::NewIrqs { change, .. }
             | Step::Bind { change, .. }
             | Step::Module { change, .. }
             | Step::AllowedCpus { change, .. } => change,

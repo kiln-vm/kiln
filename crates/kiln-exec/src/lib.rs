@@ -28,6 +28,9 @@ use kiln_spec::CpuList;
 pub use journal::{JOURNAL_VERSION, Journal, JournalFile, Step, path_of};
 pub use systemd::{Systemd, Units, VM_SLICE};
 
+/// VFIO modules besides vfio-pci, in the order they can be unloaded.
+const VFIO_MODULES: &[&str] = &["vfio_iommu_type1", "vfio_pci_core", "vfio"];
+
 /// What can go wrong applying or undoing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExecError {
@@ -419,6 +422,27 @@ fn undo(host: &Host, mut journal: Journal) -> Undone {
                     left.push(step.clone());
                 }
             },
+            Step::NewIrqs {
+                change,
+                known,
+                after,
+                restore,
+            } => {
+                for irq in host.list("/proc/irq") {
+                    if irq.parse::<u32>().is_err() || known.contains(&irq) {
+                        continue;
+                    }
+                    let path = format!("/proc/irq/{irq}/smp_affinity_list");
+                    if let Ok(now) = host.read(&path)
+                        && same(&now, after)
+                        && let Err(e) = host.write_raw(&path, restore)
+                        // Per-CPU and kernel-managed IRQs refuse; fine.
+                        && !matches!(e.raw_os_error(), Some(5 | 22))
+                    {
+                        warnings.push(format!("{change}：{path} 没能还原成 {restore}：{e}"));
+                    }
+                }
+            }
             Step::Bind {
                 change,
                 address,
@@ -469,14 +493,29 @@ fn undo(host: &Host, mut journal: Journal) -> Undone {
                     }
                 }
             }
-            Step::Module { change, name } => {
+            Step::Module { change, name, also } => {
                 let dir = format!("/sys/bus/pci/drivers/{name}");
                 let in_use = host.list(&dir).iter().any(|n| pci_address(n));
+                if in_use {
+                    continue;
+                }
                 if host.exists(&dir)
-                    && !in_use
                     && let Err(WriteError::Io(e)) = host.modprobe(name, true)
                 {
                     warnings.push(format!("{change}：没能卸载模块 {name}：{e}"));
+                    continue;
+                }
+                for m in also {
+                    let sys = format!("/sys/module/{m}");
+                    let unused = host
+                        .read(&format!("{sys}/refcnt"))
+                        .is_ok_and(|r| r.trim() == "0");
+                    if host.exists(&sys)
+                        && unused
+                        && let Err(WriteError::Io(e)) = host.modprobe(m, true)
+                    {
+                        warnings.push(format!("{change}：没能卸载模块 {m}：{e}"));
+                    }
                 }
             }
         }
@@ -721,9 +760,17 @@ impl Run<'_> {
         };
         let vfio_dir = "/sys/bus/pci/drivers/vfio-pci";
         if !self.host.exists(vfio_dir) {
+            // What else of VFIO comes with it now or when QEMU opens it,
+            // in the order to unload.
+            let also = VFIO_MODULES
+                .iter()
+                .filter(|m| !self.host.exists(&format!("/sys/module/{m}")))
+                .map(|m| m.to_string())
+                .collect();
             self.journal.file.steps.push(Step::Module {
                 change: id.to_string(),
                 name: "vfio-pci".into(),
+                also,
             });
             self.journal.save()?;
             match self.host.modprobe("vfio-pci", false) {
@@ -848,6 +895,20 @@ impl Run<'_> {
         let default = "/proc/irq/default_smp_affinity";
         if let Ok(now) = self.host.read(default) {
             let mask = hex_mask(cpus, now.split(',').count());
+            if !same(&now, &mask) {
+                self.journal.file.steps.push(Step::NewIrqs {
+                    change: id.to_string(),
+                    known: self
+                        .host
+                        .list("/proc/irq")
+                        .into_iter()
+                        .filter(|n| n.parse::<u32>().is_ok())
+                        .collect(),
+                    after: list.clone(),
+                    restore: mask_cpus(&now).to_string(),
+                });
+                self.journal.save()?;
+            }
             self.write(id, default, &mask, false)?;
         }
         let mut note = format!("中断：{moved} 个移到 CPU {list}");
@@ -950,6 +1011,20 @@ fn simple_name(s: &str) -> bool {
 
 /// `cpus` as a kernel CPU mask with `groups` comma-separated 32-bit groups,
 /// most significant first.
+/// The CPUs of a kernel CPU mask such as `ffffffff` or `ff,00000000`.
+fn mask_cpus(mask: &str) -> CpuList {
+    let mut cpus = Vec::new();
+    for (i, word) in mask.trim().rsplit(',').enumerate() {
+        let w = u32::from_str_radix(word, 16).unwrap_or(0);
+        for bit in 0..32 {
+            if w & (1 << bit) != 0 {
+                cpus.push(i as u32 * 32 + bit);
+            }
+        }
+    }
+    CpuList::new(cpus)
+}
+
 fn hex_mask(cpus: &CpuList, groups: usize) -> String {
     let groups = groups.max(1);
     let mut words = vec![0u32; groups];

@@ -82,6 +82,19 @@ fn win11_on_ryzen() {
 }
 
 #[test]
+fn acpi_tables_are_passed_in_order() {
+    let mut s = spec("win11");
+    for f in ["/vm/battery.aml", "/vm/other.aml"] {
+        s.acpi_tables.push(kiln_spec::AcpiTable { file: f.into() });
+    }
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    assert!(errors(&p).is_empty(), "{:?}", p.notes);
+    assert_eq!(arg(&p, "acpitable0"), "file=/vm/battery.aml");
+    assert_eq!(arg(&p, "acpitable1"), "file=/vm/other.aml");
+    assert_eq!(p.arg("acpitable0").unwrap().flag, "-acpitable");
+}
+
+#[test]
 fn linux_minimal_on_ryzen() {
     let p = plan(&spec("linux-minimal"), &ryzen(), &PlanContext::default());
     assert!(p.ok, "{:#?}", p.notes);

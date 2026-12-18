@@ -43,6 +43,8 @@ pub struct VmSpec {
     pub pci: Vec<PciPassthrough>,
     #[serde(default, rename = "usb", skip_serializing_if = "Vec::is_empty")]
     pub usb: Vec<UsbPassthrough>,
+    #[serde(default, rename = "acpi_table", skip_serializing_if = "Vec::is_empty")]
+    pub acpi_tables: Vec<AcpiTable>,
     #[serde(default)]
     pub display: Display,
     #[serde(default)]
@@ -591,6 +593,16 @@ pub struct PciPassthrough {
     /// on, mounted storage, the default route): an error becomes a warning.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
+}
+
+/// An extra ACPI table for the guest, from a compiled table file (`.aml`
+/// or `.dat`, header included), such as the battery a laptop GPU's driver
+/// wants to see. QEMU checks the file when the VM starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcpiTable {
+    /// Absolute path of the table file.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

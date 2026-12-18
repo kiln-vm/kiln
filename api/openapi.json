@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   "paths": {
     "/v1/events": {
@@ -953,6 +953,20 @@
   },
   "components": {
     "schemas": {
+      "AcpiTable": {
+        "type": "object",
+        "description": "An extra ACPI table for the guest, from a compiled table file (`.aml`\nor `.dat`, header included), such as the battery a laptop GPU's driver\nwants to see. QEMU checks the file when the VM starts.",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Absolute path of the table file."
+          }
+        },
+        "additionalProperties": false
+      },
       "AdjustRequest": {
         "type": "object",
         "description": "Changes to a running VM (`POST /v1/vms/{name}/adjust`).",
@@ -3159,6 +3173,12 @@
           "memory"
         ],
         "properties": {
+          "acpi_table": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AcpiTable"
+            }
+          },
           "clock": {
             "$ref": "#/components/schemas/Clock"
           },

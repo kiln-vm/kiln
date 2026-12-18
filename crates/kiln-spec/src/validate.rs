@@ -424,6 +424,17 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
         }
     }
 
+    // ACPI tables
+    let mut tables = HashSet::new();
+    for (i, t) in spec.acpi_tables.iter().enumerate() {
+        let p = format!("acpi_table[{i}].file");
+        if !t.file.starts_with('/') {
+            v.push(Issue::new(&p, "应为绝对路径"));
+        } else if !tables.insert(t.file.as_str()) {
+            v.push(Issue::new(&p, format!("{} 重复", t.file)));
+        }
+    }
+
     // USB
     for (i, u) in spec.usb.iter().enumerate() {
         let p = format!("usb[{i}]");
@@ -610,6 +621,18 @@ mod tests {
                 "[[disk]]\npath = \"/vm/a.qcow2\"\n[[network]]\nmode = \"user\"\nforward = [\"2222-22\"]"
             ),
             vec![]
+        );
+    }
+
+    #[test]
+    fn acpi_tables_are_absolute_and_listed_once() {
+        assert_eq!(issues("[[acpi_table]]\nfile = \"/vm/battery.aml\""), vec![]);
+        assert_eq!(
+            paths(
+                "[[acpi_table]]\nfile = \"battery.aml\"\n\
+                 [[acpi_table]]\nfile = \"/vm/b.aml\"\n[[acpi_table]]\nfile = \"/vm/b.aml\""
+            ),
+            ["acpi_table[0].file", "acpi_table[2].file"]
         );
     }
 

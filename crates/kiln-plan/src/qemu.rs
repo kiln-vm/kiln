@@ -37,9 +37,19 @@ impl Arg {
     }
 }
 
-/// A comma-separated QEMU option string: `driver,key=value,…`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// A comma-separated QEMU option string: `driver,key=value,…`. Two are
+/// equal when QEMU gets the same text: `head("a=b")` and `parse("a=b")`
+/// are, so a plan read back from JSON equals the one written.
+#[derive(Debug, Clone, Default)]
 pub struct Opts(pub Vec<Opt>);
+
+impl PartialEq for Opts {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for Opts {}
 
 /// One option: `key=value`, or a bare value such as a driver name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,5 +208,24 @@ mod tests {
         assert!(!o.remove("missing"));
         assert_eq!(o.to_string(), "host,kvm=off,new=1");
         assert_eq!(o.get("new"), Some("1"));
+    }
+}
+
+#[cfg(test)]
+mod round_trip {
+    use super::*;
+
+    #[test]
+    fn a_plan_read_back_is_equal() {
+        let a = Arg::new(
+            "global:x",
+            "-global",
+            Some(Opts::head("kvm-pit.lost_tick_policy=discard")),
+        );
+        let back: Arg = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(back, a);
+        let comma = Opts::head("a,b").kv("k", "c,d");
+        let back: Opts = serde_json::from_str(&serde_json::to_string(&comma).unwrap()).unwrap();
+        assert_eq!(back, comma);
     }
 }

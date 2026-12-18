@@ -52,7 +52,7 @@ use recover::*;
 pub use usb::UsbTarget;
 
 pub use kiln_api::{StateChange, Stopped, UsbAttached, VmState as State};
-use kiln_plan::{Helper, HostChange, Level, PinMode, Placement, Plan, Prepare};
+use kiln_plan::{Helper, Level, PinMode, Placement, Plan, Prepare};
 use kiln_qmp::{Events, Qmp, Vcpu};
 use kiln_spec::{CpuList, VmSpec};
 use nix::sched::{CpuSet, sched_setaffinity};

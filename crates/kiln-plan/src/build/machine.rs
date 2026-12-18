@@ -41,6 +41,13 @@ impl Builder<'_> {
             "-smbios",
             Opts::empty().kv("type", 3).kv("serial", &serial),
         );
+        for (i, t) in self.spec.acpi_tables.iter().enumerate() {
+            self.arg(
+                format!("acpitable{i}"),
+                "-acpitable",
+                Opts::empty().kv("file", &t.file),
+            );
+        }
         let mut rtc = Opts::empty().kv("base", self.clock.rtc_base);
         if self.clock.driftfix {
             rtc = rtc.kv("driftfix", "slew");
