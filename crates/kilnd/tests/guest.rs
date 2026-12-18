@@ -12,6 +12,8 @@
 //! The image is never written: the guest runs on a temporary overlay.
 //! Skipped when `KILN_TEST_IMAGE` is not set.
 
+mod common;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +46,7 @@ async fn boot_and_shut_down(extra: &str) {
         eprintln!("skipped: KILN_TEST_IMAGE is not set");
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let overlay = dir.path().join("disk.qcow2");
     let status = std::process::Command::new("qemu-img")
         .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])

@@ -1,6 +1,8 @@
 //! Starting and stopping real QEMU processes, without a guest OS. Skipped
 //! when QEMU is not installed, unless `KILN_REQUIRE_QEMU` is set (as in CI).
 
+mod common;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,7 +136,7 @@ async fn starts_pins_pauses_and_stops() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let plan = plan(dir.path());
     let machines = Arc::new(Machines::default());
     let mut changes = machines.subscribe();
@@ -186,7 +188,7 @@ async fn shutdown_without_a_guest_is_forced_after_the_grace_period() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let machines = Arc::new(Machines::default());
     let vm = machines.start(&plan(dir.path())).await.unwrap();
     let mut changes = machines.subscribe();
@@ -203,7 +205,7 @@ async fn refuses_plans_it_cannot_start_and_leaves_nothing_behind() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let machines = Arc::new(Machines::default());
 
     let mut bad = plan(dir.path());
@@ -239,7 +241,7 @@ async fn starts_swtpm_first_and_it_ends_with_qemu() {
     if !have(QEMU) || !have(SWTPM) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let mut plan = plan(dir.path());
     let sock = with_swtpm(dir.path(), &mut plan);
 
@@ -264,7 +266,7 @@ async fn held_cpus_do_not_clash_and_shared_vms_make_room() {
         eprintln!("skipped: needs 4 CPUs");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let machines = Arc::new(Machines::default());
 
     let mut first = plan(&dir.path().join("a"));
@@ -371,7 +373,7 @@ async fn a_new_kilnd_takes_over_running_vms() {
     if !have(QEMU) || !have(SWTPM) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let mut plan = plan(dir.path());
     let sock = with_swtpm(dir.path(), &mut plan);
     let run_root = dir.path().join("run");
@@ -419,7 +421,7 @@ async fn records_of_exited_vms_are_cleaned_up() {
     if !have(QEMU) || !have(SWTPM) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let mut plan = plan(dir.path());
     with_swtpm(dir.path(), &mut plan);
     let run_root = dir.path().join("run");
@@ -464,7 +466,7 @@ async fn usb_devices_plug_in_and_out() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let machines = Arc::new(Machines::default());
     let vm = machines.start(&plan(dir.path())).await.unwrap();
     assert!(vm.usb_list().await.unwrap().is_empty());
@@ -620,7 +622,7 @@ async fn host_changes_are_shared_while_vms_run_and_undone_after() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let host = FakeHost::new(dir.path());
     let machines = host.machines();
 
@@ -669,7 +671,7 @@ async fn a_failed_start_undoes_its_host_changes() {
     if !have(QEMU) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let host = FakeHost::new(dir.path());
     let machines = host.machines();
 
@@ -721,7 +723,7 @@ async fn a_running_vm_is_adjusted_in_place() {
     }
     let cpus = allowed_cpus();
     let pick = |i: usize| cpus[i.min(cpus.len() - 1)];
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let host = FakeHost::new(dir.path());
     let machines = host.machines();
 

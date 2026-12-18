@@ -2,7 +2,7 @@
 
 Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台。它不依赖 libvirt，直接驱动 [qemu-next](https://github.com/Renolis-Lyle/qemu-next)。
 
-> 当前版本 **v0.2.1**（M2 QEMU 生命周期 + M3 宿主机改动）：可以启动、关机、暂停、接管虚拟机，热插拔 USB，运行中调整绑核和调优；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时还原。M3 已在本机直通 RTX 4060 验收；网页（M4）还没有。
+> 当前版本 **v0.2.2**（M2 QEMU 生命周期 + M3 宿主机改动）：可以启动、关机、暂停、接管虚拟机，热插拔 USB，运行中调整绑核和调优；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时还原。M3 已在本机直通 RTX 4060 验收；网页（M4）还没有。
 
 ## 组成
 
@@ -121,4 +121,5 @@ INSTA_UPDATE=always cargo test -p kiln-plan
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 项目规划：设计原则、里程碑、待决事项 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构：进程与信任边界、crate 划分与依赖方向、启动数据流 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 虚拟机配置参考：全部字段、默认值 |
+| [docs/HOST_TSC.md](docs/HOST_TSC.md) | 宿主机 TSC 不同步：确认、用 tscsync 修复（Kiln 只检测和提示）、这台电脑的修复记录 |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | 插件开发规范：协议与完整接口示例、计划格式、隔离、资源文件、限制与如何修改、操作配方、Python / Rust / Go / jq 示例、开发流程、约定、常见错误 |

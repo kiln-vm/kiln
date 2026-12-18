@@ -2,6 +2,8 @@
 //! events, power operations, USB errors, shutdown. Needs QEMU and a usable
 //! `/dev/kvm`; skipped otherwise (KVM is not available on every CI runner).
 
+mod common;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -104,7 +106,7 @@ async fn runs_a_vm_through_the_api() {
     if !usable_kvm() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let (client, stop_daemon) = start(dir.path());
     client.put_vm("api", VM).await.unwrap();
     assert_eq!(
@@ -236,7 +238,7 @@ async fn a_killed_kilnd_is_replaced_and_takes_over() {
     if !usable_kvm() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_dir();
     let socket = dir.path().join("kilnd.sock");
     let spawn = || {
         std::process::Command::new(env!("CARGO_BIN_EXE_kilnd"))

@@ -103,7 +103,7 @@ pub(crate) fn resolve(
                 notes.warn(
                     "clock.tsc_unstable",
                     format!(
-                        "{unstable_why}，客户机用 TSC 计时可能出现时间跳变；建议先解决宿主机的问题（如更新 BIOS），或启用 Hyper-V 时钟"
+                        "{unstable_why}，客户机用 TSC 计时可能出现时间跳变；建议先修好宿主机（见 docs/HOST_TSC.md），或启用 Hyper-V 时钟"
                     ),
                 );
             }
@@ -118,7 +118,9 @@ pub(crate) fn resolve(
             } else if unstable {
                 notes.warn(
                     "clock.tsc_unstable",
-                    format!("{unstable_why}，告诉客户机 TSC 恒定可能导致客户机时间跳变"),
+                    format!(
+                        "{unstable_why}，告诉客户机 TSC 恒定可能导致客户机时间跳变；修复见 docs/HOST_TSC.md"
+                    ),
                 );
             }
             true
@@ -136,7 +138,9 @@ pub(crate) fn resolve(
             if capable && unstable {
                 notes.info(
                     "clock.invtsc_off",
-                    format!("{unstable_why}，没有给客户机开 invtsc"),
+                    format!(
+                        "{unstable_why}，没有给客户机开 invtsc，客户机读时间会变慢；修复见 docs/HOST_TSC.md"
+                    ),
                 );
             }
             capable && !unstable && spec.cpu.model == "host"

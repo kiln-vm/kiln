@@ -181,7 +181,7 @@ pub fn advise(host: &HostInfo, config: &HostConfig) -> HostAdvice {
         notes.warn(
             "bios.tsc_unstable",
             format!(
-                "内核认为 TSC 不稳定，时钟源是 {}：客户机读时间更慢。可以先更新 BIOS；不建议用 tsc=reliable 强行信任 TSC",
+                "各核的 TSC 开机时没有对齐（多为 BIOS 缺陷），内核停用了 TSC，时钟源是 {}：客户机用不了快速时钟，读时间要退出到宿主机。先更新 BIOS；没修好可以在开机时对齐 TSC，见 docs/HOST_TSC.md。不建议用 tsc=reliable 强行信任 TSC",
                 host.clock.current.as_deref().unwrap_or("其他")
             ),
         );

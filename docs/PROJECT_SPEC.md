@@ -1,8 +1,8 @@
 # Kiln 项目说明
 
-本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.2.1**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.2.2**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -162,7 +162,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/version` | `{"name":"kilnd","version":…,"api_version":"v1"}` |
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
 | `GET /v1/host` | 宿主机信息（`HostInfo`） |
-| `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
+| `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告，并指向 [HOST_TSC.md](HOST_TSC.md)。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
 | `GET /v1/vms` | 配置列表：名称、描述、是否有效、运行状态 |
 | `GET /v1/vms/{name}` | 配置原文、解析结果、问题列表；不存在时 404 `vm_not_found` |
 | `PUT /v1/vms/{name}` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存 |

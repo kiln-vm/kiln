@@ -196,7 +196,7 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
   - 关掉 HPET 和 kvmclock，PIT 丢失的节拍丢弃，RTC 补发丢失的中断；
   - 启用了 Hyper-V 时不开 `hv-time`（以及依赖它的 `stimer`）；
   - vCPU 没有绑核，或者 vCPU 所在的 CPU 没有固定调频时给警告。
-- **宿主机 TSC 不稳定**：内核开机时发现各个核的 TSC 对不上，会停用 TSC，改用 HPET 等时钟源。这时 `invtsc = "auto"` 不打开，并在计划里说明；客户机必须用 TSC 计时时仍然打开，并给警告。根本的解决办法在宿主机上，例如更新 BIOS。
+- **宿主机 TSC 不稳定**：内核开机时发现各个核的 TSC 对不上，会停用 TSC，改用 HPET 等时钟源。这时 `invtsc = "auto"` 不打开，并在计划里说明；客户机必须用 TSC 计时时仍然打开，并给警告。根本的解决办法在宿主机上：先更新 BIOS，没修好可以在开机时对齐各核 TSC，见 [HOST_TSC.md](HOST_TSC.md)。
 - **矛盾的组合会报错**：例如 `source = "hyperv"` 却关掉了 Hyper-V，或者 `source = "kvmclock"` 却写了 `kvmclock = "off"`。
 - **预览**：计划里的 `clock.summary` 提示列出所有项的实际取值。
 
