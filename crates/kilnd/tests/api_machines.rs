@@ -220,6 +220,32 @@ async fn runs_a_vm_through_the_api() {
         VmState::Stopped
     );
 
+    // The event log has what happened, in order; the VM had no host
+    // changes, so none are in effect.
+    let log = client.log(Some("api"), 100).await.unwrap();
+    let said: Vec<&str> = log.iter().map(|e| e.message.as_str()).collect();
+    for want in [
+        "状态：启动中",
+        "状态：运行中",
+        "状态：已暂停",
+        "重启（复位）",
+        "关机：按下电源键",
+        "客户机在限定时间内没有关机，已强制停止",
+        "状态：已停止",
+    ] {
+        assert!(said.contains(&want), "{want} missing from {said:?}");
+    }
+    assert!(log.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert!(client.log(Some("other"), 100).await.unwrap().is_empty());
+    assert_eq!(client.log(None, 2).await.unwrap().len(), 2);
+    assert!(client.host_changes().await.unwrap().is_empty());
+    let status = client.host_status().await.unwrap();
+    assert!(status.memory_total_mib.is_some_and(|m| m > 0));
+    assert!(
+        status.qemu.as_deref().is_some_and(|q| q.contains("QEMU")),
+        "{status:?}"
+    );
+
     // Starting again works; then the daemon stops, and the event stream
     // ends instead of keeping it from exiting.
     client.start_vm("api").await.unwrap();

@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use kiln_hostinfo::HostInfo;
-pub use kiln_plan::{HostAdvice, Plan};
+pub use kiln_hostinfo::{HostInfo, HostStatus};
+pub use kiln_plan::{HostAdvice, Level, Plan};
 pub use kiln_spec::{Issue, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
@@ -125,6 +125,51 @@ pub enum VmState {
 pub struct StateChange {
     pub vm: String,
     pub state: VmState,
+}
+
+/// One entry of kilnd's event log (`GET /v1/log`); new entries also come
+/// as `log` events on `GET /v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LogEntry {
+    /// Increases by one per entry since kilnd started.
+    pub seq: u64,
+    /// When it happened, in milliseconds since the Unix epoch.
+    pub time: u64,
+    /// The VM it is about; none for the host or kilnd itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<String>,
+    pub level: Level,
+    pub message: String,
+}
+
+/// One owner of host changes in effect and what it did, from its undo
+/// journal (`GET /v1/host/changes`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HostChangeGroup {
+    /// A VM's name for its own changes (VFIO); `_isolate`, `_irqs`,
+    /// `_governor` or `_kvm-<param>` for changes the running VMs share.
+    pub owner: String,
+    /// The running VMs that need it.
+    pub vms: Vec<String>,
+    /// What was done, oldest first; undone newest first.
+    pub steps: Vec<HostChangeStep>,
+}
+
+/// One low-level change and what undoing it restores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HostChangeStep {
+    /// The plan's host change it belongs to, e.g. `vfio:0000:01:00.0`.
+    pub change: String,
+    /// `write`, `new_irqs`, `bind`, `module` or `allowed_cpus`.
+    pub kind: String,
+    /// What was changed: a file, a PCI address, a module, a unit.
+    pub target: String,
+    /// The value before; what undoing puts back. None when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// The value set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// How a VM came to stop.

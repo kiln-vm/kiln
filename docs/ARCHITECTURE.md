@@ -91,9 +91,10 @@ Plan' ──逐项执行并写回滚日志──▶ 宿主机状态           (k
 ## 4. 前后端契约
 
 - 守护进程的 API 用 utoipa 在代码里声明，`cargo xtask codegen` 生成 `api/openapi.json`（已实现）。
-- 前端放在 `web/`（Svelte 5，M4），TypeScript 类型由同一条命令生成到 `web/src/lib/api/`（目标）。
+- 前端放在 `web/`（Svelte 5 + Vite 单页应用，TypeScript，npm 管理依赖）。`cargo xtask codegen` 由 OpenAPI 文档生成 `web/src/lib/api/types.ts`（xtask 里用 Rust 直接翻译，不需要 Node）；遇到不认识的 JSON Schema 写法会报错，而不是悄悄生成 `unknown`。
 - 测试和 CI 都会检查生成文件是否和代码一致，API 改动不会悄悄偏离前端。
-- 网关在编译时嵌入 `web/dist`；前端还没有构建产物时，使用网关自带的临时页面（已实现）。
+- 网关在编译时嵌入 `web/dist`，所以发布构建要先在 `web/` 里 `npm ci && npm run build`，再 `cargo build --release`；没有构建产物时使用网关自带的临时页面。前端不用 SvelteKit：它的静态输出带内联启动脚本，会被网关的 CSP（`script-src` 只允许 `self`）拦下；Vite 单页应用的脚本都在 `assets/` 下，文件名带哈希，网关按长期缓存返回。
+- 开发：先运行 kilnd 和网关，再在 `web/` 里 `npm run dev`；开发服务器把 `/api`、`/auth` 转发给网关（默认 `127.0.0.1:8730`，`KILN_GATEWAY` 可改），并把 Origin 改成网关自己的，通过网关的来源检查。
 
 ## 5. 目录布局
 

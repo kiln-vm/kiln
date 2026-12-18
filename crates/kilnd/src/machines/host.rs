@@ -309,6 +309,34 @@ impl HostChanges {
         Ok(notes)
     }
 
+    /// The changes in effect, by owner: each VM's own first, then the
+    /// shared ones, with the VMs that need them.
+    pub fn snapshot(&self) -> Vec<kiln_api::HostChangeGroup> {
+        let st = self.state.lock().unwrap();
+        let mut own: Vec<_> = st.own.iter().collect();
+        own.sort_by(|a, b| a.0.cmp(b.0));
+        let mut out: Vec<kiln_api::HostChangeGroup> = own
+            .into_iter()
+            .map(|(vm, applied)| kiln_api::HostChangeGroup {
+                owner: vm.clone(),
+                vms: vec![vm.clone()],
+                steps: applied.journal().steps().iter().map(step_view).collect(),
+            })
+            .collect();
+        for (owner, (_, applied)) in &st.applied {
+            out.push(kiln_api::HostChangeGroup {
+                owner: owner.clone(),
+                vms: st
+                    .wants
+                    .get(owner)
+                    .map(|w| w.keys().cloned().collect())
+                    .unwrap_or_default(),
+                steps: applied.journal().steps().iter().map(step_view).collect(),
+            });
+        }
+        out
+    }
+
     /// Undoes what `vm` needed; returns warnings. Blocking.
     pub fn release(&self, vm: &str) -> Vec<String> {
         let mut st = self.state.lock().unwrap();
@@ -427,6 +455,78 @@ impl HostChanges {
             }
         }
         warnings
+    }
+}
+
+fn step_view(step: &kiln_exec::Step) -> kiln_api::HostChangeStep {
+    use kiln_exec::Step;
+    let change = step.change().to_string();
+    let (kind, target, before, after) = match step {
+        Step::Write {
+            path,
+            before,
+            after,
+            ..
+        } => (
+            "write",
+            path.clone(),
+            Some(before.clone()),
+            Some(after.clone()),
+        ),
+        Step::NewIrqs {
+            known,
+            after,
+            restore,
+            ..
+        } => (
+            "new_irqs",
+            format!("新出现的中断（已有 {} 个不在内）", known.len()),
+            Some(restore.clone()),
+            Some(after.clone()),
+        ),
+        Step::Bind {
+            address, driver, ..
+        } => (
+            "bind",
+            address.clone(),
+            driver.clone(),
+            Some("vfio-pci".to_string()),
+        ),
+        Step::Module { name, also, .. } => {
+            let target = if also.is_empty() {
+                name.clone()
+            } else {
+                format!("{name}（附带 {}）", also.join("、"))
+            };
+            ("module", target, None, Some("已加载".to_string()))
+        }
+        Step::AllowedCpus {
+            unit,
+            before,
+            after,
+            ..
+        } => {
+            let all = |v: &String| {
+                if v.is_empty() {
+                    "不限".to_string()
+                } else {
+                    v.clone()
+                }
+            };
+            (
+                "allowed_cpus",
+                unit.clone(),
+                Some(all(before)),
+                Some(all(after)),
+            )
+        }
+    };
+    kiln_api::HostChangeStep {
+        change,
+        kind: kind.to_string(),
+        target,
+        before,
+        after,
     }
 }
 

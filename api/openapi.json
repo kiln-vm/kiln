@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.2.2"
+    "version": "0.3.0"
   },
   "paths": {
     "/v1/events": {
@@ -11,7 +11,7 @@
         "tags": [
           "machines"
         ],
-        "summary": "State changes as Server-Sent Events: first one `state` event for every\nVM that is not stopped, then each change as it happens.",
+        "summary": "State changes as Server-Sent Events: first one `state` event for every\nVM that is not stopped, then each change as it happens. New entries of\nthe event log come as `log` events with a `LogEntry`; clients that only\nwant states skip them.",
         "operationId": "events",
         "responses": {
           "200": {
@@ -93,6 +93,96 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/changes": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "The host changes in effect for running VMs, from their undo journals:\nwhat was changed and what stopping the VMs puts back.",
+        "operationId": "host_changes",
+        "responses": {
+          "200": {
+            "description": "Changes in effect, by owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HostChangeGroup"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/status": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Who the host is and how it is doing now: names, uptime, load, memory,\nQEMU version. Changes from moment to moment; plans do not use it.",
+        "operationId": "host_status",
+        "responses": {
+          "200": {
+            "description": "Host status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/log": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "kilnd's event log since it started, oldest first: state changes, host\nchanges, power operations, adjustments, USB devices. Kept in memory,\nthe newest 1000 entries.",
+        "operationId": "event_log",
+        "parameters": [
+          {
+            "name": "vm",
+            "in": "query",
+            "description": "Only entries about this VM.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many, the newest; default 200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entries, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  }
                 }
               }
             }
@@ -547,14 +637,11 @@
           },
           {
             "name": "timeout",
-            "in": "path",
+            "in": "query",
             "description": "Seconds to wait for the guest before stopping it; defaults to\n`[shutdown] timeout` in host.toml.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64",
               "minimum": 0
             }
@@ -1796,6 +1883,72 @@
         },
         "additionalProperties": false
       },
+      "HostChangeGroup": {
+        "type": "object",
+        "description": "One owner of host changes in effect and what it did, from its undo\njournal (`GET /v1/host/changes`).",
+        "required": [
+          "owner",
+          "vms",
+          "steps"
+        ],
+        "properties": {
+          "owner": {
+            "type": "string",
+            "description": "A VM's name for its own changes (VFIO); `_isolate`, `_irqs`,\n`_governor` or `_kvm-<param>` for changes the running VMs share."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostChangeStep"
+            },
+            "description": "What was done, oldest first; undone newest first."
+          },
+          "vms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The running VMs that need it."
+          }
+        }
+      },
+      "HostChangeStep": {
+        "type": "object",
+        "description": "One low-level change and what undoing it restores.",
+        "required": [
+          "change",
+          "kind",
+          "target"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value set."
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value before; what undoing puts back. None when there was none."
+          },
+          "change": {
+            "type": "string",
+            "description": "The plan's host change it belongs to, e.g. `vfio:0000:01:00.0`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`write`, `new_irqs`, `bind`, `module` or `allowed_cpus`."
+          },
+          "target": {
+            "type": "string",
+            "description": "What was changed: a file, a PCI address, a module, a unit."
+          }
+        }
+      },
       "HostInfo": {
         "type": "object",
         "description": "What Kiln knows about the host.",
@@ -1863,6 +2016,90 @@
             "items": {
               "$ref": "#/components/schemas/UsbDevice"
             }
+          }
+        }
+      },
+      "HostStatus": {
+        "type": "object",
+        "description": "Answer of `GET /v1/host/status`.",
+        "properties": {
+          "bios": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "DMI `bios_version`."
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`/proc/sys/kernel/hostname`."
+          },
+          "load": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "1, 5 and 15 minute load averages."
+          },
+          "memory_available_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`MemAvailable`: what can be used without swapping.",
+            "minimum": 0
+          },
+          "memory_total_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The machine's model as people know it: DMI `product_version` when it\nreads like a name (Lenovo keeps it there), else `product_name`."
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`PRETTY_NAME` of os-release."
+          },
+          "qemu": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First line of `qemu-system-x86_64 --version`; filled in by kilnd."
+          },
+          "uptime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The machine's maker, from DMI (`sys_vendor`), e.g. `LENOVO`."
           }
         }
       },
@@ -2120,6 +2357,43 @@
           "error"
         ]
       },
+      "LogEntry": {
+        "type": "object",
+        "description": "One entry of kilnd's event log (`GET /v1/log`); new entries also come\nas `log` events on `GET /v1/events`.",
+        "required": [
+          "seq",
+          "time",
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/Level"
+          },
+          "message": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increases by one per entry since kilnd started.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it happened, in milliseconds since the Unix epoch.",
+            "minimum": 0
+          },
+          "vm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The VM it is about; none for the host or kilnd itself."
+          }
+        }
+      },
       "LogicalCpu": {
         "type": "object",
         "required": [
@@ -2364,6 +2638,13 @@
           "device": {
             "type": "string"
           },
+          "device_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Device name from the pci.ids database, when it is installed."
+          },
           "driver": {
             "type": [
               "string",
@@ -2400,6 +2681,13 @@
           "vendor": {
             "type": "string",
             "description": "`0x10de`"
+          },
+          "vendor_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Vendor name from the pci.ids database, when it is installed."
           }
         }
       },

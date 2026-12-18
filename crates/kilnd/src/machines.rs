@@ -36,6 +36,7 @@ use std::time::Duration;
 mod adjust;
 mod host;
 mod launch;
+mod log;
 mod machine;
 mod placement;
 mod process;
@@ -45,6 +46,7 @@ mod usb;
 pub use adjust::{AdjustError, Adjusted};
 pub use host::{AcquireError, HostChanges};
 use launch::*;
+pub use log::EventLog;
 use machine::*;
 use placement::*;
 use process::*;
@@ -127,6 +129,8 @@ pub struct Machines {
     closing: watch::Sender<bool>,
     /// Host changes of the running VMs.
     host_changes: Arc<HostChanges>,
+    /// What happened since kilnd started.
+    log: Arc<EventLog>,
 }
 
 impl Default for Machines {
@@ -147,7 +151,18 @@ impl Machines {
             changes: broadcast::channel(256).0,
             closing: watch::channel(false).0,
             host_changes: Arc::new(host_changes),
+            log: Arc::default(),
         }
+    }
+
+    /// The event log.
+    pub fn log(&self) -> &EventLog {
+        &self.log
+    }
+
+    /// The host changes in effect, by owner.
+    pub fn host_changes(&self) -> Vec<kiln_api::HostChangeGroup> {
+        self.host_changes.snapshot()
     }
 
     /// Undoes the host changes `vm` needed, in the background of the caller.
@@ -159,6 +174,7 @@ impl Machines {
             .unwrap_or_else(|e| vec![e.to_string()]);
         for w in warnings {
             tracing::warn!(vm = %vm, warning = %w, "undoing host changes");
+            self.log.warn(Some(vm), format!("还原宿主机改动：{w}"));
         }
     }
 }
@@ -184,6 +200,7 @@ pub struct Machine {
     qmp: Qmp,
     state: watch::Sender<State>,
     changes: broadcast::Sender<StateChange>,
+    log: Arc<EventLog>,
     /// The task following its events; aborted when kilnd lets go of it.
     supervisor: Mutex<Option<JoinHandle<()>>>,
     /// IDs of devices QEMU reports deleted (`DEVICE_DELETED`).
@@ -291,6 +308,7 @@ impl Machines {
     }
 
     fn announce(&self, vm: &str, state: State) {
+        self.log.state(vm, state);
         let _ = self.changes.send(StateChange {
             vm: vm.to_owned(),
             state,
@@ -342,13 +360,24 @@ impl Machines {
             .unwrap_or_else(|e| Err(AcquireError::Failed(e.to_string())));
         match acquired {
             Ok(notes) => {
+                if !plan.host_changes.is_empty() {
+                    self.log.info(
+                        Some(&plan.vm),
+                        format!("宿主机改动已完成：{} 项", plan.host_changes.len()),
+                    );
+                }
                 for n in notes {
                     tracing::info!(vm = %plan.vm, "{n}");
+                    self.log.info(Some(&plan.vm), n);
                 }
             }
             Err(e) => {
                 self.slots.lock().unwrap().remove(&plan.vm);
                 self.announce(&plan.vm, State::Stopped);
+                let msg = match &e {
+                    AcquireError::Clash(m) | AcquireError::Failed(m) => m.clone(),
+                };
+                self.log.error(Some(&plan.vm), format!("启动失败：{msg}"));
                 return Err(match e {
                     AcquireError::Clash(m) => StartError::HostClash(m),
                     AcquireError::Failed(m) => {
@@ -379,6 +408,7 @@ impl Machines {
                     qmp,
                     state: watch::channel(State::Running).0,
                     changes: self.changes.clone(),
+                    log: self.log.clone(),
                     supervisor: Mutex::new(None),
                     deleted: broadcast::channel(16).0,
                 });
@@ -403,6 +433,7 @@ impl Machines {
                 Ok(machine)
             }
             Err(e) => {
+                self.log.error(Some(&plan.vm), format!("启动失败：{e}"));
                 self.release_host(&plan.vm).await;
                 self.slots.lock().unwrap().remove(&plan.vm);
                 self.announce(&plan.vm, State::Stopped);

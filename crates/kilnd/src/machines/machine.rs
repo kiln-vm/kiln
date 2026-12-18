@@ -16,6 +16,7 @@ impl Machine {
             changed
         });
         if changed {
+            self.log.state(&self.name, state);
             let _ = self.changes.send(StateChange {
                 vm: self.name.clone(),
                 state,

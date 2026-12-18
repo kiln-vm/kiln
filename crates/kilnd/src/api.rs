@@ -14,9 +14,9 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use kiln_api::{
-    API_VERSION, AdjustRequest, Adjusted, ApiError, Health, HealthStatus, HostInfo, Peer, Plan,
-    StateChange, StopResult, UsbAttachRequest, UsbAttached, VersionInfo, VmDocument, VmState,
-    VmStatus, VmSummary,
+    API_VERSION, AdjustRequest, Adjusted, ApiError, Health, HealthStatus, HostChangeGroup,
+    HostInfo, HostStatus, LogEntry, Peer, Plan, StateChange, StopResult, UsbAttachRequest,
+    UsbAttached, VersionInfo, VmDocument, VmState, VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
@@ -33,7 +33,7 @@ use crate::vms::{self, StoreError};
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
     paths(
-        health, version, whoami, host, host_advice, list_vms, get_vm, put_vm, vm_plan, plan_text,
+        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, vm_plan, plan_text,
         vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
         list_usb, attach_usb, detach_usb, events
     ),
@@ -69,6 +69,9 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/whoami", get(whoami))
         .route("/v1/host", get(host))
         .route("/v1/host/advice", get(host_advice))
+        .route("/v1/host/status", get(host_status))
+        .route("/v1/host/changes", get(host_changes))
+        .route("/v1/log", get(event_log))
         .route("/v1/vms", get(list_vms))
         .route("/v1/vms/{name}", get(get_vm).put(put_vm))
         .route("/v1/vms/{name}/plan", get(vm_plan))
@@ -348,6 +351,7 @@ fn failed(e: String) -> Response {
 }
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct ShutdownParams {
     /// Seconds to wait for the guest before stopping it; defaults to
     /// `[shutdown] timeout` in host.toml.
@@ -378,8 +382,16 @@ async fn shutdown_vm(
             .map(|c| c.shutdown.timeout.0)
             .unwrap_or_else(|_| kiln_spec::ShutdownTimeout::default().0),
     };
+    d.machines.log().info(Some(&name), "关机：按下电源键");
     match m.shutdown(grace).await {
-        Ok(how) => Json(StopResult { vm: name, how }).into_response(),
+        Ok(how) => {
+            if how == kiln_api::Stopped::Forced {
+                d.machines
+                    .log()
+                    .warn(Some(&name), "客户机在限定时间内没有关机，已强制停止");
+            }
+            Json(StopResult { vm: name, how }).into_response()
+        }
         Err(e) => failed(e),
     }
 }
@@ -396,6 +408,7 @@ async fn stop_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Resp
         Ok(m) => m,
         Err(r) => return r,
     };
+    d.machines.log().warn(Some(&name), "强制停止");
     match m.force_stop().await {
         Ok(how) => Json(StopResult { vm: name, how }).into_response(),
         Err(e) => failed(e),
@@ -415,7 +428,10 @@ async fn reset_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Res
         Err(r) => return r,
     };
     match m.reset().await {
-        Ok(()) => Json(status_of(&m)).into_response(),
+        Ok(()) => {
+            d.machines.log().warn(Some(&name), "重启（复位）");
+            Json(status_of(&m)).into_response()
+        }
         Err(e) => failed(e),
     }
 }
@@ -498,13 +514,17 @@ async fn adjust_vm(
                 AdjustError::HostClash(_) => (StatusCode::CONFLICT, "host_change_clash"),
                 AdjustError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "adjust_failed"),
             };
+            d.machines
+                .log()
+                .warn(Some(&name), format!("运行中调整没有生效：{e}"));
             return error(status, code, e.to_string());
         }
     };
     let saved = match text {
         Some(t) => {
             let n = name.clone();
-            match blocking(move || vms::write(&d, &n, &t)).await {
+            let d2 = d.clone();
+            match blocking(move || vms::write(&d2, &n, &t)).await {
                 Ok(_) => true,
                 Err(e) => {
                     return error(
@@ -517,6 +537,14 @@ async fn adjust_vm(
         }
         None => false,
     };
+    d.machines.log().info(
+        Some(&name),
+        if saved {
+            "运行中调整已生效，并写回了配置文件"
+        } else {
+            "运行中调整已生效（只对这次运行）"
+        },
+    );
     Json(Adjusted {
         vm: name,
         placement: adjusted.placement,
@@ -640,7 +668,16 @@ async fn attach_usb(
     };
     match m.usb_list().await {
         Ok(list) => match list.into_iter().find(|u| u.id == id) {
-            Some(u) => Json(u).into_response(),
+            Some(u) => {
+                d.machines.log().info(
+                    Some(&name),
+                    match (&u.vendor, &u.product) {
+                        (Some(v), Some(p)) => format!("接入 USB 设备 {v}:{p}（{}）", u.id),
+                        _ => format!("接入 USB 设备 {}", u.id),
+                    },
+                );
+                Json(u).into_response()
+            }
             None => failed(format!("USB 设备 {id} 接入后没有出现")),
         },
         Err(e) => failed(e),
@@ -731,17 +768,24 @@ async fn detach_usb(
         Err(r) => return r,
     };
     match m.usb_detach(&id).await {
-        Ok(()) => match m.usb_list().await {
-            Ok(list) => Json(list).into_response(),
-            Err(e) => failed(e),
-        },
+        Ok(()) => {
+            d.machines
+                .log()
+                .info(Some(&name), format!("拔出 USB 设备 {id}"));
+            match m.usb_list().await {
+                Ok(list) => Json(list).into_response(),
+                Err(e) => failed(e),
+            }
+        }
         Err(e) if e.starts_with("没有 ID") => error(StatusCode::NOT_FOUND, "usb_not_found", e),
         Err(e) => failed(e),
     }
 }
 
 /// State changes as Server-Sent Events: first one `state` event for every
-/// VM that is not stopped, then each change as it happens.
+/// VM that is not stopped, then each change as it happens. New entries of
+/// the event log come as `log` events with a `LogEntry`; clients that only
+/// want states skip them.
 #[utoipa::path(get, path = "/v1/events", tag = "machines",
     responses((status = 200, description = "`event: state` with a StateChange as data",
         content_type = "text/event-stream", body = StateChange)))]
@@ -750,32 +794,122 @@ async fn events(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     // Subscribe before taking the snapshot, so no change falls in between.
     let rx = d.machines.subscribe();
+    let logs = d.machines.log().subscribe();
     let initial: VecDeque<StateChange> = d.machines.list().into();
     let closing = d.machines.closing();
     let stream = futures_util::stream::unfold(
-        (initial, rx, closing),
-        |(mut initial, mut rx, mut closing)| async move {
-            let change = match initial.pop_front() {
-                Some(c) => c,
+        (initial, rx, logs, closing),
+        |(mut initial, mut rx, mut logs, mut closing)| async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let event = match initial.pop_front() {
+                Some(c) => state_event(&c),
                 None => loop {
                     tokio::select! {
                         got = rx.recv() => match got {
-                            Ok(c) => break c,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                            Ok(c) => break state_event(&c),
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return None,
+                        },
+                        got = logs.recv() => match got {
+                            Ok(e) => break Event::default()
+                                .event("log")
+                                .json_data(&e)
+                                .expect("a log entry serializes"),
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return None,
                         },
                         _ = closing.wait_for(|c| *c) => return None,
                     }
                 },
             };
-            let event = Event::default()
-                .event("state")
-                .json_data(&change)
-                .expect("a state change serializes");
-            Some((Ok(event), (initial, rx, closing)))
+            Some((Ok(event), (initial, rx, logs, closing)))
         },
     );
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn state_event(change: &StateChange) -> Event {
+    Event::default()
+        .event("state")
+        .json_data(change)
+        .expect("a state change serializes")
+}
+
+/// Who the host is and how it is doing now: names, uptime, load, memory,
+/// QEMU version. Changes from moment to moment; plans do not use it.
+#[utoipa::path(get, path = "/v1/host/status", tag = "host",
+    responses((status = 200, description = "Host status", body = HostStatus)))]
+async fn host_status(State(d): State<Arc<Daemon>>) -> Response {
+    let root = d.host_root.clone();
+    let mut status = tokio::task::spawn_blocking(move || kiln_hostinfo::probe_status(&root))
+        .await
+        .expect("host status probe panicked");
+    status.qemu = qemu_version(&d.plan.qemu_binary).await;
+    Json(status).into_response()
+}
+
+/// First line of `<qemu> --version`, once per binary.
+async fn qemu_version(binary: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+    if let Some(v) = CACHE.lock().unwrap().get_or_insert_default().get(binary) {
+        return v.clone();
+    }
+    let out = tokio::process::Command::new(binary)
+        .arg("--version")
+        .kill_on_drop(true)
+        .output();
+    let version = match tokio::time::timeout(Duration::from_secs(5), out).await {
+        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .next()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty()),
+        _ => None,
+    };
+    CACHE
+        .lock()
+        .unwrap()
+        .get_or_insert_default()
+        .insert(binary.to_string(), version.clone());
+    version
+}
+
+/// The host changes in effect for running VMs, from their undo journals:
+/// what was changed and what stopping the VMs puts back.
+#[utoipa::path(get, path = "/v1/host/changes", tag = "host",
+    responses((status = 200, description = "Changes in effect, by owner", body = Vec<HostChangeGroup>)))]
+async fn host_changes(State(d): State<Arc<Daemon>>) -> Response {
+    let machines = d.machines.clone();
+    let groups = tokio::task::spawn_blocking(move || machines.host_changes())
+        .await
+        .expect("host changes snapshot panicked");
+    Json(groups).into_response()
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct LogParams {
+    /// Only entries about this VM.
+    vm: Option<String>,
+    /// At most this many, the newest; default 200.
+    limit: Option<usize>,
+}
+
+/// kilnd's event log since it started, oldest first: state changes, host
+/// changes, power operations, adjustments, USB devices. Kept in memory,
+/// the newest 1000 entries.
+#[utoipa::path(get, path = "/v1/log", tag = "host",
+    params(LogParams),
+    responses((status = 200, description = "Entries, oldest first", body = Vec<LogEntry>)))]
+async fn event_log(State(d): State<Arc<Daemon>>, Query(p): Query<LogParams>) -> Response {
+    Json(
+        d.machines
+            .log()
+            .recent(p.vm.as_deref(), p.limit.unwrap_or(200)),
+    )
+    .into_response()
 }
 
 async fn probe(d: &Daemon) -> HostInfo {

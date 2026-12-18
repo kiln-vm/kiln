@@ -13,8 +13,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 mod firmware;
+mod pci_ids;
+mod status;
 
 pub use firmware::{FirmwareDescriptor, FirmwareInterface};
+pub use status::{HostStatus, probe_status};
 
 /// What Kiln knows about the host.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
@@ -137,6 +140,12 @@ pub struct PciDevice {
     pub device: String,
     pub subsystem_vendor: Option<String>,
     pub subsystem_device: Option<String>,
+    /// Vendor name from the pci.ids database, when it is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
+    /// Device name from the pci.ids database, when it is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     /// `0x030000`
     pub class: String,
     pub driver: Option<String>,
@@ -510,7 +519,8 @@ impl Prober {
     fn pci(&mut self) -> Vec<PciDevice> {
         let base = "/sys/bus/pci/devices";
         let mut uses = self.host_uses();
-        self.list_dir(base)
+        let mut devices = self
+            .list_dir(base)
             .into_iter()
             .map(|addr| {
                 let d = format!("{base}/{addr}");
@@ -527,10 +537,14 @@ impl Prober {
                         .and_then(|g| g.parse().ok()),
                     boot_vga: f(self, "boot_vga").as_deref() == Some("1"),
                     host_use: uses.remove(&addr).unwrap_or_default(),
+                    vendor_name: None,
+                    device_name: None,
                     address: addr,
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        pci_ids::fill(&self.root, &mut devices);
+        devices
     }
 
     /// PCI devices the host needs: those on the sysfs path of an active

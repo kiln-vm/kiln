@@ -155,6 +155,29 @@ impl Client {
         self.get_json("/v1/host/advice").await
     }
 
+    /// Names, uptime, load and free memory of the host.
+    pub async fn host_status(&self) -> Result<kiln_api::HostStatus, Error> {
+        self.get_json("/v1/host/status").await
+    }
+
+    /// The host changes in effect for running VMs.
+    pub async fn host_changes(&self) -> Result<Vec<kiln_api::HostChangeGroup>, Error> {
+        self.get_json("/v1/host/changes").await
+    }
+
+    /// The newest `limit` entries of kilnd's event log, oldest first.
+    pub async fn log(
+        &self,
+        vm: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<kiln_api::LogEntry>, Error> {
+        let path = match vm {
+            Some(vm) => format!("/v1/log?vm={}&limit={limit}", checked(vm)?),
+            None => format!("/v1/log?limit={limit}"),
+        };
+        self.get_json(&path).await
+    }
+
     pub async fn list_vms(&self) -> Result<Vec<VmSummary>, Error> {
         self.get_json("/v1/vms").await
     }

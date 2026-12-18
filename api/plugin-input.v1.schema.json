@@ -728,6 +728,13 @@
         "device": {
           "type": "string"
         },
+        "device_name": {
+          "description": "Device name from the pci.ids database, when it is installed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "driver": {
           "type": [
             "string",
@@ -764,6 +771,13 @@
         "vendor": {
           "description": "`0x10de`",
           "type": "string"
+        },
+        "vendor_name": {
+          "description": "Vendor name from the pci.ids database, when it is installed.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -645,6 +645,40 @@ async fn host_changes_are_shared_while_vms_run_and_undone_after() {
     machines.start(&b).await.unwrap();
     assert_eq!(host.allowed(), "4-7");
 
+    // The snapshot shows the shared changes, who needs them, and what
+    // stopping puts back.
+    let groups = machines.host_changes();
+    let kvm_group = groups
+        .iter()
+        .find(|g| g.owner == "_kvm-halt_poll_ns")
+        .unwrap();
+    assert_eq!(kvm_group.vms, ["a", "b"]);
+    let step = &kvm_group.steps[0];
+    assert_eq!(step.kind, "write");
+    assert!(
+        step.target
+            .ends_with("/sys/module/kvm/parameters/halt_poll_ns"),
+        "{step:?}"
+    );
+    assert_eq!(step.before.as_deref(), Some("200000"));
+    assert_eq!(step.after.as_deref(), Some("50000"));
+    let iso = groups.iter().find(|g| g.owner == "_isolate").unwrap();
+    assert_eq!(iso.steps[0].kind, "allowed_cpus");
+    assert_eq!(iso.steps[0].target, "system.slice");
+    assert_eq!(iso.steps[0].before.as_deref(), Some("不限"));
+    assert_eq!(iso.steps[0].after.as_deref(), Some("4-7"));
+    let said: Vec<String> = machines
+        .log()
+        .recent(Some("b"), 50)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    assert!(said.iter().any(|m| m.starts_with("启动失败")), "{said:?}");
+    assert!(
+        said.iter().any(|m| m == "宿主机改动已完成：2 项"),
+        "{said:?}"
+    );
+
     // A stops: what B needs stays.
     va.force_stop().await.unwrap();
     assert_eq!(host.halt_poll_ns(), "50000");

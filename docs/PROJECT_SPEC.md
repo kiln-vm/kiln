@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.2.2**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.3.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–4 步）。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -12,7 +12,7 @@
 | :--- | :--- |
 | 是什么 | 面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台，vm-studio 的重写版 |
 | 执行引擎 | [qemu-next](https://github.com/Renolis-Lyle/qemu-next)，通过 QMP 直接驱动，不使用 libvirt |
-| 当前能力 | 守护进程、Web 网关、命令行已打通，包含认证与 API 描述；可以保存虚拟机配置、探测宿主机、生成并预览启动计划；可以通过 API 和命令行启动、关机、强制停止、重置、暂停、继续虚拟机，热插拔 USB 设备，订阅状态变化；kilnd 重启后接管运行中的虚拟机；启动时执行计划里的宿主机改动（VFIO 绑定、调频、中断迁移、宿主机进程隔离、KVM 参数），停止时按回滚日志还原。宿主机改动只在假的目录树和用户级 systemd 上测过，**还没有在这台电脑上真实执行过** |
+| 当前能力 | 守护进程、Web 网关、命令行已打通，包含认证与 API 描述；可以保存虚拟机配置、探测宿主机、生成并预览启动计划；可以通过 API 和命令行启动、关机、强制停止、重置、暂停、继续虚拟机，热插拔 USB 设备，订阅状态变化；kilnd 重启后接管运行中的虚拟机；启动时执行计划里的宿主机改动（VFIO 绑定、调频、中断迁移、宿主机进程隔离、KVM 参数），停止时按回滚日志还原。宿主机改动先在假的目录树和用户级 systemd 上测试，并已在这台电脑上真机验收（直通 RTX 4060 的 Win11）。还没有网页界面（M4） |
 
 ## 2. 技术栈
 
@@ -163,6 +163,9 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/whoami` | `{"uid","gid","pid","authorized_by"}`，其中 `authorized_by` 取 `root` / `daemon_user` / `allowed_user` / `group` |
 | `GET /v1/host` | 宿主机信息（`HostInfo`） |
 | `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告，并指向 [HOST_TSC.md](HOST_TSC.md)。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
+| `GET /v1/host/status` | 宿主机现在的状态（`HostStatus`）：主机名、DMI 厂商和型号（`product_version` 像型号名时用它，否则用 `product_name`；跳过 `To Be Filled By O.E.M.` 这类占位值）、BIOS 版本、os-release 的 `PRETTY_NAME`、运行时间、负载、内存总量和可用量、QEMU 版本（`--version` 第一行，每个可执行文件只问一次）。随时会变，计划不用它 |
+| `GET /v1/host/changes` | 正在生效的宿主机改动，来自回滚日志，按所有者分组（`HostChangeGroup`）：虚拟机自己的（VFIO）在前，共用的（`_isolate`、`_irqs`、`_governor`、`_kvm-<参数>`）在后，各带需要它的虚拟机和每一步的对象、原值、现值 |
+| `GET /v1/log?vm=<名称>&limit=<条数>` | kilnd 的事件记录（`LogEntry`：序号、时间、虚拟机、级别、内容），旧的在前，默认最多 200 条：状态变化、宿主机改动完成或还原时的警告、启动失败、关机和强制停止、复位、运行中调整、USB 接入和拔出、kilnd 重启后的接管。只存在内存里，保留最新 1000 条，kilnd 重启后清空 |
 | `GET /v1/vms` | 配置列表：名称、描述、是否有效、运行状态 |
 | `GET /v1/vms/{name}` | 配置原文、解析结果、问题列表；不存在时 404 `vm_not_found` |
 | `PUT /v1/vms/{name}` | 请求体为 TOML。校验通过后保存并返回；不通过时返回 422 `invalid_config`，不保存 |
@@ -177,7 +180,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/vms/{name}/usb` | 已接入的 USB 设备 |
 | `POST /v1/vms/{name}/usb` | JSON 请求体：`{"bus","addr"}` 或 `{"vendor","product"}`，二选一，否则 400 `bad_usb_request`。宿主机上没有该设备 404 `usb_not_found`；同一 ID 有多个设备 409 `usb_ambiguous`（列出各自的总线和地址）；已接入 409 `usb_attached`。返回接入的设备 |
 | `DELETE /v1/vms/{name}/usb/{id}` | 移除并等设备消失，返回剩下的设备；没有这个 ID 404 `usb_not_found` |
-| `GET /v1/events` | Server-Sent Events：先为每台没停止的虚拟机发一条，然后每次状态变化发一条，事件名 `state`，数据 `{"vm","state"}`；kilnd 退出时结束 |
+| `GET /v1/events` | Server-Sent Events：先为每台没停止的虚拟机发一条，然后每次状态变化发一条，事件名 `state`，数据 `{"vm","state"}`；事件记录的新条目以事件名 `log` 发送，数据是 `LogEntry`（只关心状态的客户端跳过它，`kiln-client` 就是这样）；kilnd 退出时结束 |
 
 - 对没有在运行的虚拟机做电源操作或 USB 操作：409 `vm_not_running`。
 | 其他路径 | 404 `{"code":"not_found","message":…}` |
@@ -209,7 +212,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - 内存与 2M 大页；
   - KVM 模块参数；
   - IOMMU 组；
-  - PCI 设备（类别、驱动、IOMMU 组、是否为启动显卡、宿主机正在怎样使用它：亮着的显示器、挂载的分区或交换区、默认路由的网卡）；
+  - PCI 设备（类别、驱动、IOMMU 组、是否为启动显卡、宿主机正在怎样使用它：亮着的显示器、挂载的分区或交换区、默认路由的网卡；装了 pci.ids 数据库（hwdata）时另有厂商和设备名称，只用于显示）；
   - USB 设备；
   - 内核版本和少数相关的内核启动参数；`nohz_full` 和 `isolcpus` 实际生效的 CPU（内核不支持 `nohz_full` 时为空）。
 - **不记录的内容**：USB 序列号；内核启动参数里与虚拟机无关的项（如根分区）。
@@ -325,5 +328,5 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 11. 尚未实现
 
-- Svelte 前端（目前只有网关自带的临时页面）；
+- Svelte 前端只完成了一部分。已有：登录、控制台外壳（对象树、标签页、状态栏、实时状态）；宿主机摘要、设备（PCI、USB）、正在生效的宿主机改动、事件；虚拟机摘要、电源操作、运行中调整、设备与 USB 热插拔、宿主机改动、事件、启动计划预览。还没有：编辑配置与新建虚拟机、配置历史、监控图表、远程画面、CPU 拓扑与拖动绑核、快照、深色主题；
 - 许可证尚未确定。

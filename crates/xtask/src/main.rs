@@ -5,6 +5,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod ts;
+
 #[derive(Parser)]
 #[command(name = "cargo xtask")]
 struct Args {
@@ -15,8 +17,8 @@ struct Args {
 #[derive(Subcommand)]
 enum Task {
     /// Regenerate files derived from the code: api/openapi.json, the plugin
-    /// protocol schemas (api/plugin-*.schema.json), and later the web UI's
-    /// TypeScript types (web/src/lib/api/).
+    /// protocol schemas (api/plugin-*.schema.json), the plugin examples, and
+    /// the web UI's TypeScript types (web/src/lib/api/types.ts).
     Codegen {
         /// Only report files that are out of date; change nothing.
         #[arg(long)]
@@ -32,10 +34,16 @@ struct Output {
 
 fn outputs() -> Vec<Output> {
     use kiln_plan::{PLAN_VERSION, SchemaSide, plugin_json_schema};
+    let openapi = kilnd::api::openapi_json();
+    let types = ts::generate(&openapi).expect("api/openapi.json translates to TypeScript");
     vec![
         Output {
             path: "api/openapi.json".into(),
-            content: kilnd::api::openapi_json(),
+            content: openapi,
+        },
+        Output {
+            path: "web/src/lib/api/types.ts".into(),
+            content: types,
         },
         Output {
             path: format!("api/plugin-input.v{PLAN_VERSION}.schema.json"),
@@ -109,9 +117,6 @@ fn codegen(check: bool) -> anyhow::Result<bool> {
             std::fs::write(&path, &out.content)?;
             println!("updated    {}", out.path);
         }
-    }
-    if !root.join("web/package.json").exists() {
-        println!("skipped    web/src/lib/api/ (no web/ project yet)");
     }
     Ok(!(check && stale))
 }

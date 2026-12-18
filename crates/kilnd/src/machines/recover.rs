@@ -74,11 +74,13 @@ impl Machines {
             let result = match result {
                 Ok((state, plan)) => {
                     tracing::info!(vm = %vm, ?state, "took over running VM");
+                    self.log.info(Some(&vm), "kilnd 重启后接管了这台虚拟机");
                     plans.push(plan);
                     Ok(state)
                 }
                 Err(e) => {
                     tracing::warn!(vm = %vm, error = %e, "did not take over VM");
+                    self.log.warn(Some(&vm), format!("没有接管：{e}"));
                     Err(e)
                 }
             };
@@ -91,6 +93,8 @@ impl Machines {
             .unwrap_or_else(|e| vec![e.to_string()]);
         for w in warnings {
             tracing::warn!(warning = %w, "host changes after a restart");
+            self.log
+                .warn(None, format!("kilnd 重启后核对宿主机改动：{w}"));
         }
         self.rebalance();
         out
@@ -158,6 +162,7 @@ impl Machines {
             qmp,
             state: watch::channel(state).0,
             changes: self.changes.clone(),
+            log: self.log.clone(),
             supervisor: Mutex::new(None),
             deleted: broadcast::channel(16).0,
         });
