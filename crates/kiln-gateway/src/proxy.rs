@@ -57,6 +57,12 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "bad_path", "malformed path"),
     };
     strip(&mut parts.headers);
+    // Tell kilnd's audit log where the request came from; a browser's own
+    // value is replaced.
+    let client = crate::client_label(&parts.extensions);
+    if let Ok(v) = header::HeaderValue::from_str(&client) {
+        parts.headers.insert(kiln_api::CLIENT_HEADER, v);
+    }
     let upstream = Request::from_parts(parts, Limited::new(body, MAX_BODY));
 
     match state.client.send(upstream).await {

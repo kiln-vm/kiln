@@ -95,6 +95,53 @@ fn acpi_tables_are_passed_in_order() {
 }
 
 #[test]
+fn bridges_are_checked_against_the_host() {
+    let codes = |host: &HostInfo, br: &str| {
+        let mut s = spec("linux-minimal");
+        s.networks = vec![
+            serde_json::from_value(serde_json::json!({"mode": "bridge", "bridge": br})).unwrap(),
+        ];
+        let p = plan(&s, host, &PlanContext::default());
+        let mut c: Vec<String> = p
+            .notes
+            .iter()
+            .map(|n| n.code.clone())
+            .filter(|c| c.starts_with("network.bridge"))
+            .collect();
+        c.sort();
+        c
+    };
+    let mut host = ryzen();
+    host.bridge_allow = vec!["br0".into(), "br1".into()];
+    host.bridge_deny = vec!["br1".into()];
+    // A host snapshot without bridges: only bridge.conf is checked.
+    assert!(codes(&host, "br0").is_empty());
+    host.bridges = vec![
+        kiln_hostinfo::HostBridge {
+            name: "br0".into(),
+            up: true,
+            ports: vec![],
+            allowed: true,
+        },
+        kiln_hostinfo::HostBridge {
+            name: "br2".into(),
+            up: false,
+            ports: vec![],
+            allowed: false,
+        },
+    ];
+    assert!(codes(&host, "br0").is_empty());
+    assert_eq!(
+        codes(&host, "br1"),
+        ["network.bridge_denied", "network.bridge_missing"]
+    );
+    assert_eq!(
+        codes(&host, "br2"),
+        ["network.bridge_down", "network.bridge_not_allowed"]
+    );
+}
+
+#[test]
 fn qemu_comes_from_the_vm_then_host_toml_then_kilnd() {
     let mut ctx = PlanContext {
         qemu_binary: "/kilnd/qemu".into(),
@@ -465,6 +512,10 @@ fn plugin_results_outside_the_rules_are_rejected() {
             "qemu.binary",
             Box::new(|v| v["qemu"]["binary"] = "/tmp/qemu".into()),
         ),
+        (
+            "qemu.timezone",
+            Box::new(|v| v["qemu"]["timezone"] = "../../tmp/x".into()),
+        ),
         ("格式", Box::new(|v| v["plan_version"] = 2.into())),
         // Kinds of host change Kiln does not know fail to parse.
         (
@@ -717,6 +768,30 @@ fn clock_rules() {
     assert!(arg(&p, "cpu").contains("invtsc=on"));
     assert!(codes(&p).contains(&"clock.tsc_unstable".to_string()));
 
+    // The RTC can keep another zone than the host's: QEMU runs in it.
+    let p = plan(
+        &vm("[clock]\nrtc_timezone = \"Asia/Shanghai\"\n"),
+        &host,
+        &ctx,
+    );
+    assert_eq!(p.qemu.timezone.as_deref(), Some("Asia/Shanghai"));
+    assert_eq!(arg(&p, "rtc"), "base=localtime,driftfix=slew");
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.message.contains("localtime（Asia/Shanghai 时区）"))
+    );
+    // A UTC RTC ignores it, with a warning.
+    let p = plan(
+        &vm("[clock]\nrtc_base = \"utc\"\nrtc_timezone = \"Asia/Shanghai\"\n"),
+        &host,
+        &ctx,
+    );
+    assert_eq!(p.qemu.timezone, None);
+    assert!(codes(&p).contains(&"clock.timezone_unused".to_string()));
+    // No zone: the host's, and nothing in the plan.
+    assert_eq!(plan(&vm(""), &host, &ctx).qemu.timezone, None);
+
     // Linux: kvmclock and a UTC RTC, nothing else added.
     let mut linux = vm("");
     linux.guest.os = kiln_spec::GuestOs::Linux;
@@ -930,4 +1005,176 @@ fn listed_cpus_pair_guest_smt_with_host_siblings() {
     let p = plan(&vm("4-7", 2), &ryzen(), &ctx);
     assert_eq!(p.placement.vcpus, [4, 5, 6, 7]);
     assert!(!split(&p));
+}
+
+fn edits(v: serde_json::Value) -> Vec<kiln_spec::ArgEdit> {
+    serde_json::from_value(v).unwrap()
+}
+
+fn codes(p: &Plan, prefix: &str) -> Vec<(Level, String)> {
+    p.notes
+        .iter()
+        .filter(|n| n.code.starts_with(prefix))
+        .map(|n| (n.level, n.code.clone()))
+        .collect()
+}
+
+#[test]
+fn arg_edits_in_the_configuration_change_the_plan() {
+    let mut s = spec("win11");
+    s.qemu.extra_args = vec!["-global".into(), "a.b=1".into()];
+    s.qemu.arg = edits(serde_json::json!([
+        {"id": "rtc", "set": {"driftfix": "none", "clock": "host"}},
+        {"id": "cpu", "unset": ["invtsc", "no-such-option"]},
+        {"id": "msg", "remove": true},
+        {"id": "extra:0", "value": "a.b=2"},
+        {"flag": "-device", "value": "virtio-rng-pci,id=rng0"},
+        {"id": "gone", "remove": true},
+    ]));
+    assert!(kiln_spec::check_arg_edits(&s.qemu.arg, "qemu.arg").is_empty());
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    assert!(p.ok, "{:#?}", p.notes);
+    let rtc = p.arg("rtc").unwrap();
+    assert_eq!(
+        rtc.value.as_ref().unwrap().to_string(),
+        "base=localtime,driftfix=none,clock=host"
+    );
+    assert_eq!(rtc.source, "kiln+config");
+    let cpu = p.arg("cpu").unwrap().value.as_ref().unwrap();
+    assert!(cpu.get("invtsc").is_none() && cpu.get("topoext").is_some());
+    assert!(p.arg("msg").is_none());
+    assert_eq!(
+        p.arg("extra:0")
+            .unwrap()
+            .value
+            .as_ref()
+            .unwrap()
+            .to_string(),
+        "a.b=2"
+    );
+    let rng = p.arg("user:4").unwrap();
+    assert_eq!(
+        (rng.flag.as_str(), rng.source.as_str()),
+        ("-device", "config")
+    );
+    assert_eq!(p.qemu.argv.last().unwrap(), "virtio-rng-pci,id=rng0");
+    // Unused edits warn and do not stop the VM.
+    assert_eq!(
+        codes(&p, "qemu.arg"),
+        [
+            (Level::Warn, "qemu.arg_unused".into()),
+            (Level::Warn, "qemu.arg_unused".into()),
+            (Level::Info, "qemu.arg_edits".into()),
+        ]
+    );
+}
+
+#[test]
+fn what_kilnd_needs_is_locked() {
+    let mut s = spec("linux-minimal");
+    s.qemu.arg = edits(serde_json::json!([
+        {"id": "qmp", "value": "tcp:0.0.0.0:4444"},
+        {"id": "S", "remove": true},
+        {"flag": "-monitor", "value": "stdio"},
+        {"id": "cpu", "flag": "-cpu"},
+    ]));
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    assert!(!p.ok);
+    assert_eq!(
+        codes(&p, "qemu.arg"),
+        [
+            (Level::Error, "qemu.arg_locked".into()),
+            (Level::Error, "qemu.arg_locked".into()),
+            (Level::Error, "qemu.arg_locked".into()),
+            (Level::Error, "qemu.arg_duplicate".into()),
+        ]
+    );
+    assert_eq!(p.arg("S").unwrap().flag, "-S");
+}
+
+#[test]
+fn arg_edits_have_one_shape() {
+    let bad = edits(serde_json::json!([
+        {"id": "cpu"},
+        {"set": {"a": "1"}},
+        {"id": "cpu", "remove": true, "unset": ["x"]},
+        {"flag": "-device", "remove": true},
+        {"flag": "device"},
+        {"id": "cpu", "set": {"a,b": "1"}},
+        {"id": "two words", "remove": true},
+    ]));
+    let issues = kiln_spec::check_arg_edits(&bad, "qemu.arg");
+    let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "qemu.arg[0]",
+            "qemu.arg[1]",
+            "qemu.arg[2]",
+            "qemu.arg[3]",
+            "qemu.arg[4].flag",
+            "qemu.arg[5]",
+            "qemu.arg[6].id",
+        ]
+    );
+}
+
+#[test]
+fn one_start_can_edit_args_and_skip_plugins() {
+    let mut s = spec("linux-minimal");
+    s.plugins = vec![
+        serde_json::from_value(serde_json::json!({"name": "demo"})).unwrap(),
+        serde_json::from_value(serde_json::json!({"name": "other"})).unwrap(),
+    ];
+    let mut p = plan(&s, &ryzen(), &PlanContext::default());
+    kiln_plan::apply_arg_edits(
+        &mut p,
+        &edits(serde_json::json!([{"id": "msg", "set": {"guest-name": "on"}}])),
+        kiln_plan::SOURCE_ONCE,
+    );
+    kiln_plan::skip_plugins(&mut p, &["other".into(), "nope".into()]);
+    assert!(p.ok);
+    assert_eq!(p.plugins, ["demo"]);
+    assert_eq!(p.arg("msg").unwrap().source, "kiln+once");
+    assert_eq!(
+        codes(&p, "plugin.skipped"),
+        [
+            (Level::Info, "plugin.skipped".into()),
+            (Level::Warn, "plugin.skipped".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_changing_your_edit_is_reported() {
+    let mut s = spec("linux-minimal");
+    s.qemu.arg = edits(serde_json::json!([
+        {"id": "msg", "set": {"guest-name": "on"}},
+        {"flag": "-global", "value": "x.y=1", "id": "mine"},
+    ]));
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    let after = run_plugin(&p, |v| {
+        let a = args(v);
+        for x in a.iter_mut() {
+            if x["id"] == "msg" {
+                x["value"] = "timestamp=off".into();
+            }
+        }
+        a.retain(|x| x["id"] != "mine");
+    })
+    .unwrap();
+    let notes: Vec<&str> = after
+        .notes
+        .iter()
+        .filter(|n| n.code == "plugin.overrode_edit")
+        .map(|n| n.message.as_str())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "插件 demo 把你改的参数 msg 从「-msg timestamp=on,guest-name=on」改成了「-msg timestamp=off」",
+            "插件 demo 删掉了你改过的参数 mine（-global x.y=1）",
+        ]
+    );
+    assert_eq!(after.arg("msg").unwrap().source, "kiln+config+plugin:demo");
 }

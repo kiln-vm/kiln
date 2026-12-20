@@ -37,6 +37,8 @@ pub(crate) struct ClockPlan {
     /// `None`: QEMU's default.
     pub hpet: Option<bool>,
     pub rtc_base: &'static str,
+    /// QEMU's time zone, for an RTC that starts from local time.
+    pub timezone: Option<String>,
     pub driftfix: bool,
     pub pit: Option<&'static str>,
     /// `Some(false)`: hide kvmclock from the guest.
@@ -172,6 +174,17 @@ pub(crate) fn resolve(
         RtcBase::Auto if windows => "localtime",
         RtcBase::Auto => "utc",
     };
+    let timezone = match (&c.rtc_timezone, rtc_base) {
+        (Some(tz), "localtime") => Some(tz.clone()),
+        (Some(tz), _) => {
+            notes.warn(
+                "clock.timezone_unused",
+                format!("rtc_timezone = \"{tz}\" 没用上：RTC 从 utc 开始，和时区无关"),
+            );
+            None
+        }
+        (None, _) => None,
+    };
     let driftfix = match c.rtc_driftfix {
         RtcDriftfix::Slew => true,
         RtcDriftfix::None => false,
@@ -237,7 +250,11 @@ pub(crate) fn resolve(
         parts.push(format!("HPET {}", if h { "开" } else { "关" }));
     }
     parts.push(format!(
-        "RTC 从 {rtc_base} 开始{}",
+        "RTC 从 {rtc_base}{} 开始{}",
+        timezone
+            .as_deref()
+            .map(|tz| format!("（{tz} 时区）"))
+            .unwrap_or_default(),
         if driftfix {
             "，补发丢失的中断（slew）"
         } else {
@@ -258,6 +275,7 @@ pub(crate) fn resolve(
         tsc_hz,
         hpet,
         rtc_base,
+        timezone,
         driftfix,
         pit,
         kvmclock,

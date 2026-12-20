@@ -5,6 +5,9 @@
 //! credentials; the web gateway is just another caller.
 
 pub mod api;
+pub mod audit;
+pub mod bench;
+pub mod browse;
 pub mod daemon;
 pub mod disks;
 pub mod hostconf;

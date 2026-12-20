@@ -87,11 +87,13 @@ fn plan(dir: &Path) -> Plan {
             binary: QEMU.into(),
             argv: kiln_plan::qemu::render(QEMU, &args),
             args,
+            timezone: None,
         },
         helpers: Vec::new(),
         prepare: vec![Prepare::Dir {
             path: run,
             mode: "0700".into(),
+            qemu: true,
         }],
         host_changes: Vec::new(),
         placement: Placement {
@@ -137,7 +139,8 @@ async fn starts_pins_pauses_and_stops() {
         return;
     }
     let dir = common::test_dir();
-    let plan = plan(dir.path());
+    let mut plan = plan(dir.path());
+    plan.qemu.timezone = Some("Asia/Shanghai".into());
     let machines = Arc::new(Machines::default());
     let mut changes = machines.subscribe();
 
@@ -145,6 +148,13 @@ async fn starts_pins_pauses_and_stops() {
     assert_eq!(next(&mut changes).await, State::Starting);
     assert_eq!(next(&mut changes).await, State::Running);
     assert_eq!(machines.state("test"), State::Running);
+
+    // QEMU runs in the plan's time zone, which a localtime RTC follows.
+    let environ = std::fs::read(format!("/proc/{}/environ", vm.pid)).unwrap();
+    assert!(
+        environ.split(|b| *b == 0).any(|v| v == b"TZ=Asia/Shanghai"),
+        "TZ not set"
+    );
 
     // Each vCPU thread runs on its own CPU; QEMU's other threads on the
     // emulator CPUs.
@@ -314,6 +324,7 @@ fn with_swtpm(dir: &Path, plan: &mut Plan) -> String {
     plan.prepare.push(Prepare::Dir {
         path: tpm.clone(),
         mode: "0700".into(),
+        qemu: true,
     });
     plan.helpers.push(Helper {
         name: "swtpm".into(),

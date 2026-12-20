@@ -151,6 +151,11 @@ pub(super) async fn supervise(
         }
     }
     let _ = fs::remove_file(&record);
+    // Before the host changes: undoing a VFIO binding removes its node.
+    let grants = std::mem::take(&mut *machine.grants.lock().unwrap());
+    for w in restore_all(&grants) {
+        machines.log.warn(Some(&machine.name), w);
+    }
     machines.release_host(&machine.name).await;
 
     machines.slots.lock().unwrap().remove(&machine.name);

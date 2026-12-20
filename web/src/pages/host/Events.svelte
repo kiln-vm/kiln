@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Select, SelectItem } from 'carbon-components-svelte';
   import type { Level } from '../../lib/api/types';
   import { live } from '../../lib/live.svelte';
   import EventTable from '../../lib/ui/EventTable.svelte';
@@ -17,20 +18,16 @@
 
 <div class="body">
   <div class="bar">
-    <label>对象
-      <select class="input" bind:value={vm}>
-        <option value="">全部</option>
-        <option value="-">宿主机</option>
-        {#each live.vms as v (v.name)}<option value={v.name}>{v.name}</option>{/each}
-      </select>
-    </label>
-    <label>级别
-      <select class="input" bind:value={level}>
-        <option value="">全部</option>
-        <option value="warn">警告及以上</option>
-        <option value="error">只看错误</option>
-      </select>
-    </label>
+    <Select inline size="sm" labelText="对象" bind:selected={vm}>
+      <SelectItem value="" text="全部" />
+      <SelectItem value="-" text="宿主机" />
+      {#each live.vms as v (v.name)}<SelectItem value={v.name} text={v.name} />{/each}
+    </Select>
+    <Select inline size="sm" labelText="级别" bind:selected={level}>
+      <SelectItem value="" text="全部" />
+      <SelectItem value="warn" text="警告及以上" />
+      <SelectItem value="error" text="只看错误" />
+    </Select>
     <span class="muted note">kilnd 启动以来的事件，最新的在前；kilnd 重启后清空。</span>
   </div>
   <section class="panel" aria-label="事件">
@@ -41,6 +38,5 @@
 <style>
   .body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 12.5px; }
-  label { display: inline-flex; align-items: center; gap: 6px; }
   .note { font-size: 12px; }
 </style>

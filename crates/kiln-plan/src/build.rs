@@ -58,7 +58,11 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         clock: ClockPlan::default(),
         iothreads: 0,
         state: format!("{}/vms/{}", ctx.state_dir.trim_end_matches('/'), spec.name),
-        run: format!("{}/vms/{}", ctx.run_dir.trim_end_matches('/'), spec.name),
+        run: format!(
+            "{}/vms/{}/qemu",
+            ctx.run_dir.trim_end_matches('/'),
+            spec.name
+        ),
         notes: Notes::default(),
         head: Vec::new(),
         ports: Vec::new(),
@@ -68,13 +72,25 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         helpers: Vec::new(),
         host_changes: Vec::new(),
     };
+    // QEMU may pass through the state directory to its own `tpm/` but not
+    // look inside; kilnd opens the other files there for it.
     b.prepare.push(Prepare::Dir {
         path: b.state.clone(),
-        mode: "0700".into(),
+        mode: "0711".into(),
+        qemu: false,
+    });
+    // kilnd keeps its own files (logs, the runtime record) in the VM's run
+    // directory; QEMU creates its sockets in `qemu/` inside, the only place
+    // there it may write.
+    b.prepare.push(Prepare::Dir {
+        path: b.run.trim_end_matches("/qemu").to_string(),
+        mode: "0711".into(),
+        qemu: false,
     });
     b.prepare.push(Prepare::Dir {
         path: b.run.clone(),
         mode: "0700".into(),
+        qemu: true,
     });
 
     b.check_host();
@@ -118,6 +134,7 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         qemu: QemuCommand {
             binary,
             args,
+            timezone: b.clock.timezone.clone(),
             argv: Vec::new(),
         },
         helpers: b.helpers,
@@ -129,6 +146,9 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         notes: b.notes.0,
     };
     plan.refresh();
+    if !spec.qemu.arg.is_empty() {
+        crate::edits::apply_arg_edits(&mut plan, &spec.qemu.arg, crate::edits::SOURCE_CONFIG);
+    }
     plan
 }
 

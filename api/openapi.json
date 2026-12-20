@@ -3,9 +3,84 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "paths": {
+    "/v1/audit": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "kilnd's audit log, newest first: every request that changed something,\nevery remote-screen connection and every refused caller, with who sent\nit (uid from the socket) and what kilnd answered. Kept on disk across\nrestarts (`--audit-log`).",
+        "operationId": "audit_log",
+        "parameters": [
+          {
+            "name": "vm",
+            "in": "query",
+            "description": "Only requests about this VM.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many, the newest; default 200, at most 5000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Records, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEntry"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The audit file cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/disks": {
       "get": {
         "tags": [
@@ -20,6 +95,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DiskStorage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -53,8 +138,38 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Something is at that path already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -114,6 +229,36 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The starting text is not TOML, or a path does not fit it",
             "content": {
@@ -144,6 +289,98 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fs": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "summary": "One directory of the host: names, kinds and sizes, for picking disk\nimages and ISOs. Any directory may be listed. Symbolic links count as\nwhat they point to; at most 5000 entries.",
+        "operationId": "list_dir",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path; without it, the default directory for new disk\nimages when it exists, else `/`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing at that path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not an absolute path, or not a directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The directory could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -165,6 +402,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -183,6 +430,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HostInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -208,8 +465,100 @@
               }
             }
           },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "host.toml is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/host/bench": {
+      "post": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Measures how late timers fire on host CPUs (like `cyclictest`), from\nthe host side: one SCHED_FIFO thread per CPU wakes every `interval_us`\nfor `seconds` and records how late it ran, and the interrupts each CPU\ntook meanwhile are counted. CPUs a running VM's vCPUs may use are\nskipped, so guests are not disturbed. Answers when done; one\nmeasurement at a time.",
+        "operationId": "host_bench",
+        "requestBody": {
+          "description": "What to measure; every field may be left out",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BenchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The measurement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BenchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another measurement is running (`bench_running`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Bad settings or no CPU left to measure (`invalid_bench`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -241,6 +590,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -259,6 +618,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HostConfigDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -303,8 +672,38 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Changed since `revision`; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -354,6 +753,36 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The starting text is not TOML, or a path does not fit it",
             "content": {
@@ -385,6 +814,16 @@
               }
             }
           },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "host.toml is not valid",
             "content": {
@@ -412,6 +851,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HostStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -460,6 +909,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -488,6 +957,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -533,6 +1032,57 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/qemu/locks": {
+      "get": {
+        "tags": [
+          "plan"
+        ],
+        "summary": "The QEMU arguments edits may not change and the flags they may not\nadd, with why: the same lists that bind plan plugins.",
+        "operationId": "qemu_locks",
+        "responses": {
+          "200": {
+            "description": "The locked arguments and flags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QemuLocks"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -551,6 +1101,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatsHistory"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -575,6 +1135,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -596,6 +1166,16 @@
                   "items": {
                     "$ref": "#/components/schemas/VmSummary"
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -628,6 +1208,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VmDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -700,8 +1300,38 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Exists (`create`) or changed since `revision`; nothing stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -742,6 +1372,26 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
             "description": "No such VM",
@@ -805,8 +1455,38 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Not running, the changes need a restart (`restart_needed`), its CPUs are taken, or another running VM wants a different value for a host-wide setting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -869,6 +1549,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -907,6 +1607,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ConfigVersionText"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -953,6 +1673,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Not running",
             "content": {
@@ -995,6 +1735,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No such VM",
             "content": {
@@ -1007,6 +1767,96 @@
           },
           "422": {
             "description": "The configuration is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "plan"
+        ],
+        "summary": "The plan a start with these one-time changes would use, to check them\nbefore starting.",
+        "operationId": "preview_start",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOptions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The plan; `ok` is false when it has errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration or the changes are not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1043,6 +1893,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1085,6 +1955,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1142,6 +2032,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Not running",
             "content": {
@@ -1183,6 +2093,26 @@
                   "items": {
                     "$ref": "#/components/schemas/Snapshot"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1237,6 +2167,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No such VM",
             "content": {
@@ -1249,6 +2199,16 @@
           },
           "409": {
             "description": "The VM is not stopped, or another snapshot operation runs (`vm_busy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1300,6 +2260,26 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
             "description": "No such snapshot",
@@ -1362,6 +2342,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No such snapshot",
             "content": {
@@ -1403,6 +2403,23 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "Changes for this start only; may be left out",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StartOptions"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Running",
@@ -1410,6 +2427,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VmStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1434,8 +2471,18 @@
               }
             }
           },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "The configuration or its plan has errors",
+            "description": "The configuration, the one-time changes or the plan have errors",
             "content": {
               "application/json": {
                 "schema": {
@@ -1486,6 +2533,26 @@
               }
             }
           },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No such VM",
             "content": {
@@ -1524,6 +2591,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StopResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1569,6 +2656,26 @@
                   "items": {
                     "$ref": "#/components/schemas/UsbAttached"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1633,6 +2740,16 @@
               }
             }
           },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No such device on the host",
             "content": {
@@ -1645,6 +2762,16 @@
           },
           "409": {
             "description": "Not running, already plugged in, or the IDs match several devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1693,6 +2820,26 @@
                   "items": {
                     "$ref": "#/components/schemas/UsbAttached"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1947,6 +3094,145 @@
         },
         "additionalProperties": false
       },
+      "ArgEdit": {
+        "type": "object",
+        "description": "One edit to the QEMU command line, by argument ID as the plan shows it.\n\n- Change: `id`, then any of `value` (the whole value), `set` (options\n  to set, added when missing) and `unset` (options to drop).\n- Remove: `id` and `remove = true`.\n- Add: `flag`, optionally `value` and `id` (default `user:<n>`).",
+        "properties": {
+          "flag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Adds a new argument with this flag, e.g. `-device`."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "set": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "unset": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One request in kilnd's audit log (`GET /v1/audit`): every request that\nchanges something, every remote-screen connection, and every request\nfrom a caller that was not let in.",
+        "required": [
+          "time",
+          "uid",
+          "allowed",
+          "method",
+          "path",
+          "status",
+          "millis"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "False when the caller was not let in."
+          },
+          "body": {
+            "description": "The request body, when it is JSON of at most 4 KiB."
+          },
+          "body_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the request body in bytes.",
+            "minimum": 0
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the caller says it is ([`CLIENT_HEADER`]); not verified."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The error code and message, when the request failed."
+          },
+          "method": {
+            "type": "string"
+          },
+          "millis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long kilnd took to answer, in milliseconds.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "Path and query, e.g. `/v1/vms/win11/shutdown?timeout=60`."
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status kilnd answered with.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the request arrived, in milliseconds since the Unix epoch.",
+            "minimum": 0
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The caller's uid, from the socket's peer credentials.",
+            "minimum": 0
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's user name, when the uid has one."
+          },
+          "vm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The VM the path names, if any."
+          }
+        }
+      },
       "AuthReason": {
         "type": "string",
         "description": "Why the daemon accepted a caller.",
@@ -1956,6 +3242,99 @@
           "allowed_user",
           "group"
         ]
+      },
+      "BenchRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/host/bench`: measure how late timers fire on host CPUs.",
+        "properties": {
+          "cpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "CPUs to measure, e.g. `\"4-7,20-23\"`. Default: every online CPU that\nno running VM's vCPUs may use."
+          },
+          "interval_us": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Timer period in microseconds, 100–100000. Default 1000.",
+            "minimum": 0
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "SCHED_FIFO priority of the measuring threads, 1–99; 0 measures with\nnormal scheduling. Default 80.",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long to measure, 1–300 seconds. Default 10.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BenchResult": {
+        "type": "object",
+        "description": "Answer of `POST /v1/host/bench`.",
+        "required": [
+          "seconds",
+          "interval_us",
+          "scheduling",
+          "clocksource",
+          "cpus"
+        ],
+        "properties": {
+          "clocksource": {
+            "type": "string",
+            "description": "The host's clock source while measuring, e.g. `tsc`."
+          },
+          "cpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CpuLatency"
+            },
+            "description": "One row per measured CPU."
+          },
+          "interval_us": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Things to know when reading the numbers."
+          },
+          "scheduling": {
+            "type": "string",
+            "description": "How the measuring threads were scheduled: `fifo 80` or `normal`."
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkippedCpu"
+            },
+            "description": "CPUs asked for (or online) that were not measured, and why."
+          }
+        }
       },
       "CacheMode": {
         "type": "string",
@@ -1992,6 +3371,13 @@
           "rtc_driftfix": {
             "$ref": "#/components/schemas/RtcDriftfix",
             "description": "Catch up on RTC interrupts the guest missed."
+          },
+          "rtc_timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The time zone the real-time clock keeps when it starts from local\ntime, as a tz database name such as `\"Asia/Shanghai\"`; without it,\nthe host's. Lets a guest live in another zone than the host."
           },
           "source": {
             "$ref": "#/components/schemas/ClockSource",
@@ -2252,6 +3638,71 @@
           }
         }
       },
+      "CpuLatency": {
+        "type": "object",
+        "description": "Timer wake-up latency on one CPU: how long after the requested moment\nthe measuring thread ran again, in microseconds.",
+        "required": [
+          "cpu",
+          "samples",
+          "min_us",
+          "avg_us",
+          "p99_us",
+          "p999_us",
+          "max_us",
+          "over_100us",
+          "irqs_per_second"
+        ],
+        "properties": {
+          "avg_us": {
+            "type": "number",
+            "format": "double"
+          },
+          "cpu": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "irqs_per_second": {
+            "type": "number",
+            "format": "double",
+            "description": "Interrupts the CPU took while measuring, per second."
+          },
+          "max_us": {
+            "type": "number",
+            "format": "double"
+          },
+          "min_us": {
+            "type": "number",
+            "format": "double"
+          },
+          "over_100us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wake-ups more than 100 µs late.",
+            "minimum": 0
+          },
+          "p999_us": {
+            "type": "number",
+            "format": "double"
+          },
+          "p99_us": {
+            "type": "number",
+            "format": "double"
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "top_irqs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IrqCount"
+            },
+            "description": "The interrupt sources that fired most on this CPU, busiest first."
+          }
+        }
+      },
       "CpuVendor": {
         "type": "string",
         "enum": [
@@ -2276,6 +3727,72 @@
             "format": "int64",
             "description": "Virtual size in MiB; the file grows as the guest writes.",
             "minimum": 0
+          }
+        }
+      },
+      "DirEntry": {
+        "type": "object",
+        "description": "One entry of a [`DirListing`].",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EntryKind",
+            "description": "What it is; a symbolic link counts as what it points to."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a symbolic link points, as written in the link."
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes: the file's size, or the block device's capacity.",
+            "minimum": 0
+          }
+        }
+      },
+      "DirListing": {
+        "type": "object",
+        "description": "Answer of `GET /v1/fs`: one directory of the host.",
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirEntry"
+            },
+            "description": "Directories first, then by name."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its parent; none for `/`."
+          },
+          "path": {
+            "type": "string",
+            "description": "The directory, with symbolic links and `..` resolved."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The directory has more entries than were listed."
           }
         }
       },
@@ -2509,6 +4026,16 @@
           }
         }
       },
+      "EntryKind": {
+        "type": "string",
+        "enum": [
+          "dir",
+          "file",
+          "block",
+          "broken",
+          "other"
+        ]
+      },
       "ExitRates": {
         "type": "object",
         "description": "VM exits per second, by reason (KVM's counters).",
@@ -2732,6 +4259,36 @@
           "vm_cpus": {
             "type": "string",
             "description": "CPUs VMs get: the online CPUs outside the host's reservation."
+          }
+        }
+      },
+      "HostBridge": {
+        "type": "object",
+        "description": "A bridge interface on the host (`/sys/class/net/<name>/bridge`).",
+        "required": [
+          "name",
+          "up",
+          "ports",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "Whether `qemu-bridge-helper` lets VMs attach (see\n[`HostInfo::bridge_allowed`])."
+          },
+          "name": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Interfaces attached to it (`brif/`): the uplink and VMs' taps."
+          },
+          "up": {
+            "type": "boolean",
+            "description": "The interface is up (`operstate` is `up`, or `unknown` with carrier)."
           }
         }
       },
@@ -3083,7 +4640,21 @@
             "items": {
               "type": "string"
             },
-            "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf`; `*` stands for `allow all`."
+            "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf` and the files it includes; `*` stands for\n`allow all`."
+          },
+          "bridge_deny": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bridges it must not attach to (`deny`), which win over `allow`;\n`*` stands for `deny all`."
+          },
+          "bridges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostBridge"
+            },
+            "description": "The host's bridge interfaces, by name."
           },
           "clock": {
             "$ref": "#/components/schemas/ClockInfo",
@@ -3142,6 +4713,13 @@
               "null"
             ],
             "description": "Absolute path of `qemu-system-x86_64`. A VM's own `[qemu] binary`\nwins over it; without either, kilnd's `--qemu` is used."
+          },
+          "sandbox": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "QEMU's seccomp sandbox (`-sandbox`): on unless `false`. Turning it\noff is for troubleshooting, or for QEMU features that start other\nprograms (`smb=`, tap scripts, `qemu-bridge-helper`)."
           }
         },
         "additionalProperties": false
@@ -3406,6 +4984,30 @@
           }
         }
       },
+      "IrqCount": {
+        "type": "object",
+        "description": "How often one interrupt source fired on one CPU while measuring.",
+        "required": [
+          "irq",
+          "name",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "irq": {
+            "type": "string",
+            "description": "The `/proc/interrupts` row: a number or a name such as `LOC`."
+          },
+          "name": {
+            "type": "string",
+            "description": "What it is, e.g. `Local timer interrupts` or `nvme0q3`."
+          }
+        }
+      },
       "Issue": {
         "type": "object",
         "description": "One problem in a configuration file.",
@@ -3534,6 +5136,23 @@
           "warn",
           "error"
         ]
+      },
+      "Locked": {
+        "type": "object",
+        "description": "One locked argument or flag, with why.",
+        "required": [
+          "name",
+          "why"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The argument ID (`qmp`) or the flag (`-monitor`)."
+          },
+          "why": {
+            "type": "string"
+          }
+        }
       },
       "LogEntry": {
         "type": "object",
@@ -4157,6 +5776,10 @@
               },
               "path": {
                 "type": "string"
+              },
+              "qemu": {
+                "type": "boolean",
+                "description": "Owned by the user QEMU and its helpers run as, who write in it."
               }
             }
           },
@@ -4234,13 +5857,51 @@
           },
           "binary": {
             "type": "string"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Time zone QEMU runs in (its `TZ`), which a real-time clock that\nstarts from local time follows; without it, the host's."
           }
         },
         "additionalProperties": false
       },
+      "QemuLocks": {
+        "type": "object",
+        "description": "What edits to the QEMU command line may not touch (`GET /v1/qemu/locks`):\nthe same lists that bind plan plugins.",
+        "required": [
+          "args",
+          "flags"
+        ],
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Locked"
+            },
+            "description": "Arguments Kiln relies on, by the ID the plan shows: they cannot be\nchanged or removed."
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Locked"
+            },
+            "description": "Flags that cannot be added, e.g. `-monitor`."
+          }
+        }
+      },
       "QemuOptions": {
         "type": "object",
         "properties": {
+          "arg": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArgEdit"
+            },
+            "description": "Edits to the arguments Kiln builds (`[[qemu.arg]]`), applied after\nthe plan is built and before plugins run."
+          },
           "binary": {
             "type": [
               "string",
@@ -4329,6 +5990,24 @@
           "none"
         ]
       },
+      "SkippedCpu": {
+        "type": "object",
+        "description": "A CPU that `POST /v1/host/bench` did not measure.",
+        "required": [
+          "cpu",
+          "reason"
+        ],
+        "properties": {
+          "cpu": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "Snapshot": {
         "type": "object",
         "description": "A snapshot of a stopped VM: every writable qcow2 disk at that moment\n(qcow2 internal snapshots) and a copy of its firmware state (UEFI\nvariables, TPM).",
@@ -4369,6 +6048,27 @@
             "description": "Images among `disks` that no longer have it (changed outside Kiln)."
           }
         }
+      },
+      "StartOptions": {
+        "type": "object",
+        "description": "Changes for one start only; the configuration stays as it is. Applied\nafter `[[qemu.arg]]` and before plugins.",
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArgEdit"
+            },
+            "description": "QEMU argument edits, in the form of `[[qemu.arg]]`."
+          },
+          "skip_plugins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Plugins of the configuration not to run this time."
+          }
+        },
+        "additionalProperties": false
       },
       "StateChange": {
         "type": "object",
@@ -5127,6 +6827,19 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "gateway_session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "kiln_session",
+        "description": "Through the web gateway (`/api/...`): the session cookie set by `POST /auth/login`. On kilnd's Unix socket there is no token: the caller is identified by the socket's peer credentials (uid), and only allowed users get through."
+      }
     }
-  }
+  },
+  "security": [
+    {
+      "gateway_session": []
+    }
+  ]
 }

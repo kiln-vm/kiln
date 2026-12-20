@@ -106,10 +106,13 @@ fn main() -> anyhow::Result<()> {
             let listener = tokio::net::TcpListener::bind(args.listen)
                 .await
                 .with_context(|| format!("binding {}", args.listen))?;
-            axum::serve(listener, kiln_gateway::router(state))
-                .with_graceful_shutdown(shutdown_signal())
-                .await
-                .context("serving HTTP")
+            axum::serve(
+                listener,
+                kiln_gateway::router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .context("serving HTTP")
         })
 }
 

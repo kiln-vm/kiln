@@ -81,7 +81,36 @@ impl Machine {
                 args["productid"] = product.into();
             }
         }
-        match self.qmp.device_add(args).await {
+        // QEMU's user has to be able to open the device file.
+        let mut granted = Vec::new();
+        if let Some(ids) = self.run_as.ids() {
+            let mut o = kiln_plan::qemu::Opts::empty();
+            for k in ["hostbus", "hostaddr", "vendorid", "productid"] {
+                if let Some(v) = args.get(k).and_then(|v| v.as_u64()) {
+                    o = o.kv(k, v);
+                }
+            }
+            for node in usb_nodes(&o) {
+                match grant(&node, ids) {
+                    Ok(Some(mut g)) => {
+                        g.device = Some(id.clone());
+                        granted.push(g);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        restore_all(&granted);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let added = self.qmp.device_add(args).await;
+        if added.is_err() {
+            restore_all(&granted);
+        } else {
+            self.grants.lock().unwrap().extend(granted);
+        }
+        match added {
             Ok(()) => Ok(id),
             Err(kiln_qmp::Error::Command { desc, .. }) if desc.contains(USB_BUS) => Err(
                 "这台虚拟机没有 USB 控制器（配置里 [controllers] usb = false），不能接入 USB 设备"
@@ -111,6 +140,16 @@ impl Machine {
         };
         timeout(DETACH_WAIT, gone)
             .await
-            .map_err(|_| format!("USB 设备 {id} 在 {} 秒内没有移除", DETACH_WAIT.as_secs()))?
+            .map_err(|_| format!("USB 设备 {id} 在 {} 秒内没有移除", DETACH_WAIT.as_secs()))??;
+        let back: Vec<Grant> = {
+            let mut all = self.grants.lock().unwrap();
+            let (mine, rest) = all.drain(..).partition(|g| g.device.as_deref() == Some(id));
+            *all = rest;
+            mine
+        };
+        for w in restore_all(&back) {
+            self.log.warn(Some(&self.name), w);
+        }
+        Ok(())
     }
 }

@@ -172,7 +172,13 @@ fn apply(
                     KeyPart::Index(_) => {
                         toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new())
                     }
-                    KeyPart::Key(_) => toml_edit::table(),
+                    // Left out of the text while it only holds sections,
+                    // so `[[qemu.arg]]` comes without an empty `[qemu]`.
+                    KeyPart::Key(_) => {
+                        let mut t = toml_edit::Table::new();
+                        t.set_implicit(true);
+                        toml_edit::Item::Table(t)
+                    }
                 };
                 table.insert(key, fresh);
             }
@@ -277,11 +283,15 @@ fn to_value(v: &serde_json::Value) -> Result<toml_edit::Value, String> {
     })
 }
 
+/// A section; tables inside it are written inline (`set = { a = "1" }`),
+/// lists of tables as sections.
 fn to_table(v: &serde_json::Value) -> Result<toml_edit::Table, String> {
     let map = v.as_object().ok_or("这里要一个表")?;
     let mut t = toml_edit::Table::new();
     for (k, v) in map {
-        if !v.is_null() {
+        if v.is_object() {
+            t.insert(k, toml_edit::Item::Value(to_value(v)?));
+        } else if !v.is_null() {
             t.insert(k, to_item(v)?);
         }
     }
@@ -418,6 +428,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(same, VM);
+    }
+
+    #[test]
+    fn nested_lists_come_without_an_empty_parent_and_inline_tables() {
+        let out = edit_text(
+            VM,
+            &[ed(
+                serde_json::json!(["qemu", "arg", 0]),
+                serde_json::json!({"id": "rtc", "set": {"base": "localtime"}}),
+            )],
+        )
+        .unwrap();
+        assert!(!out.contains("[qemu]"), "{out}");
+        assert!(out.contains("[[qemu.arg]]"), "{out}");
+        assert!(out.contains(r#"set = { base = "localtime" }"#), "{out}");
+        let spec = crate::parse(&out).unwrap();
+        assert_eq!(spec.qemu.arg[0].set["base"], "localtime");
     }
 
     #[test]

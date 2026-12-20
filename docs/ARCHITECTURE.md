@@ -21,6 +21,9 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 ```
 
 - **唯一的特权进程**：只有 `kilnd` 以 root 运行，而且它不监听网络。
+- **QEMU 不是 root**：QEMU 和 swtpm 以专用用户 `kiln-qemu` 运行，并开着 QEMU 自带的 seccomp 沙箱。需要权限的事由 kilnd 替它做：打开磁盘文件、建 tap 后把打开的文件交给它，直通和 USB 设备只在运行期间交给它。QEMU 被攻破也拿不到 root。
+- **kilnd 自己也被关在 systemd 沙箱里**：只留它用得到的能力，系统目录只读；这些限制也压在 QEMU 身上（子进程继承），所以不收紧到会影响虚拟机的程度（见 `packaging/systemd/kilnd.service` 的注释）。
+- **有据可查**：每个会改东西的请求、每次远程画面连接、每个被拒绝的调用者，都以调用者的 uid（来自 socket）记进审计日志 `/var/log/kiln/audit.log` 和 journal。
 - **网关和命令行都是普通调用者**：`kilnd` 只认内核报告的对端身份，不认请求内容里声称的身份。
 - **两道权限关卡**：
   - 第一道是 socket 文件本身的权限和属组；
@@ -102,7 +105,7 @@ Plan' ──逐项执行并写回滚日志──▶ 宿主机状态           (k
 crates/        各 crate（见第 2 节）
 api/           openapi.json（生成文件，纳入版本库）
 web/           前端（M4）
-packaging/     systemd 单元、sysusers 配置；PKGBUILD（M5）
+packaging/     systemd 单元、sysusers 配置；arch/PKGBUILD
 docs/          项目说明、更新日志、项目规划、架构
 .cargo/        cargo xtask 别名
 ```

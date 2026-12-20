@@ -9,16 +9,14 @@
   import EventTable from '../../lib/ui/EventTable.svelte';
   import OsIcon from '../../lib/ui/OsIcon.svelte';
   import StateDot from '../../lib/ui/StateDot.svelte';
-  import Adjust from './Adjust.svelte';
 
-  let { name, state: vmState, valid, spec, status, host, onadjusted }: {
+  let { name, state: vmState, valid, spec, status, host }: {
     name: string;
     state: VmState;
     valid: boolean;
     spec: VmSpec | null;
     status: VmStatus | null;
     host: HostInfo | null;
-    onadjusted: () => void;
   } = $props();
 
   const running = $derived(vmState === 'running' || vmState === 'paused');
@@ -147,7 +145,7 @@
   {/if}
 
   <section class="panel" aria-labelledby="o-dev">
-    <h2 id="o-dev">直通设备与 USB<a class="aside" href={`/vms/${encodeURIComponent(name)}/devices`}>管理</a></h2>
+    <h2 id="o-dev">直通设备与 USB<span class="aside"><a href={`/vms/${encodeURIComponent(name)}/pci`}>PCI 直通</a> · <a href={`/vms/${encodeURIComponent(name)}/usb`}>USB</a></span></h2>
     {#if (spec?.pci?.length ?? 0) + usb.length + (running ? 0 : (spec?.usb?.length ?? 0)) === 0}
       <p class="free">没有直通设备。</p>
     {:else}
@@ -173,10 +171,6 @@
       </div>
     {/if}
   </section>
-
-  {#if running}
-    <Adjust {name} {spec} {onadjusted} />
-  {/if}
 
   {#if running}
     <section class="panel wide" aria-labelledby="o-ch">

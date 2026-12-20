@@ -4,6 +4,7 @@
   drops input either way when it is not allowed.
 -->
 <script lang="ts">
+  import { Button, Checkbox } from 'carbon-components-svelte';
   import RFB from '@novnc/novnc';
   import type { VmSpec } from '../../lib/api/types';
 
@@ -73,14 +74,14 @@
       </span>
       {#if title}<span class="muted m">{title}</span>{/if}
       <span class="push"></span>
-      <label class="check"><input type="checkbox" bind:checked={fit} />适应窗口</label>
-      <button class="btn" type="button" onclick={full}>全屏</button>
-      {#if link === 'down'}<button class="btn" type="button" onclick={connect}>重新连接</button>{/if}
+      <Checkbox labelText="适应窗口" bind:checked={fit} />
+      <Button kind="tertiary" size="small" on:click={full}>全屏</Button>
+      {#if link === 'down'}<Button kind="tertiary" size="small" on:click={connect}>重新连接</Button>{/if}
       {#if inputAllowed}
         {#if control}
-          <button class="btn" type="button" onclick={() => (control = false)}>交还（只看）</button>
+          <Button kind="tertiary" size="small" on:click={() => (control = false)}>交还（只看）</Button>
         {:else}
-          <button class="btn danger" type="button" onclick={takeOver}>接管键鼠…</button>
+          <Button kind="danger-tertiary" size="small" on:click={takeOver}>接管键鼠…</Button>
         {/if}
       {/if}
     </div>
@@ -104,7 +105,6 @@
   .state { font-weight: 600; }
   .state.up { color: var(--ok); }
   .state.down { color: var(--bad); }
-  .check { display: inline-flex; gap: 5px; align-items: center; }
   .why { margin: 0; font-size: 12.5px; color: var(--bad); }
   .screen { height: calc(100vh - 230px); min-height: 360px; background: var(--screen-bg); border: 1px solid var(--line); overflow: hidden; }
   .screen.control { outline: 2px solid var(--bad); outline-offset: -2px; }

@@ -24,9 +24,9 @@ pub use model::*;
 pub use size::MemSize;
 pub use tune::Tune;
 pub use validate::{
-    HYPERV_ENLIGHTENMENTS, Issue, PortForward, Protocol, RESERVED_ID_PREFIX, guess_format,
-    normalize_pci_address, normalize_usb_id, parse_forward, parse_resolution, valid_mac,
-    valid_name,
+    HYPERV_ENLIGHTENMENTS, Issue, PortForward, Protocol, RESERVED_ID_PREFIX, check_arg_edits,
+    guess_format, normalize_pci_address, normalize_usb_id, parse_forward, parse_resolution,
+    valid_mac, valid_name,
 };
 
 use serde::Serialize;

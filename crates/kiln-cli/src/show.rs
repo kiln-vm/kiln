@@ -137,6 +137,21 @@ pub fn host(h: &HostInfo) -> String {
             u.product_name.as_deref().unwrap_or(""),
         );
     }
+    let _ = writeln!(o, "bridges");
+    for b in &h.bridges {
+        let _ = writeln!(
+            o,
+            "  {:<12} {:<5} {:<20} {}",
+            b.name,
+            if b.up { "up" } else { "down" },
+            if b.allowed {
+                "allowed for VMs"
+            } else {
+                "not in bridge.conf"
+            },
+            b.ports.join(" "),
+        );
+    }
     let _ = writeln!(o, "firmware");
     for f in &h.firmware {
         let _ = writeln!(
@@ -258,7 +273,16 @@ pub fn plan(p: &Plan) -> String {
         let _ = writeln!(o, "\nbefore start");
         for s in &p.prepare {
             let line = match s {
-                Prepare::Dir { path, mode } => format!("create {path} ({mode})"),
+                Prepare::Dir { path, mode, qemu } => {
+                    format!(
+                        "create {path} ({mode}{})",
+                        if *qemu {
+                            ", owned by the QEMU user"
+                        } else {
+                            ""
+                        }
+                    )
+                }
                 Prepare::CopyIfMissing { from, to } => {
                     format!("copy {from} → {to} unless it exists")
                 }
@@ -315,6 +339,87 @@ pub fn plan(p: &Plan) -> String {
         }
     }
     o
+}
+
+/// One audit record on one line.
+pub fn audit_entry(e: &kiln_api::AuditEntry, time: &str) -> String {
+    let who = match &e.user {
+        Some(u) => format!("{u}({})", e.uid),
+        None => format!("uid {}", e.uid),
+    };
+    let mut line = format!("{time}  {who:<16} {} {} -> {}", e.method, e.path, e.status);
+    if !e.allowed {
+        line.push_str(" (refused)");
+    }
+    if let Some(c) = &e.client {
+        line.push_str(&format!("  via {c}"));
+    }
+    if let Some(err) = &e.error {
+        line.push_str(&format!("\n    {err}"));
+    }
+    if let Some(body) = e
+        .body
+        .as_ref()
+        .filter(|b| !matches!(b, serde_json::Value::Object(m) if m.is_empty()))
+    {
+        line.push_str(&format!("\n    body: {body}"));
+    }
+    line.push('\n');
+    line
+}
+
+/// A bench result as a table.
+pub fn bench(r: &kiln_api::BenchResult) -> String {
+    let mut out = format!(
+        "{} s, every {} us, scheduling {}, clock source {}\n\n",
+        r.seconds, r.interval_us, r.scheduling, r.clocksource
+    );
+    out.push_str(&format!(
+        "{:>4} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9} {:>7} {:>9}  {}\n",
+        "CPU",
+        "samples",
+        "min us",
+        "avg us",
+        "p99 us",
+        "p99.9 us",
+        "max us",
+        ">100us",
+        "irq/s",
+        "busiest interrupts"
+    ));
+    for c in &r.cpus {
+        let top: Vec<String> = c
+            .top_irqs
+            .iter()
+            .map(|i| format!("{} {} ({})", i.irq, i.name, i.count))
+            .collect();
+        out.push_str(&format!(
+            "{:>4} {:>8} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>9.1} {:>7} {:>9.1}  {}\n",
+            c.cpu,
+            c.samples,
+            c.min_us,
+            c.avg_us,
+            c.p99_us,
+            c.p999_us,
+            c.max_us,
+            c.over_100us,
+            c.irqs_per_second,
+            top.join(", ")
+        ));
+    }
+    if !r.skipped.is_empty() {
+        out.push_str("\nnot measured:\n");
+        for s in &r.skipped {
+            out.push_str(&format!("  CPU {}: {}\n", s.cpu, s.reason));
+        }
+    }
+    for n in &r.notes {
+        out.push_str(&format!("\nnote: {n}"));
+    }
+    if !r.notes.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, PasswordInput } from 'carbon-components-svelte';
   import { login } from './lib/api/client';
   import Logo from './lib/ui/Logo.svelte';
 
@@ -40,12 +41,11 @@
         <p class="muted">
           在宿主机终端运行 <code class="m">kiln-gateway login-url</code>，打开它给出的链接就会自动登录；也可以把令牌粘贴到下面。
         </p>
-        <label for="token">令牌</label>
-        <input id="token" class="input m" type="password" autocomplete="off" spellcheck="false" required
-          bind:value={token} />
+        <PasswordInput id="token" labelText="令牌" autocomplete="off" spellcheck="false" required bind:value={token}
+          hidePasswordLabel="隐藏" showPasswordLabel="显示" />
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         <div class="actions">
-          <button class="btn primary" type="submit" disabled={busy || !token.trim()}>登录</button>
+          <Button kind="primary" size="small" type="submit" disabled={busy || !token.trim()}>登录</Button>
         </div>
       </form>
     </section>
@@ -65,7 +65,6 @@
   form { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   p { margin: 0 0 4px; }
   code { background: var(--panel-head); border: 1px solid var(--line-faint); padding: 0 4px; font-size: 12px; }
-  label { font-weight: 600; font-size: 12.5px; }
   .error { color: var(--bad); }
   .actions { display: flex; justify-content: flex-end; }
 </style>

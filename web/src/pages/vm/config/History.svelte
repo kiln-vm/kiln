@@ -1,5 +1,6 @@
 <!-- Earlier versions of the file: pick one, see what changed since, restore it. -->
 <script lang="ts">
+  import { Button } from 'carbon-components-svelte';
   import { call } from '../../../lib/api/client';
   import type { ConfigVersion } from '../../../lib/api/types';
   import DiffView from '../../../lib/ui/DiffView.svelte';
@@ -59,7 +60,7 @@
 
   <section class="panel" aria-labelledby="h-diff">
     <h2 id="h-diff">从这个版本到现在的配置
-      {#if text !== null}<button class="btn small aside-btn" type="button" onclick={() => text !== null && onrestore(text)}>恢复这个版本…</button>{/if}
+      {#if text !== null}<span class="aside-btn"><Button kind="tertiary" size="small" on:click={() => text !== null && onrestore(text)}>恢复这个版本…</Button></span>{/if}
     </h2>
     {#if picked && text === null}
       <p class="wait">读取中…</p>
@@ -78,6 +79,5 @@
   .list button.on { background: var(--select); }
   .list .muted { font-size: 11.5px; }
   .aside-btn { margin-left: auto; }
-  .small { height: 22px; padding: 0 8px; font-size: 12px; font-weight: 400; }
   .banner { margin-bottom: 12px; }
 </style>

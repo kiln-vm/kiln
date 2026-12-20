@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, TextInput } from 'carbon-components-svelte';
   import { ApiError, call } from '../../lib/api/client';
   import type { Snapshot } from '../../lib/api/types';
   import { live } from '../../lib/live.svelte';
@@ -63,8 +64,8 @@
   <section class="panel" aria-labelledby="s-take">
     <h2 id="s-take">拍快照<span class="aside">关机时才能拍、回滚和删除</span></h2>
     <form class="take" onsubmit={(e) => { e.preventDefault(); take(); }}>
-      <input class="input" placeholder="名称，如「装好驱动」（可不填）" maxlength="80" bind:value={label} disabled={!stopped || !!busy} aria-label="快照名称" />
-      <button class="btn primary" type="submit" disabled={!stopped || !!busy}>{busy === '拍快照' ? '正在拍…' : '拍快照'}</button>
+      <TextInput size="sm" hideLabel labelText="快照名称" placeholder="名称，如「装好驱动」（可不填）" maxlength={80} bind:value={label} disabled={!stopped || !!busy} />
+      <Button kind="primary" size="small" type="submit" disabled={!stopped || !!busy}>{busy === '拍快照' ? '正在拍…' : '拍快照'}</Button>
       <span class="muted">{stopped ? '拍下每块可写的 qcow2 磁盘和固件状态（UEFI 变量、TPM），拍的时候虚拟机不能启动。' : '虚拟机在运行：关机后才能拍、回滚和删除快照。'}</span>
     </form>
     {#if error}<div class="msg bad" role="alert">{error}</div>{/if}
@@ -89,8 +90,8 @@
                 <td class="m wrap" title={s.disks.join('\n')}>{s.disks.map(file).join('、')}</td>
                 <td>{#if s.missing?.length}<span class="warn">{s.missing.map(file).join('、')} 里已经没有它，不能回滚</span>{:else}完整{/if}</td>
                 <td class="acts">
-                  <button class="btn" type="button" disabled={!stopped || !!busy || !!s.missing?.length} onclick={() => revert(s)}>回滚…</button>
-                  <button class="btn danger" type="button" disabled={!stopped || !!busy} onclick={() => remove(s)}>删除…</button>
+                  <Button kind="tertiary" size="small" disabled={!stopped || !!busy || !!s.missing?.length} on:click={() => revert(s)}>回滚…</Button>
+                  <Button kind="danger-tertiary" size="small" disabled={!stopped || !!busy} on:click={() => remove(s)}>删除…</Button>
                 </td>
               </tr>
             {/each}
@@ -104,7 +105,7 @@
 <style>
   .pad { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
   .take { padding: 10px 12px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .take .input { width: 300px; }
+  .take :global(.bx--form-item) { flex: 0 0 300px; }
   .take .muted { flex-basis: 100%; font-size: 12.5px; }
   .msg { margin: 0 12px 12px; padding: 7px 10px; font-size: 12.5px; border: 1px solid; }
   .msg.ok { background: var(--ok-soft); border-color: var(--ok-line); }

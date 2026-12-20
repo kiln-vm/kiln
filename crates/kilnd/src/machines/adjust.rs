@@ -50,6 +50,9 @@ pub(super) fn restart_needed(old: &Plan, new: &Plan) -> Vec<String> {
     if old.qemu.binary != new.qemu.binary {
         out.push("QEMU 程序".to_string());
     }
+    if old.qemu.timezone != new.qemu.timezone {
+        out.push("RTC 时区".to_string());
+    }
     for a in &new.qemu.args {
         if old.arg(&a.id) != Some(a) {
             out.push(format!("参数 {}", a.id));

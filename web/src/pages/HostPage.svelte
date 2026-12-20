@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from 'carbon-components-svelte';
   import { onMount } from 'svelte';
   import { call } from '../lib/api/client';
   import type { HostAdvice, HostChangeGroup, HostInfo, HostStatus, VmDocument, VmStatus } from '../lib/api/types';
@@ -85,7 +86,7 @@
 <PageHead {title} {sub} tabs={hardware ? undefined : tabs}>
   {#snippet actions()}
     {#if !hardware}<a class="btn link" href="/new">新建虚拟机</a>{/if}
-    <button class="btn" type="button" onclick={() => { void load(); void live.refresh(); if (shown === 'changes') void loadChanges(); }}>刷新</button>
+    <Button kind="tertiary" size="small" on:click={() => { void load(); void live.refresh(); if (shown === 'changes') void loadChanges(); }}>刷新</Button>
   {/snippet}
 </PageHead>
 

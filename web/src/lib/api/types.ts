@@ -63,8 +63,95 @@ export type Arg = {
   value?: string | null;
 };
 
+/**
+ * One edit to the QEMU command line, by argument ID as the plan shows it.
+ *
+ * - Change: `id`, then any of `value` (the whole value), `set` (options
+ *   to set, added when missing) and `unset` (options to drop).
+ * - Remove: `id` and `remove = true`.
+ * - Add: `flag`, optionally `value` and `id` (default `user:<n>`).
+ */
+export type ArgEdit = {
+  /** Adds a new argument with this flag, e.g. `-device`. */
+  flag?: string | null;
+  id?: string | null;
+  remove?: boolean;
+  set?: Record<string, string>;
+  unset?: string[];
+  /** The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`. */
+  value?: string | null;
+};
+
+/**
+ * One request in kilnd's audit log (`GET /v1/audit`): every request that
+ * changes something, every remote-screen connection, and every request
+ * from a caller that was not let in.
+ */
+export type AuditEntry = {
+  /** False when the caller was not let in. */
+  allowed: boolean;
+  /** The request body, when it is JSON of at most 4 KiB. */
+  body?: unknown;
+  /** Size of the request body in bytes. */
+  body_bytes?: number;
+  /** What the caller says it is ([`CLIENT_HEADER`]); not verified. */
+  client?: string | null;
+  /** The error code and message, when the request failed. */
+  error?: string | null;
+  method: string;
+  /** How long kilnd took to answer, in milliseconds. */
+  millis: number;
+  /** Path and query, e.g. `/v1/vms/win11/shutdown?timeout=60`. */
+  path: string;
+  pid?: number | null;
+  /** The HTTP status kilnd answered with. */
+  status: number;
+  /** When the request arrived, in milliseconds since the Unix epoch. */
+  time: number;
+  /** The caller's uid, from the socket's peer credentials. */
+  uid: number;
+  /** The caller's user name, when the uid has one. */
+  user?: string | null;
+  /** The VM the path names, if any. */
+  vm?: string | null;
+};
+
 /** Why the daemon accepted a caller. */
 export type AuthReason = 'root' | 'daemon_user' | 'allowed_user' | 'group';
+
+/** Body of `POST /v1/host/bench`: measure how late timers fire on host CPUs. */
+export type BenchRequest = {
+  /**
+   * CPUs to measure, e.g. `"4-7,20-23"`. Default: every online CPU that
+   * no running VM's vCPUs may use.
+   */
+  cpus?: string | null;
+  /** Timer period in microseconds, 100–100000. Default 1000. */
+  interval_us?: number | null;
+  /**
+   * SCHED_FIFO priority of the measuring threads, 1–99; 0 measures with
+   * normal scheduling. Default 80.
+   */
+  priority?: number | null;
+  /** How long to measure, 1–300 seconds. Default 10. */
+  seconds?: number | null;
+};
+
+/** Answer of `POST /v1/host/bench`. */
+export type BenchResult = {
+  /** The host's clock source while measuring, e.g. `tsc`. */
+  clocksource: string;
+  /** One row per measured CPU. */
+  cpus: CpuLatency[];
+  interval_us: number;
+  /** Things to know when reading the numbers. */
+  notes?: string[];
+  /** How the measuring threads were scheduled: `fifo 80` or `normal`. */
+  scheduling: string;
+  seconds: number;
+  /** CPUs asked for (or online) that were not measured, and why. */
+  skipped?: SkippedCpu[];
+};
 
 export type CacheMode = 'auto' | 'host' | 'emulated';
 
@@ -85,6 +172,12 @@ export type Clock = {
   rtc_base?: RtcBase;
   /** Catch up on RTC interrupts the guest missed. */
   rtc_driftfix?: RtcDriftfix;
+  /**
+   * The time zone the real-time clock keeps when it starts from local
+   * time, as a tz database name such as `"Asia/Shanghai"`; without it,
+   * the host's. Lets a guest live in another zone than the host.
+   */
+  rtc_timezone?: string | null;
   /** The clock the guest keeps time with. */
   source?: ClockSource;
   /** The guest's TSC frequency, e.g. `"2.5GHz"` or `"2495286kHz"`. */
@@ -209,6 +302,26 @@ export type CpuInfo = {
   vendor: CpuVendor;
 };
 
+/**
+ * Timer wake-up latency on one CPU: how long after the requested moment
+ * the measuring thread ran again, in microseconds.
+ */
+export type CpuLatency = {
+  avg_us: number;
+  cpu: number;
+  /** Interrupts the CPU took while measuring, per second. */
+  irqs_per_second: number;
+  max_us: number;
+  min_us: number;
+  /** Wake-ups more than 100 µs late. */
+  over_100us: number;
+  p999_us: number;
+  p99_us: number;
+  samples: number;
+  /** The interrupt sources that fired most on this CPU, busiest first. */
+  top_irqs?: IrqCount[];
+};
+
 export type CpuVendor = 'amd' | 'intel' | 'other';
 
 /** A disk image Kiln created. */
@@ -216,6 +329,29 @@ export type CreatedDisk = {
   path: string;
   /** Virtual size in MiB; the file grows as the guest writes. */
   size_mib: number;
+};
+
+/** One entry of a [`DirListing`]. */
+export type DirEntry = {
+  /** What it is; a symbolic link counts as what it points to. */
+  kind: EntryKind;
+  /** Where a symbolic link points, as written in the link. */
+  link?: string | null;
+  name: string;
+  /** Bytes: the file's size, or the block device's capacity. */
+  size?: number | null;
+};
+
+/** Answer of `GET /v1/fs`: one directory of the host. */
+export type DirListing = {
+  /** Directories first, then by name. */
+  entries: DirEntry[];
+  /** Its parent; none for `/`. */
+  parent?: string | null;
+  /** The directory, with symbolic links and `..` resolved. */
+  path: string;
+  /** The directory has more entries than were listed. */
+  truncated: boolean;
 };
 
 export type Disk = {
@@ -304,6 +440,8 @@ export type EditedText = {
   text: string;
 };
 
+export type EntryKind = 'dir' | 'file' | 'block' | 'broken' | 'other';
+
 /** VM exits per second, by reason (KVM's counters). */
 export type ExitRates = {
   /** The guest went idle (HLT). */
@@ -388,6 +526,20 @@ export type HostAdvice = {
   notes: Note[];
   /** CPUs VMs get: the online CPUs outside the host's reservation. */
   vm_cpus: string;
+};
+
+/** A bridge interface on the host (`/sys/class/net/<name>/bridge`). */
+export type HostBridge = {
+  /**
+   * Whether `qemu-bridge-helper` lets VMs attach (see
+   * [`HostInfo::bridge_allowed`]).
+   */
+  allowed: boolean;
+  name: string;
+  /** Interfaces attached to it (`brif/`): the uplink and VMs' taps. */
+  ports: string[];
+  /** The interface is up (`operstate` is `up`, or `unknown` with carrier). */
+  up: boolean;
 };
 
 /**
@@ -505,9 +657,17 @@ export type HostCpu = {
 export type HostInfo = {
   /**
    * Bridges `qemu-bridge-helper` may attach to, from
-   * `/etc/qemu/bridge.conf`; `*` stands for `allow all`.
+   * `/etc/qemu/bridge.conf` and the files it includes; `*` stands for
+   * `allow all`.
    */
   bridge_allow: string[];
+  /**
+   * Bridges it must not attach to (`deny`), which win over `allow`;
+   * `*` stands for `deny all`.
+   */
+  bridge_deny?: string[];
+  /** The host's bridge interfaces, by name. */
+  bridges?: HostBridge[];
   /** The host's own clock source. */
   clock?: ClockInfo;
   cpu: CpuInfo;
@@ -533,6 +693,12 @@ export type HostQemu = {
    * wins over it; without either, kilnd's `--qemu` is used.
    */
   binary?: string | null;
+  /**
+   * QEMU's seccomp sandbox (`-sandbox`): on unless `false`. Turning it
+   * off is for troubleshooting, or for QEMU features that start other
+   * programs (`smb=`, tap scripts, `qemu-bridge-helper`).
+   */
+  sandbox?: boolean | null;
 };
 
 export type HostSample = {
@@ -619,6 +785,15 @@ export type IommuInfo = {
   groups: number;
 };
 
+/** How often one interrupt source fired on one CPU while measuring. */
+export type IrqCount = {
+  count: number;
+  /** The `/proc/interrupts` row: a number or a name such as `LOC`. */
+  irq: string;
+  /** What it is, e.g. `Local timer interrupts` or `nvme0q3`. */
+  name: string;
+};
+
 /** One problem in a configuration file. */
 export type Issue = {
   message: string;
@@ -669,6 +844,13 @@ export type KvmInfo = {
 };
 
 export type Level = 'info' | 'warn' | 'error';
+
+/** One locked argument or flag, with why. */
+export type Locked = {
+  /** The argument ID (`qmp`) or the flag (`-monitor`). */
+  name: string;
+  why: string;
+};
 
 /**
  * One entry of kilnd's event log (`GET /v1/log`); new entries also come
@@ -864,6 +1046,8 @@ export type Prepare = {
   kind: 'dir';
   mode: string;
   path: string;
+  /** Owned by the user QEMU and its helpers run as, who write in it. */
+  qemu?: boolean;
 } | {
   from: string;
   kind: 'copy_if_missing';
@@ -884,9 +1068,33 @@ export type QemuCommand = {
   /** `binary` and `args` rendered, ready for exec. */
   argv: string[];
   binary: string;
+  /**
+   * Time zone QEMU runs in (its `TZ`), which a real-time clock that
+   * starts from local time follows; without it, the host's.
+   */
+  timezone?: string | null;
+};
+
+/**
+ * What edits to the QEMU command line may not touch (`GET /v1/qemu/locks`):
+ * the same lists that bind plan plugins.
+ */
+export type QemuLocks = {
+  /**
+   * Arguments Kiln relies on, by the ID the plan shows: they cannot be
+   * changed or removed.
+   */
+  args: Locked[];
+  /** Flags that cannot be added, e.g. `-monitor`. */
+  flags: Locked[];
 };
 
 export type QemuOptions = {
+  /**
+   * Edits to the arguments Kiln builds (`[[qemu.arg]]`), applied after
+   * the plan is built and before plugins run.
+   */
+  arg?: ArgEdit[];
   /** QEMU executable; defaults to the daemon's. */
   binary?: string | null;
   /** Appended to the command line as given. */
@@ -912,6 +1120,12 @@ export type RtcBase = 'auto' | 'utc' | 'localtime';
 
 export type RtcDriftfix = 'auto' | 'slew' | 'none';
 
+/** A CPU that `POST /v1/host/bench` did not measure. */
+export type SkippedCpu = {
+  cpu: number;
+  reason: string;
+};
+
 /**
  * A snapshot of a stopped VM: every writable qcow2 disk at that moment
  * (qcow2 internal snapshots) and a copy of its firmware state (UEFI
@@ -927,6 +1141,17 @@ export type Snapshot = {
   label?: string | null;
   /** Images among `disks` that no longer have it (changed outside Kiln). */
   missing?: string[];
+};
+
+/**
+ * Changes for one start only; the configuration stays as it is. Applied
+ * after `[[qemu.arg]]` and before plugins.
+ */
+export type StartOptions = {
+  /** QEMU argument edits, in the form of `[[qemu.arg]]`. */
+  args?: ArgEdit[];
+  /** Plugins of the configuration not to run this time. */
+  skip_plugins?: string[];
 };
 
 /** A change of state; also what `GET /v1/events` sends. */
@@ -1187,13 +1412,16 @@ export type VmSummary = {
 
 /** Where each operation lives and how its body is sent. */
 export const operations = {
+  audit_log: { method: 'GET', path: '/v1/audit' },
   disk_storage: { method: 'GET', path: '/v1/disks' },
   create_disk: { method: 'POST', path: '/v1/disks', body: 'application/json' },
   edit_text: { method: 'POST', path: '/v1/edit', body: 'application/json' },
   events: { method: 'GET', path: '/v1/events', stream: true },
+  list_dir: { method: 'GET', path: '/v1/fs' },
   health: { method: 'GET', path: '/v1/health' },
   host: { method: 'GET', path: '/v1/host' },
   host_advice: { method: 'GET', path: '/v1/host/advice' },
+  host_bench: { method: 'POST', path: '/v1/host/bench', body: 'application/json' },
   host_changes: { method: 'GET', path: '/v1/host/changes' },
   get_host_config: { method: 'GET', path: '/v1/host/config' },
   put_host_config: { method: 'PUT', path: '/v1/host/config', body: 'application/toml' },
@@ -1203,6 +1431,7 @@ export const operations = {
   event_log: { method: 'GET', path: '/v1/log' },
   plan_text: { method: 'POST', path: '/v1/plan', body: 'application/toml' },
   check_qemu: { method: 'GET', path: '/v1/qemu' },
+  qemu_locks: { method: 'GET', path: '/v1/qemu/locks' },
   stats_history: { method: 'GET', path: '/v1/stats' },
   version: { method: 'GET', path: '/v1/version' },
   list_vms: { method: 'GET', path: '/v1/vms' },
@@ -1214,6 +1443,7 @@ export const operations = {
   vm_history_version: { method: 'GET', path: '/v1/vms/{name}/history/{id}' },
   pause_vm: { method: 'POST', path: '/v1/vms/{name}/pause' },
   vm_plan: { method: 'GET', path: '/v1/vms/{name}/plan' },
+  preview_start: { method: 'POST', path: '/v1/vms/{name}/plan', body: 'application/json' },
   reset_vm: { method: 'POST', path: '/v1/vms/{name}/reset' },
   resume_vm: { method: 'POST', path: '/v1/vms/{name}/resume' },
   shutdown_vm: { method: 'POST', path: '/v1/vms/{name}/shutdown' },
@@ -1221,7 +1451,7 @@ export const operations = {
   take_snapshot: { method: 'POST', path: '/v1/vms/{name}/snapshots', body: 'application/json' },
   delete_snapshot: { method: 'DELETE', path: '/v1/vms/{name}/snapshots/{id}' },
   revert_snapshot: { method: 'POST', path: '/v1/vms/{name}/snapshots/{id}/revert' },
-  start_vm: { method: 'POST', path: '/v1/vms/{name}/start' },
+  start_vm: { method: 'POST', path: '/v1/vms/{name}/start', body: 'application/json' },
   vm_status: { method: 'GET', path: '/v1/vms/{name}/status' },
   stop_vm: { method: 'POST', path: '/v1/vms/{name}/stop' },
   list_usb: { method: 'GET', path: '/v1/vms/{name}/usb' },
@@ -1232,6 +1462,18 @@ export const operations = {
 
 /** What each operation takes and answers. */
 export interface Operations {
+  /**
+   * kilnd's audit log, newest first: every request that changed something,
+   * every remote-screen connection and every refused caller, with who sent
+   * it (uid from the socket) and what kilnd answered. Kept on disk across
+   * restarts (`--audit-log`).
+   */
+  audit_log: {
+    path: never;
+    query: { vm?: string; limit?: number; };
+    body: never;
+    ok: AuditEntry[];
+  };
   /** Where new disk images go by default, and the free space there. */
   disk_storage: {
     path: never;
@@ -1274,6 +1516,17 @@ export interface Operations {
     body: never;
     ok: StateChange;
   };
+  /**
+   * One directory of the host: names, kinds and sizes, for picking disk
+   * images and ISOs. Any directory may be listed. Symbolic links count as
+   * what they point to; at most 5000 entries.
+   */
+  list_dir: {
+    path: never;
+    query: { path?: string; };
+    body: never;
+    ok: DirListing;
+  };
   /** Liveness check. */
   health: {
     path: never;
@@ -1300,6 +1553,20 @@ export interface Operations {
     query: never;
     body: never;
     ok: HostAdvice;
+  };
+  /**
+   * Measures how late timers fire on host CPUs (like `cyclictest`), from
+   * the host side: one SCHED_FIFO thread per CPU wakes every `interval_us`
+   * for `seconds` and records how late it ran, and the interrupts each CPU
+   * took meanwhile are counted. CPUs a running VM's vCPUs may use are
+   * skipped, so guests are not disturbed. Answers when done; one
+   * measurement at a time.
+   */
+  host_bench: {
+    path: never;
+    query: never;
+    body: BenchRequest;
+    ok: BenchResult;
   };
   /**
    * The host changes in effect for running VMs, from their undo journals:
@@ -1386,6 +1653,16 @@ export interface Operations {
     query: { binary?: string; };
     body: never;
     ok: QemuCheck;
+  };
+  /**
+   * The QEMU arguments edits may not change and the flags they may not
+   * add, with why: the same lists that bind plan plugins.
+   */
+  qemu_locks: {
+    path: never;
+    query: never;
+    body: never;
+    ok: QemuLocks;
   };
   /**
    * The monitoring samples kept in memory: every 2 seconds, how busy each
@@ -1485,6 +1762,16 @@ export interface Operations {
     body: never;
     ok: Plan;
   };
+  /**
+   * The plan a start with these one-time changes would use, to check them
+   * before starting.
+   */
+  preview_start: {
+    path: { name: string; };
+    query: never;
+    body: StartOptions;
+    ok: Plan;
+  };
   /** Resets the guest, like the reset button. */
   reset_vm: {
     path: { name: string; };
@@ -1551,7 +1838,7 @@ export interface Operations {
   start_vm: {
     path: { name: string; };
     query: never;
-    body: never;
+    body: StartOptions | null;
     ok: VmStatus;
   };
   /** Whether a VM runs, with its process and placement while it does. */

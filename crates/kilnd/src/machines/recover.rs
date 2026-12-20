@@ -18,6 +18,9 @@ pub(super) struct Record {
     /// The configuration the plan was made from, for adjusting the VM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) spec: Option<VmSpec>,
+    /// Device files handed to the QEMU user, to give back when it stops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) grants: Vec<Grant>,
 }
 
 /// A process, identified beyond its PID by when it started.
@@ -101,6 +104,7 @@ impl Machines {
     }
 
     pub(super) async fn adopt(self: &Arc<Self>, path: &Path) -> Result<(State, Plan), String> {
+        trusted(path)?;
         let text =
             fs::read_to_string(path).map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
         let record: Record = match serde_json::from_str(&text) {
@@ -165,6 +169,8 @@ impl Machines {
             log: self.log.clone(),
             supervisor: Mutex::new(None),
             deleted: broadcast::channel(16).0,
+            grants: Mutex::new(record.grants.clone()),
+            run_as: self.run_as.clone(),
         });
         self.slots
             .lock()
@@ -234,9 +240,26 @@ impl Machines {
 
 /// Where a VM's record goes: next to its QMP socket.
 pub(super) fn record_path(plan: &Plan) -> PathBuf {
-    qmp_socket(plan)
-        .and_then(|q| q.parent().map(|d| d.join(RECORD)))
-        .expect("checked by startable")
+    run_dir_of(&qmp_socket(plan).expect("checked by startable")).join(RECORD)
+}
+
+/// A record is only trusted when kilnd's own user owns it and its
+/// directory, and nobody else can write there: QEMU's user writes in its
+/// socket directory and must not plant one.
+fn trusted(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let me = nix::unistd::geteuid().as_raw();
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    for (p, m) in [(path, fs::symlink_metadata(path)), (dir, fs::metadata(dir))] {
+        let m = m.map_err(|e| format!("{}：{e}", p.display()))?;
+        if m.uid() != me || m.mode() & 0o022 != 0 || m.file_type().is_symlink() {
+            return Err(format!(
+                "{} 不属于 kilnd 自己或别人能改，不接管",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn write_record(
@@ -245,6 +268,7 @@ pub(super) fn write_record(
     spec: Option<&VmSpec>,
     qemu: &Proc,
     helpers: &[Proc],
+    grants: &[Grant],
 ) -> Result<(), String> {
     let proc_of = |p: &Proc| {
         p.pid()
@@ -257,6 +281,7 @@ pub(super) fn write_record(
         helpers: helpers.iter().map(proc_of).collect::<Result<_, _>>()?,
         plan: plan.clone(),
         spec: spec.cloned(),
+        grants: grants.to_vec(),
     };
     store_record(path, &record)
 }

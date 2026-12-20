@@ -4,10 +4,11 @@
   default, which it names.
 -->
 <script lang="ts">
+  import { TextInput } from 'carbon-components-svelte';
   import { call } from '../api/client';
   import type { QemuCheck } from '../api/types';
 
-  let { id, value, fallback, fallbackNote, onchange }: {
+  let { id, value, fallback, fallbackNote, labelText = 'QEMU 程序', onchange }: {
     id: string;
     /** The written path; '' when none is written. */
     value: string;
@@ -15,6 +16,7 @@
     fallback: string;
     /** Where the fallback comes from, e.g. 「设置」里的. */
     fallbackNote: string;
+    labelText?: string;
     onchange: (path: string) => void;
   } = $props();
 
@@ -39,26 +41,24 @@
     return () => clearTimeout(timer);
   });
 
+  const known = $derived(check && check.binary === shown ? check : null);
+  const helper = $derived(
+    [!draft.trim() ? `留空：用${fallbackNote} ${fallback}` : '', known?.version ? `✓ ${known.version}` : ''].filter(Boolean).join('　'),
+  );
+
   function commit() {
     const v = draft.trim();
     if (v !== value) onchange(v);
   }
 </script>
 
-<div>
-  <input {id} class="input m path" placeholder={fallback} bind:value={draft} onchange={commit}
-    onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-  <span class="note">
-    {#if !draft.trim()}<span class="muted">留空：用{fallbackNote} <span class="m">{fallback}</span>。</span>{/if}
-    {#if check && check.binary === shown}
-      {#if check.version}<span class="good">✓ {check.version}</span>{:else}<span class="bad">✗ {check.problem}</span>{/if}
-    {/if}
-  </span>
+<div class="qp">
+  <TextInput {id} {labelText} placeholder={fallback} bind:value={draft} helperText={helper}
+    invalid={!!known && !known.version} invalidText={known?.problem ?? ''}
+    on:change={commit} on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
 </div>
 
 <style>
-  .path { width: 100%; max-width: 640px; }
-  .note { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 3px; font-size: 12px; }
-  .good { color: var(--ok); }
-  .bad { color: var(--bad); }
+  .qp { max-width: 640px; }
+  .qp :global(input) { font-family: var(--mono); }
 </style>

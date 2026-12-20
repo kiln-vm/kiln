@@ -15,10 +15,11 @@ use axum::{Json, Router};
 use futures_util::Stream;
 use kiln_api::{
     API_VERSION, AdjustRequest, Adjusted, ApiError, ConfigVersion, ConfigVersionText,
-    CpuAllocation, CreatedDisk, DiskStorage, EditRequest, EditedText, Health, HealthStatus,
-    HostChangeGroup, HostConfigDocument, HostConfigEdited, HostInfo, HostStatus, LogEntry, NewDisk,
-    NewSnapshot, Peer, Plan, QemuCheck, Snapshot, StateChange, StatsHistory, StopResult,
-    UsbAttachRequest, UsbAttached, VersionInfo, VmCpus, VmDocument, VmState, VmStatus, VmSummary,
+    CpuAllocation, CreatedDisk, DirListing, DiskStorage, EditRequest, EditedText, Health,
+    HealthStatus, HostChangeGroup, HostConfigDocument, HostConfigEdited, HostInfo, HostStatus,
+    Locked, LogEntry, NewDisk, NewSnapshot, Peer, Plan, QemuCheck, QemuLocks, Snapshot,
+    StartOptions, StateChange, StatsHistory, StopResult, UsbAttachRequest, UsbAttached,
+    VersionInfo, VmCpus, VmDocument, VmState, VmStatus, VmSummary,
 };
 use utoipa::OpenApi;
 
@@ -35,12 +36,12 @@ use crate::vms::{self, StoreError};
         description = "Served by kilnd on its Unix socket; the web gateway exposes it under /api."
     ),
     paths(
-        health, version, whoami, host, host_advice, host_status, host_changes, event_log, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, stats_history, vm_vnc, host_cpus, list_snapshots, take_snapshot, revert_snapshot, delete_snapshot, vm_plan, plan_text,
+        health, version, whoami, host, host_advice, host_status, host_changes, event_log, audit_log, host_bench, list_vms, get_vm, put_vm, delete_vm, vm_history, vm_history_version, edit_text, disk_storage, create_disk, get_host_config, put_host_config, edit_host_config, check_qemu, qemu_locks, list_dir, stats_history, vm_vnc, host_cpus, list_snapshots, take_snapshot, revert_snapshot, delete_snapshot, vm_plan, preview_start, plan_text,
         vm_status, start_vm, shutdown_vm, stop_vm, reset_vm, pause_vm, resume_vm, adjust_vm,
         list_usb, attach_usb, detach_usb, events
     ),
     components(schemas(ApiError)),
-    modifiers(&NoLicense)
+    modifiers(&NoLicense, &CommonResponses)
 )]
 pub struct ApiDoc;
 
@@ -51,6 +52,79 @@ struct NoLicense;
 impl utoipa::Modify for NoLicense {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         openapi.info.license = None;
+    }
+}
+
+/// Documents what every route can answer besides its own responses, and
+/// how callers authenticate.
+struct CommonResponses;
+
+impl utoipa::Modify for CommonResponses {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityRequirement, SecurityScheme};
+        use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+
+        let api_error = |description: &str| {
+            ResponseBuilder::new()
+                .description(description)
+                .content(
+                    "application/json",
+                    ContentBuilder::new()
+                        .schema(Some(Ref::from_schema_name("ApiError")))
+                        .build(),
+                )
+                .build()
+        };
+        for item in openapi.paths.paths.values_mut() {
+            let shared = item.parameters.as_ref().is_some_and(|p| !p.is_empty());
+            for op in [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.patch,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let has_body = op.request_body.is_some();
+                let has_input =
+                    shared || has_body || op.parameters.as_ref().is_some_and(|p| !p.is_empty());
+                let responses = &mut op.responses.responses;
+                let mut add = |code: &str, description: &str| {
+                    responses
+                        .entry(code.to_string())
+                        .or_insert_with(|| api_error(description).into());
+                };
+                add("403", "The caller is not allowed (`forbidden`)");
+                if has_input {
+                    add(
+                        "400",
+                        "A path segment, query parameter or body that cannot be read (`bad_request`)",
+                    );
+                }
+                if has_body {
+                    add(
+                        "415",
+                        "The body has the wrong Content-Type (`unsupported_media_type`)",
+                    );
+                }
+            }
+        }
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "gateway_session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "kiln_session",
+                "Through the web gateway (`/api/...`): the session cookie set by `POST /auth/login`. \
+                 On kilnd's Unix socket there is no token: the caller is identified by the socket's \
+                 peer credentials (uid), and only allowed users get through.",
+            ))),
+        );
+        openapi.security = Some(vec![SecurityRequirement::new(
+            "gateway_session",
+            Vec::<String>::new(),
+        )]);
     }
 }
 
@@ -74,6 +148,8 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/host/status", get(host_status))
         .route("/v1/host/changes", get(host_changes))
         .route("/v1/log", get(event_log))
+        .route("/v1/audit", get(audit_log))
+        .route("/v1/host/bench", post(host_bench))
         .route("/v1/vms", get(list_vms))
         .route("/v1/vms/{name}", get(get_vm).put(put_vm).delete(delete_vm))
         .route("/v1/vms/{name}/history", get(vm_history))
@@ -95,10 +171,12 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/host/config", get(get_host_config).put(put_host_config))
         .route("/v1/host/config/edit", post(edit_host_config))
         .route("/v1/qemu", get(check_qemu))
+        .route("/v1/qemu/locks", get(qemu_locks))
+        .route("/v1/fs", get(list_dir))
         .route("/v1/stats", get(stats_history))
         .route("/v1/host/cpus", get(host_cpus))
         .route("/v1/vms/{name}/vnc", get(vm_vnc))
-        .route("/v1/vms/{name}/plan", get(vm_plan))
+        .route("/v1/vms/{name}/plan", get(vm_plan).post(preview_start))
         .route("/v1/plan", post(plan_text))
         .route("/v1/vms/{name}/status", get(vm_status))
         .route("/v1/vms/{name}/start", post(start_vm))
@@ -113,6 +191,11 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/events", get(events))
         .fallback(not_found)
         .layer(middleware::from_fn(require_authorized_peer))
+        .layer(middleware::from_fn(uniform_errors))
+        .layer(middleware::from_fn_with_state(
+            daemon.clone(),
+            crate::audit::layer,
+        ))
         .with_state(daemon)
 }
 
@@ -600,6 +683,25 @@ async fn edit_host_config(Json(req): Json<EditRequest>) -> Response {
     }
 }
 
+/// The QEMU arguments edits may not change and the flags they may not
+/// add, with why: the same lists that bind plan plugins.
+#[utoipa::path(get, path = "/v1/qemu/locks", tag = "plan",
+    responses((status = 200, description = "The locked arguments and flags", body = QemuLocks)))]
+async fn qemu_locks() -> Json<QemuLocks> {
+    let list = |l: &[(&str, &str)]| {
+        l.iter()
+            .map(|(name, why)| Locked {
+                name: (*name).into(),
+                why: (*why).into(),
+            })
+            .collect()
+    };
+    Json(QemuLocks {
+        args: list(kiln_plan::PROTECTED_ARGS),
+        flags: list(kiln_plan::FORBIDDEN_FLAGS),
+    })
+}
+
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 struct QemuParams {
@@ -678,6 +780,57 @@ async fn check_qemu(State(d): State<Arc<Daemon>>, Query(p): Query<QemuParams>) -
     }
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct DirParams {
+    /// An absolute path; without it, the default directory for new disk
+    /// images when it exists, else `/`.
+    path: Option<String>,
+}
+
+/// One directory of the host: names, kinds and sizes, for picking disk
+/// images and ISOs. Any directory may be listed. Symbolic links count as
+/// what they point to; at most 5000 entries.
+#[utoipa::path(get, path = "/v1/fs", tag = "host",
+    params(DirParams),
+    responses(
+        (status = 200, description = "The directory", body = DirListing),
+        (status = 404, description = "Nothing at that path", body = ApiError),
+        (status = 422, description = "Not an absolute path, or not a directory", body = ApiError),
+        (status = 500, description = "The directory could not be read", body = ApiError),
+    ))]
+async fn list_dir(State(d): State<Arc<Daemon>>, Query(p): Query<DirParams>) -> Response {
+    use crate::browse::BrowseError;
+    let path = p.path.unwrap_or_else(|| {
+        let dir = crate::disks::default_dir(&d);
+        if dir.is_dir() {
+            dir.display().to_string()
+        } else {
+            "/".into()
+        }
+    });
+    let root = d.host_root.clone();
+    let listed = tokio::task::spawn_blocking(move || crate::browse::list(&path, &root))
+        .await
+        .expect("listing a directory panicked");
+    match listed {
+        Ok(l) => Json(l).into_response(),
+        Err(e @ BrowseError::NotFound(_)) => {
+            error(StatusCode::NOT_FOUND, "not_found", e.to_string())
+        }
+        Err(e @ (BrowseError::NotAbsolute(_) | BrowseError::NotDir(_))) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_a_directory",
+            e.to_string(),
+        ),
+        Err(e @ BrowseError::Unreadable(..)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unreadable",
+            e.to_string(),
+        ),
+    }
+}
+
 /// Where new disk images go by default, and the free space there.
 #[utoipa::path(get, path = "/v1/disks", tag = "vms",
     responses((status = 200, description = "The default directory", body = DiskStorage)))]
@@ -743,9 +896,55 @@ async fn vm_plan(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Resp
         Err(e) => return e.into_response(),
     };
     match doc.spec {
-        Some(spec) => Json(make_plan(&d, &spec, None).await).into_response(),
+        Some(spec) => Json(make_plan(&d, &spec, None, None).await).into_response(),
         None => StoreError::Invalid(doc.issues).into_response(),
     }
+}
+
+/// The plan a start with these one-time changes would use, to check them
+/// before starting.
+#[utoipa::path(post, path = "/v1/vms/{name}/plan", tag = "plan",
+    params(("name" = String, Path, description = "VM name")),
+    request_body = StartOptions,
+    responses(
+        (status = 200, description = "The plan; `ok` is false when it has errors", body = Plan),
+        (status = 404, description = "No such VM", body = ApiError),
+        (status = 422, description = "The configuration or the changes are not valid", body = ApiError),
+    ))]
+async fn preview_start(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    Json(once): Json<StartOptions>,
+) -> Response {
+    if let Some(r) = bad_start_options(&once) {
+        return r;
+    }
+    let d2 = d.clone();
+    let doc = match blocking(move || vms::read(&d2, &name)).await {
+        Ok(doc) => doc,
+        Err(e) => return e.into_response(),
+    };
+    match doc.spec {
+        Some(spec) => Json(make_plan(&d, &spec, None, Some(once)).await).into_response(),
+        None => StoreError::Invalid(doc.issues).into_response(),
+    }
+}
+
+fn bad_start_options(once: &StartOptions) -> Option<Response> {
+    let issues = once.issues();
+    (!issues.is_empty()).then(|| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(
+                ApiError::new(
+                    "invalid_start_options",
+                    "the one-time changes are not valid",
+                )
+                .with_issues(issues),
+            ),
+        )
+            .into_response()
+    })
 }
 
 /// The plan for a configuration that is not stored, e.g. to preview an edit.
@@ -757,7 +956,7 @@ async fn vm_plan(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Resp
     ))]
 async fn plan_text(State(d): State<Arc<Daemon>>, body: String) -> Response {
     match kiln_spec::parse(&body) {
-        Ok(spec) => Json(make_plan(&d, &spec, None).await).into_response(),
+        Ok(spec) => Json(make_plan(&d, &spec, None, None).await).into_response(),
         Err(e) => StoreError::Invalid(e.issues).into_response(),
     }
 }
@@ -805,14 +1004,32 @@ const START_ATTEMPTS: usize = 3;
 /// allocated at this moment, from what other VMs hold now.
 #[utoipa::path(post, path = "/v1/vms/{name}/start", tag = "machines",
     params(("name" = String, Path, description = "VM name")),
+    request_body(content = Option<StartOptions>, description = "Changes for this start only; may be left out"),
     responses(
         (status = 200, description = "Running", body = VmStatus),
         (status = 404, description = "No such VM", body = ApiError),
         (status = 409, description = "It runs already, its CPUs stayed taken, or another running VM wants a different value for a host-wide setting (`host_change_clash`)", body = ApiError),
-        (status = 422, description = "The configuration or its plan has errors", body = ApiError),
+        (status = 422, description = "The configuration, the one-time changes or the plan have errors", body = ApiError),
         (status = 500, description = "QEMU or a helper failed to start", body = ApiError),
     ))]
-async fn start_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Response {
+async fn start_vm(
+    State(d): State<Arc<Daemon>>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let once: Option<StartOptions> = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(o) => Some(o),
+            Err(e) => return error(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
+        }
+    };
+    if let Some(r) = once.as_ref().and_then(bad_start_options) {
+        return r;
+    }
+    let once = once.filter(|o| !o.is_empty());
+    let vm = name.clone();
     let d2 = d.clone();
     let doc = match blocking(move || vms::read(&d2, &name)).await {
         Ok(doc) => doc,
@@ -823,9 +1040,14 @@ async fn start_vm(State(d): State<Arc<Daemon>>, Path(name): Path<String>) -> Res
     };
     let mut last = None;
     for _ in 0..START_ATTEMPTS {
-        let plan = make_plan(&d, &spec, None).await;
+        let plan = make_plan(&d, &spec, None, once.clone()).await;
         match d.machines.start_with(&plan, Some(&spec)).await {
-            Ok(m) => return Json(status_of(&m)).into_response(),
+            Ok(m) => {
+                if let Some(o) = &once {
+                    d.machines.log().info(Some(&vm), describe_once(o));
+                }
+                return Json(status_of(&m)).into_response();
+            }
             // Another VM took the planned CPUs between planning and
             // starting: plan again with what is held now.
             Err(StartError::CpuClash(e)) => last = Some(e),
@@ -1005,7 +1227,7 @@ async fn adjust_vm(
 
     let mut result = None;
     for _ in 0..START_ATTEMPTS {
-        let plan = make_plan(&d, &spec, Some(m.placement())).await;
+        let plan = make_plan(&d, &spec, Some(m.placement()), None).await;
         match d.machines.adjust(&plan, Some(&spec)).await {
             // Another VM took the planned CPUs meanwhile: plan again.
             Err(AdjustError::CpuClash(e)) => result = Some(Err(AdjustError::CpuClash(e))),
@@ -1532,6 +1754,80 @@ async fn qemu_version(binary: &str) -> Option<String> {
     version
 }
 
+/// Measures how late timers fire on host CPUs (like `cyclictest`), from
+/// the host side: one SCHED_FIFO thread per CPU wakes every `interval_us`
+/// for `seconds` and records how late it ran, and the interrupts each CPU
+/// took meanwhile are counted. CPUs a running VM's vCPUs may use are
+/// skipped, so guests are not disturbed. Answers when done; one
+/// measurement at a time.
+#[utoipa::path(post, path = "/v1/host/bench", tag = "host",
+    request_body(content = kiln_api::BenchRequest, description = "What to measure; every field may be left out"),
+    responses(
+        (status = 200, description = "The measurement", body = kiln_api::BenchResult),
+        (status = 409, description = "Another measurement is running (`bench_running`)", body = ApiError),
+        (status = 422, description = "Bad settings or no CPU left to measure (`invalid_bench`)", body = ApiError),
+    ))]
+async fn host_bench(State(d): State<Arc<Daemon>>, body: axum::body::Bytes) -> Response {
+    let req: kiln_api::BenchRequest = if body.is_empty() {
+        kiln_api::BenchRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_bench",
+                    format!("请求体读不懂：{e}"),
+                );
+            }
+        }
+    };
+    let Ok(_running) = d.bench.clone().try_lock_owned() else {
+        return error(
+            StatusCode::CONFLICT,
+            "bench_running",
+            "已经有一次测量在进行，等它结束再测",
+        );
+    };
+    let host = probe(&d).await;
+    let online: Vec<u32> = host
+        .cpu
+        .cpus
+        .iter()
+        .filter(|c| c.online)
+        .map(|c| c.id)
+        .collect();
+    let mut busy = std::collections::BTreeMap::new();
+    for m in d.machines.up() {
+        let p = m.placement();
+        let cpus: Vec<u32> = match p.mode {
+            kiln_plan::PinMode::None => online.clone(),
+            kiln_plan::PinMode::Shared => p
+                .pool
+                .map(|c| c.cpus().to_vec())
+                .unwrap_or_else(|| online.clone()),
+            _ if !p.vcpus.is_empty() => p.vcpus.clone(),
+            _ => p
+                .held
+                .map(|c| c.cpus().to_vec())
+                .unwrap_or_else(|| online.clone()),
+        };
+        for cpu in cpus {
+            busy.entry(cpu)
+                .or_insert_with(|| format!("虚拟机 {} 的 vCPU 可以跑在这个核上", m.name));
+        }
+    }
+    let (settings, skipped) = match crate::bench::settings(&req, &online, &busy) {
+        Ok(s) => s,
+        Err(e) => return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_bench", e),
+    };
+    let root = d.host_root.clone();
+    let result = tokio::task::spawn_blocking(move || crate::bench::run(&settings, &root, skipped))
+        .await
+        .expect("bench panicked");
+    Json(result).into_response()
+}
+
 /// The host changes in effect for running VMs, from their undo journals:
 /// what was changed and what stopping the VMs puts back.
 #[utoipa::path(get, path = "/v1/host/changes", tag = "host",
@@ -1568,6 +1864,40 @@ async fn event_log(State(d): State<Arc<Daemon>>, Query(p): Query<LogParams>) -> 
     .into_response()
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct AuditParams {
+    /// Only requests about this VM.
+    vm: Option<String>,
+    /// At most this many, the newest; default 200, at most 5000.
+    limit: Option<usize>,
+}
+
+/// kilnd's audit log, newest first: every request that changed something,
+/// every remote-screen connection and every refused caller, with who sent
+/// it (uid from the socket) and what kilnd answered. Kept on disk across
+/// restarts (`--audit-log`).
+#[utoipa::path(get, path = "/v1/audit", tag = "host",
+    params(AuditParams),
+    responses(
+        (status = 200, description = "Records, newest first", body = Vec<kiln_api::AuditEntry>),
+        (status = 500, description = "The audit file cannot be read", body = ApiError),
+    ))]
+async fn audit_log(State(d): State<Arc<Daemon>>, Query(p): Query<AuditParams>) -> Response {
+    let limit = p.limit.unwrap_or(200).min(5000);
+    let read = tokio::task::spawn_blocking(move || {
+        d.audit
+            .recent(p.vm.as_deref(), limit)
+            .map_err(|e| format!("读不了审计日志：{e}"))
+    })
+    .await
+    .expect("reading the audit log panicked");
+    match read {
+        Ok(entries) => Json(entries).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, "audit_unreadable", e),
+    }
+}
+
 async fn probe(d: &Daemon) -> HostInfo {
     let root = d.host_root.clone();
     tokio::task::spawn_blocking(move || kiln_hostinfo::probe(&root))
@@ -1577,10 +1907,30 @@ async fn probe(d: &Daemon) -> HostInfo {
 
 /// Plans `spec`; `current` is where the VM runs now when it is being
 /// adjusted.
+/// For the event log: what a start changed for itself.
+fn describe_once(o: &StartOptions) -> String {
+    let mut parts = Vec::new();
+    if !o.args.is_empty() {
+        let edits: Vec<String> = o
+            .args
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap_or_default())
+            .collect();
+        parts.push(format!("临时改了 QEMU 参数 {}", edits.join(" ")));
+    }
+    if !o.skip_plugins.is_empty() {
+        parts.push(format!("不跑插件 {}", o.skip_plugins.join("、")));
+    }
+    format!("这次启动{}（没写进配置）", parts.join("；"))
+}
+
+/// Plans `spec` and runs its plugins. `once` holds changes for one start,
+/// applied between the configuration's own edits and the plugins.
 async fn make_plan(
     d: &Daemon,
     spec: &kiln_spec::VmSpec,
     current: Option<kiln_plan::Placement>,
+    once: Option<StartOptions>,
 ) -> Plan {
     let host = probe(d).await;
     let (runner, spec) = (d.plugin_runner(), spec.clone());
@@ -1593,8 +1943,22 @@ async fn make_plan(
             ctx.host_config = config.clone();
         }
         let mut plan = kiln_plan::plan(&spec, &host, &ctx);
+        if let Some(tz) = plan.qemu.timezone.clone()
+            && !std::path::Path::new("/usr/share/zoneinfo")
+                .join(&tz)
+                .is_file()
+        {
+            plan.reject(
+                "clock.timezone_unknown",
+                format!("宿主机上没有时区 {tz}（/usr/share/zoneinfo/{tz}），QEMU 会悄悄改用 UTC"),
+            );
+        }
         if let Err(e) = host_config {
             plan.reject("host.invalid_config", format!("host.toml 有错误：{e}"));
+        }
+        if let Some(o) = once {
+            kiln_plan::apply_arg_edits(&mut plan, &o.args, kiln_plan::SOURCE_ONCE);
+            kiln_plan::skip_plugins(&mut plan, &o.skip_plugins);
         }
         runner.apply_all(&spec, &host, &mut plan);
         plan
@@ -1647,6 +2011,49 @@ impl<T: IntoResponse> IntoResponseOrError for Result<T, StoreError> {
     }
 }
 
+/// Axum answers a path, query or body it cannot read (and a wrong method)
+/// in plain text; turn every error response that is not already an
+/// [`ApiError`] into one, so clients only ever see one error format.
+async fn uniform_errors(req: Request, next: Next) -> Response {
+    use axum::http::header;
+    let res = next.run(req).await;
+    let status = res.status();
+    if !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    let is_json = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if is_json {
+        return res;
+    }
+    let (parts, body) = res.into_parts();
+    let text = axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default();
+    let code = match status {
+        StatusCode::BAD_REQUEST => "bad_request",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+        StatusCode::UNPROCESSABLE_ENTITY => "invalid_body",
+        StatusCode::PAYLOAD_TOO_LARGE => "body_too_large",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        _ => "error",
+    };
+    let message = if text.is_empty() {
+        status.canonical_reason().unwrap_or("error").to_string()
+    } else {
+        text
+    };
+    let mut out = error(status, code, message);
+    if let Some(allow) = parts.headers.get(header::ALLOW) {
+        out.headers_mut().insert(header::ALLOW, allow.clone());
+    }
+    out
+}
+
 async fn not_found(req: Request) -> Response {
     error(
         StatusCode::NOT_FOUND,
@@ -1655,6 +2062,6 @@ async fn not_found(req: Request) -> Response {
     )
 }
 
-fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(crate) fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (status, Json(ApiError::new(code, message))).into_response()
 }

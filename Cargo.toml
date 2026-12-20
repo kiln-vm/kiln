@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "plugins/examples/oem-strings-rust"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -49,6 +49,7 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 # System and security
 base64 = "0.23.1"
 getrandom = "0.4.4"
+libc = "0.2"
 nix = "0.32.0"
 rust-embed = "8.14.0"
 zbus = "5.19.0"

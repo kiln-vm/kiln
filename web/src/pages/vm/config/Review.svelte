@@ -3,6 +3,7 @@
   version (errors, warnings, host changes).
 -->
 <script lang="ts">
+  import { Button } from 'carbon-components-svelte';
   import { ApiError, call } from '../../../lib/api/client';
   import type { Issue, Plan } from '../../../lib/api/types';
   import { describeChange } from '../../../lib/changes';
@@ -87,10 +88,10 @@
   </section>
 
   <div class="actions">
-    <button class="btn" type="button" disabled={saving} onclick={oncancel}>返回修改</button>
-    <button class="btn primary" type="button" disabled={saving || invalid || !plan} onclick={onsave}>
+    <Button kind="tertiary" size="small" disabled={saving} on:click={oncancel}>返回修改</Button>
+    <Button kind="primary" size="small" disabled={saving || invalid || !plan} on:click={onsave}>
       {saving ? '保存中…' : creating ? '创建' : '保存'}
-    </button>
+    </Button>
   </div>
 </div>
 

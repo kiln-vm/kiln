@@ -122,8 +122,25 @@ fn fake_host(root: &Path) {
     write(
         root,
         "etc/qemu/bridge.conf",
-        "# comment\nallow br0\nallow  virbr0 # trailing\n",
+        "# comment\nallow br0\nallow  virbr0 # trailing\ninclude /etc/qemu/more.conf\n",
     );
+    write(
+        root,
+        "etc/qemu/more.conf",
+        "allow br1\ndeny virbr0\ninclude /etc/qemu/bridge.conf\n",
+    );
+    for (name, state, carrier) in [
+        ("br0", "up", "1"),
+        ("br1", "down", "0"),
+        ("virbr0", "unknown", "1"),
+    ] {
+        write(root, &format!("sys/class/net/{name}/bridge/stp_state"), "0");
+        write(root, &format!("sys/class/net/{name}/operstate"), state);
+        write(root, &format!("sys/class/net/{name}/carrier"), carrier);
+    }
+    write(root, "sys/class/net/br0/brif/enp5s0/port_no", "1");
+    write(root, "sys/class/net/br0/brif/tap0/port_no", "2");
+    write(root, "sys/class/net/enp5s0/operstate", "up");
     let uefi = |exe: &str, feats: &str| {
         format!(
             r#"{{"description":"d","interface-types":["uefi"],"mapping":{{"device":"flash","executable":{{"filename":"{exe}","format":"raw"}},"nvram-template":{{"filename":"/fw/VARS.fd","format":"raw"}}}},"targets":[{{"architecture":"x86_64","machines":["pc-q35-*"]}}],"features":[{feats}]}}"#
@@ -231,7 +248,22 @@ fn probes_fake_host() {
         "the kernel dropped the TSC"
     );
 
-    assert_eq!(h.bridge_allow, ["br0", "virbr0"]);
+    assert_eq!(h.bridge_allow, ["br0", "virbr0", "br1"]);
+    assert_eq!(h.bridge_deny, ["virbr0"], "include is followed once");
+    let br: Vec<_> = h
+        .bridges
+        .iter()
+        .map(|b| (b.name.as_str(), b.up, b.allowed, b.ports.len()))
+        .collect();
+    assert_eq!(
+        br,
+        [
+            ("br0", true, true, 2),
+            ("br1", false, true, 0),
+            ("virbr0", true, false, 0)
+        ],
+        "enp5s0 is no bridge; deny wins over allow"
+    );
 
     let fw: Vec<_> = h
         .firmware

@@ -39,6 +39,10 @@ pub const PROTECTED_ARGS: &[(&str, &str)] = &[
     ("no-user-config", "不读取宿主机上的 QEMU 默认配置文件"),
     ("qmp", "kilnd 控制虚拟机的唯一通道"),
     ("vnc", "kilnd 和网页控制台使用的画面通道"),
+    (
+        "sandbox",
+        "QEMU 的 seccomp 沙箱；要关只能在 host.toml 里关（[qemu] sandbox = false）",
+    ),
 ];
 
 /// Flags a plugin may not use, with why.
@@ -166,7 +170,7 @@ pub fn merge_plugin_output(
     }
 
     // Parts that are not the plugin's to change.
-    let fixed: [(&str, bool); 7] = [
+    let fixed: [(&str, bool); 8] = [
         ("vm", after.vm == before.vm),
         ("placement", after.placement == before.placement),
         ("identity", after.identity == before.identity),
@@ -174,18 +178,21 @@ pub fn merge_plugin_output(
         ("helpers", after.helpers == before.helpers),
         ("plugins", after.plugins == before.plugins),
         ("qemu.binary", after.qemu.binary == before.qemu.binary),
+        ("qemu.timezone", after.qemu.timezone == before.qemu.timezone),
     ];
     if let Some((field, _)) = fixed.iter().find(|(_, same)| !same) {
         return Err(format!("插件不能修改 {field}"));
     }
 
     let mut removed = Vec::new();
+    let mut overrode = Vec::new();
     after.qemu.args = merge_args(
         &before.qemu.args,
         after.qemu.args,
         &source,
         resolve_path,
         &mut removed,
+        &mut overrode,
     )?;
     after.host_changes = merge_host_changes(
         &before.host_changes,
@@ -200,6 +207,15 @@ pub fn merge_plugin_output(
             level: Level::Warn,
             code: "plugin.warning".into(),
             message: w,
+            source: source.clone(),
+        });
+    }
+    // The user's edits come before plugins; say when a plugin undid one.
+    for message in overrode {
+        notes.push(Note {
+            level: Level::Warn,
+            code: "plugin.overrode_edit".into(),
+            message: format!("插件 {plugin} {message}"),
             source: source.clone(),
         });
     }
@@ -222,6 +238,7 @@ fn merge_args(
     source: &str,
     resolve_path: &mut dyn FnMut(&str) -> Result<String, String>,
     removed: &mut Vec<String>,
+    overrode: &mut Vec<String>,
 ) -> Result<Vec<Arg>, String> {
     let old: BTreeMap<&str, &Arg> = before.iter().map(|a| (a.id.as_str(), a)).collect();
     let mut seen = BTreeSet::new();
@@ -256,6 +273,14 @@ fn merge_args(
                     .map(|o| (o.key, o.value))
                     .collect();
                 resolve_new_paths(&a.flag, &mut a.value, &known, resolve_path)?;
+                if crate::edits::user_touched(&prev.source) {
+                    overrode.push(format!(
+                        "把你改的参数 {} 从「{}」改成了「{}」",
+                        a.id,
+                        shown(prev),
+                        shown(&a)
+                    ));
+                }
                 a.source = tagged(&prev.source, source);
             }
             None => {
@@ -272,13 +297,21 @@ fn merge_args(
             return Err(format!("参数 {id} 由 Kiln 管理，插件不能删除（{why}）"));
         }
     }
-    removed.extend(
-        before
-            .iter()
-            .filter(|a| !seen.contains(&a.id))
-            .map(|a| format!("参数 {}", a.id)),
-    );
+    for a in before.iter().filter(|a| !seen.contains(&a.id)) {
+        if crate::edits::user_touched(&a.source) {
+            overrode.push(format!("删掉了你改过的参数 {}（{}）", a.id, shown(a)));
+        }
+        removed.push(format!("参数 {}", a.id));
+    }
     Ok(out)
+}
+
+/// An argument as on the command line, e.g. `-cpu host,…`.
+fn shown(a: &Arg) -> String {
+    match &a.value {
+        Some(v) => format!("{} {v}", a.flag),
+        None => a.flag.clone(),
+    }
 }
 
 fn merge_host_changes(

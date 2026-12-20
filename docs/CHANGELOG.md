@@ -8,6 +8,52 @@
 
 ---
 
+## [v0.7.0] - 2026-12-20（M5 安全加固；M4 第 10–13 步：前端返工、改 QEMU 参数、启动前确认）
+
+QEMU 不再以 root 运行，开了 seccomp 沙箱，kilnd 在 systemd 沙箱里运行，会改东西的请求都记进审计日志；能测宿主机的定时器延迟。网页改用 Carbon，虚拟机页按分组左栏重排；能在启动前确认并直接改 QEMU 命令，只用一次或保存进配置。客户机可以用和宿主机不同的时区。M5 已在 root 下验收；M4 还剩路径选择和第 14 步验收。
+
+### 新增
+- CI 按 OpenAPI 3.1 规范校验 `api/openapi.json`（`npm run check:openapi`，开发依赖 `@readme/openapi-parser`，MIT）。
+- 接口文档声明认证方式（`gateway_session`），每个接口都列出可能的错误返回。
+
+- 目录浏览（M4 第 12 步）：`GET /v1/fs?path=<目录>` 列出宿主机上任何目录的名称、类型和大小，块设备带容量，给网页选磁盘镜像和 ISO 用。
+- 网桥列表：宿主机探测（`GET /v1/host`）新增 `bridges`（名称、是否启用、接了哪些接口、是否允许虚拟机接上）和 `bridge_deny`；`kiln host` 也列出网桥。
+- 启动计划检查网桥：宿主机上没有这个网桥时警告（`network.bridge_missing`），网桥没启用时提示（`network.bridge_down`），bridge.conf 用 `deny` 禁止时警告（`network.bridge_denied`）。
+
+- 改 QEMU 参数（M4 第 13 步后端）：配置里的 `[[qemu.arg]]` 可以按参数 ID 设置、去掉选项，替换整个值，删掉整条参数，或新加参数；在 Kiln 生成参数（含 `extra_args`）之后、插件之前生效。Kiln 必须用的参数锁住并说明原因；指向已不存在参数或选项的改动提示「没用上」，不阻止启动。
+- 只用这一次启动的改动：`POST /v1/vms/{name}/start` 可带 `StartOptions`（参数改动、这次不跑的插件），不写进配置，事件日志里记一笔；`POST /v1/vms/{name}/plan` 用同样的请求体预览。命令行：`kiln vm start` / `kiln plan` 的 `--edit`、`--skip-plugin`。
+- 插件改了或删了你改过的参数时，计划里警告 `plugin.overrode_edit`，写明改成了什么。
+- 网页改版（M4 第 11 步，部分）：改用 Carbon Components Svelte（`carbon-components-svelte`，Apache-2.0，安装时关闭遥测）；虚拟机页改为竖着的分组左栏（常用 / 配置 / 运行 / 维护），配置按基本、处理器、内存、存储、网络、直通、USB、显示、配置文件分页，各自保存；数字框带单位，CPU 点选。路径选择还没做。
+- 网页上改 QEMU 参数（M4 第 13 步网页部分）：虚拟机「启动计划」页列出每条参数和它的来源，可以按选项改、整条去掉、新加参数，改动马上交给 kilnd 检查并显示改完后的计划和命令行；「只用这一次，启动」不写配置，「保存进配置」写成 `[[qemu.arg]]`；有插件时可以勾选这次不跑。由配置字段决定的参数（核数、内存、磁盘、网卡、直通、USB）链接到对应配置页；Kiln 必须用的参数标出锁定原因；不能新加的参数在输入时就提示。
+- 启动前确认（网页）：虚拟机页的「启动…」先弹出确认窗口，列出这次的 CPU 布局、宿主机改动、警告和错误，下面是完整的 QEMU 命令，一行一个参数，可以直接改、删、加。Kiln 把改过的文本读回成对自己参数的改动（按参数 ID 对应，新加的设备用它自己的 `id`），显示「Kiln 理解为…」并交给 kilnd 检查；锁定的参数和不能加的参数当场说明原因。「启动」只用这一次，「保存进配置并启动」把改动写成 `[[qemu.arg]]`（只存改动，不存整条命令，以后改配置仍然生效）。有插件时可以勾选这次不跑。
+- 客户机用另一个时区：`[clock] rtc_timezone = "Asia/Shanghai"`，RTC 从本地时间开始时按这个时区算，不受宿主机时区影响（Kiln 让 QEMU 在这个时区里运行）。计划里 `qemu.timezone` 记下它，插件不能改；RTC 从 UTC 开始时没用上并警告；宿主机没有这个时区时报错；运行中改了要重启才生效。
+- `GET /v1/qemu/locks`：锁定的参数和不能新加的参数，各带原因（与约束插件的清单相同）。
+
+- QEMU 不再以 root 运行（M5）：kilnd 为 root 时，QEMU 和 swtpm 以专用用户 `kiln-qemu` 运行（新参数 `--qemu-user`，`packaging/sysusers.d/kiln.conf` 新增这个用户并加入 `kvm` 组）。磁盘镜像、ISO、固件文件由 kilnd 打开后交给 QEMU；网桥网络由 kilnd 建 tap 交给 QEMU；直通和 USB 设备只在运行期间交给 QEMU 的用户，停止或拔出后还原。用户不存在时虚拟机不能启动，并说明怎么建。
+- QEMU 的 seccomp 沙箱：计划里默认带 `-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`，插件和参数改动动不了；`host.toml` 新增 `[qemu] sandbox = false` 可以关掉。
+- 审计日志（M5）：kilnd 把每个会改东西的请求、每次远程画面连接和每个被拒绝的调用者记进 `/var/log/kiln/audit.log`（0600，一行一个 JSON，8 MiB 轮转、留 4 份），同时写进 journal：时间、调用者 uid 和用户名、经网关时浏览器的地址、方法和路径、返回码、出错原因、小的 JSON 请求体。新参数 `--audit-log`；API `GET /v1/audit`；命令行 `kiln audit`。网关转发时带 `kiln-client: gateway <浏览器地址>`。
+- `kiln bench`（M5）：在宿主机这一侧测定时器唤醒延迟和中断（同 cyclictest 的方法），每个核一个 SCHED_FIFO 线程，输出最小、平均、p99、p99.9、最大延迟和最多的中断源；运行中虚拟机的 vCPU 可能用到的核不测，不打扰客户机。API `POST /v1/host/bench`。
+- kilnd 的 systemd 沙箱（M5）：`kilnd.service` 只留 kilnd 用得到的 12 项能力，`/usr`、`/boot`、`/etc`（除 `/etc/kiln`）只读，限制命名空间、套接字种类和一些系统调用；`systemd-analyze security` 评分从 9.4 降到 5.1。会影响虚拟机的选项（QEMU 继承这些限制）没开，单元文件里写了原因。
+- Arch Linux 打包（M5）：`packaging/arch/PKGBUILD`。
+
+### 修改
+- 每台虚拟机的运行目录：QEMU 的 socket 移到 `<run_dir>/vms/<名称>/qemu/`（归 QEMU 的用户），运行目录本身只放 kilnd 的文件。kilnd 重启后只接管自己用户拥有、别人不能改的 `runtime.json`。状态目录改为 0711（`kilnd.service` 的 `StateDirectoryMode` 同步改），QEMU 的用户只能进到自己的 `tpm/`。
+- `kilnd.service` 新增 `ConfigurationDirectory=kiln`（建 `/etc/kiln`）和 `LogsDirectory=kiln`（`/var/log/kiln`，0700）。
+- kiln-api 新增 `serde_json` 依赖（审计记录里的请求体）。
+- `POST /v1/edit` 追加 `[[…]]` 时，里面的对象写成行内表（`set = { base = "utc" }`），不再拆成 `[qemu.arg.set]` 这样的子段落；只为放 `[[qemu.arg]]` 新建的 `[qemu]` 不再单独写出一行空段落。
+- 读 `/etc/qemu/bridge.conf` 时也读 `deny` 和 `include`，和 qemu-bridge-helper 的规则一致：`deny` 优先于 `allow`。插件收到的 `host` 多了 `bridge_deny` 和 `bridges` 两项。
+
+### 删除
+- 网页虚拟机页旧的「配置」大表单和「设备」标签页，由按处理器、内存、存储、网络、直通、USB、显示分开的配置页代替。
+
+### 修复
+- QEMU 改用 `kiln-qemu` 运行后，带底层盘的 qcow2（覆盖层）在底层盘所在目录 QEMU 的用户进不去时打不开。现在 kilnd 把整条底层盘链只读打开后交给 QEMU。
+- QEMU 改用 `kiln-qemu` 运行后，以前写下的 TPM 状态文件仍归 root（或手工拷入的归别的用户），swtpm 读不了。现在交给 QEMU 的目录里已有的文件一并交给它（不跟随链接，多硬链接的文件不动）。
+- `kiln` 组存在而以普通用户运行 kilnd 时（开发环境），设置 socket 属组失败导致 kilnd 起不来；现在警告后照常运行。
+- 请求的路径、查询参数或请求体读不出来、Content-Type 或方法不对时，kilnd（以及网关的 `/auth/login`）以前回纯文本，现在和其他错误一样回 `{"code","message"}`。
+
+---
+
 ## [v0.6.0] - 2026-12-18（M4 第 7–9 步：远程画面、拖动绑核、快照）
 
 网页能看虚拟机画面（默认只看，按配置可接管键鼠），能把 vCPU 拖到别的物理核上，能在关机时拍快照和回滚；页面按设计稿重排，有了深色主题。M4 只剩第 10 步验收。

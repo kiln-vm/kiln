@@ -13,6 +13,7 @@
   import Settings from './pages/Settings.svelte';
   import HostPage from './pages/HostPage.svelte';
   import VmPage from './pages/VmPage.svelte';
+  import VmNav from './pages/vm/VmNav.svelte';
 
   let { onlogout }: { onlogout: () => void } = $props();
 
@@ -118,6 +119,9 @@
   </header>
 
   <div class="body">
+    {#if section === 'vms' && vmName}
+      <aside class="tree">{#key vmName}<VmNav name={vmName} tab={parts[2] ?? ''} />{/key}</aside>
+    {:else}
     <nav class="tree" aria-label="对象树">
       <div class="group">清单</div>
       <a class="item" href="/" aria-current={current('/') ? 'page' : undefined}>
@@ -143,6 +147,7 @@
         <a class="item" href={i.href} aria-current={current(i.href) ? 'page' : undefined}><TreeIcon kind={i.href.endsWith('settings') ? 'settings' : 'about'} /><span class="label">{i.label}</span></a>
       {/each}
     </nav>
+    {/if}
 
     <main>
       {#if section === '' || section === 'host'}

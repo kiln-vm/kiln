@@ -142,6 +142,32 @@ async fn login_requires_same_origin_and_the_right_token() {
 }
 
 #[tokio::test]
+async fn unreadable_login_bodies_answer_json_errors() {
+    let f = fixture(false);
+    let bad = |content_type: &str, body: &'static str| {
+        Request::post("/auth/login")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let (s, _, b) = send(&f.app, bad("application/json", "{bad")).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_request"))
+    );
+    let (s, _, b) = send(&f.app, bad("text/plain", "x")).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Some("unsupported_media_type")
+        )
+    );
+}
+
+#[tokio::test]
 async fn cookie_session_reaches_the_daemon() {
     let f = fixture(true);
     let cookie = log_in(&f).await;

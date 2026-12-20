@@ -22,6 +22,24 @@ impl Builder<'_> {
             "-qmp",
             Opts::head(qmp).kv("server", "on").kv("wait", "off"),
         );
+        if self.ctx.host_config.qemu.sandbox.unwrap_or(true) {
+            // kilnd pins threads and sets priorities from outside, and
+            // opens files and taps for QEMU, so QEMU needs none of these.
+            self.arg(
+                "sandbox",
+                "-sandbox",
+                Opts::head("on")
+                    .kv("obsolete", "deny")
+                    .kv("elevateprivileges", "deny")
+                    .kv("spawn", "deny")
+                    .kv("resourcecontrol", "deny"),
+            );
+        } else {
+            self.notes.info(
+                "qemu.sandbox_off",
+                "host.toml 关掉了 QEMU 的 seccomp 沙箱（[qemu] sandbox = false）",
+            );
+        }
         self.arg("uuid", "-uuid", Opts::head(&identity.uuid));
         let serial = identity.serial.clone();
         self.arg(

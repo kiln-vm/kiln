@@ -36,10 +36,57 @@ pub struct HostInfo {
     #[serde(default)]
     pub clock: ClockInfo,
     /// Bridges `qemu-bridge-helper` may attach to, from
-    /// `/etc/qemu/bridge.conf`; `*` stands for `allow all`.
+    /// `/etc/qemu/bridge.conf` and the files it includes; `*` stands for
+    /// `allow all`.
     pub bridge_allow: Vec<String>,
+    /// Bridges it must not attach to (`deny`), which win over `allow`;
+    /// `*` stands for `deny all`.
+    #[serde(default)]
+    pub bridge_deny: Vec<String>,
+    /// The host's bridge interfaces, by name.
+    #[serde(default)]
+    pub bridges: Vec<HostBridge>,
     /// Pieces that could not be read, for diagnostics.
     pub problems: Vec<String>,
+}
+
+/// A bridge interface on the host (`/sys/class/net/<name>/bridge`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HostBridge {
+    pub name: String,
+    /// The interface is up (`operstate` is `up`, or `unknown` with carrier).
+    pub up: bool,
+    /// Interfaces attached to it (`brif/`): the uplink and VMs' taps.
+    pub ports: Vec<String>,
+    /// Whether `qemu-bridge-helper` lets VMs attach (see
+    /// [`HostInfo::bridge_allowed`]).
+    pub allowed: bool,
+}
+
+impl HostInfo {
+    /// Whether `/etc/qemu/bridge.conf` lets `qemu-bridge-helper` attach to
+    /// `bridge`: some `allow` matches and no `deny` does, as the helper
+    /// decides.
+    pub fn bridge_allowed(&self, bridge: &str) -> bool {
+        acl_allows(&self.bridge_allow, &self.bridge_deny, bridge)
+    }
+}
+
+/// Whether `bridge` is allowed and not denied, as qemu-bridge-helper decides.
+pub fn acl_allows(allow: &[String], deny: &[String], bridge: &str) -> bool {
+    let hit = |list: &[String]| list.iter().any(|a| a == "*" || a == bridge);
+    hit(allow) && !hit(deny)
+}
+
+/// The bridges `/etc/qemu/bridge.conf` under `root` allows and denies, and
+/// what could not be read.
+pub fn bridge_acl(root: &Path) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut p = Prober {
+        root: root.to_path_buf(),
+        problems: Vec::new(),
+    };
+    let (allow, deny) = p.bridge_acl();
+    (allow, deny, p.problems)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -286,9 +333,25 @@ pub fn probe(root: &Path) -> HostInfo {
         firmware: firmware::probe(root, &mut p.problems),
         kernel: p.kernel(),
         clock: p.clock(),
-        bridge_allow: p.bridge_allow(),
+        bridge_allow: Vec::new(),
+        bridge_deny: Vec::new(),
+        bridges: p.bridges(),
         problems: Vec::new(),
     };
+    let (allow, deny) = p.bridge_acl();
+    let mut info = HostInfo {
+        bridge_allow: allow,
+        bridge_deny: deny,
+        ..info
+    };
+    let allowed: Vec<bool> = info
+        .bridges
+        .iter()
+        .map(|b| info.bridge_allowed(&b.name))
+        .collect();
+    for (b, ok) in info.bridges.iter_mut().zip(allowed) {
+        b.allowed = ok;
+    }
     HostInfo {
         problems: p.problems,
         ..info
@@ -746,20 +809,69 @@ impl Prober {
         }
     }
 
-    fn bridge_allow(&mut self) -> Vec<String> {
-        let Some(conf) = self.read_opt("/etc/qemu/bridge.conf") else {
-            return Vec::new();
-        };
-        conf.lines()
-            .filter_map(|l| l.split('#').next()?.trim().strip_prefix("allow "))
-            .map(|b| {
-                if b.trim() == "all" {
+    /// `allow` and `deny` lines of `/etc/qemu/bridge.conf`, following
+    /// `include` like `qemu-bridge-helper` does (each file once).
+    fn bridge_acl(&mut self) -> (Vec<String>, Vec<String>) {
+        let mut allow = Vec::new();
+        let mut deny = Vec::new();
+        let mut todo = vec!["/etc/qemu/bridge.conf".to_string()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(file) = todo.pop() {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            let Some(conf) = self.read_opt(&file) else {
+                if seen.len() > 1 {
+                    self.problems
+                        .push(format!("{file}: bridge.conf 里 include 的文件读不到"));
+                }
+                continue;
+            };
+            for line in conf.lines() {
+                let line = line.split('#').next().unwrap_or("").trim();
+                let Some((word, arg)) = line.split_once(char::is_whitespace) else {
+                    continue;
+                };
+                let arg = arg.trim();
+                let name = if arg == "all" {
                     "*".to_string()
                 } else {
-                    b.trim().to_string()
+                    arg.to_string()
+                };
+                match word {
+                    "allow" => allow.push(name),
+                    "deny" => deny.push(name),
+                    "include" => todo.push(arg.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        (allow, deny)
+    }
+
+    /// Bridge interfaces: every `/sys/class/net/<name>` with a `bridge/`.
+    fn bridges(&mut self) -> Vec<HostBridge> {
+        let base = "/sys/class/net";
+        let mut out: Vec<HostBridge> = self
+            .list_dir(base)
+            .into_iter()
+            .filter(|n| self.path(&format!("{base}/{n}/bridge")).is_dir())
+            .map(|name| {
+                let d = format!("{base}/{name}");
+                let state = self.read_opt(format!("{d}/operstate")).unwrap_or_default();
+                let carrier = self.read_opt(format!("{d}/carrier")).as_deref() == Some("1");
+                let mut ports = self.list_dir(&format!("{d}/brif"));
+                ports.sort();
+                HostBridge {
+                    up: state == "up" || (state == "unknown" && carrier),
+                    ports,
+                    allowed: false,
+                    name,
                 }
             })
-            .collect()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 }
 

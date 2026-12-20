@@ -34,8 +34,26 @@ impl Builder<'_> {
                 }
                 NetMode::Bridge => {
                     let br = n.bridge.clone().unwrap_or_default();
-                    let allowed = self.host.bridge_allow.iter().any(|a| a == "*" || *a == br);
-                    if !allowed {
+                    // Only checked when the host was probed for bridges
+                    // (older host snapshots have none listed).
+                    let probed = !self.host.bridges.is_empty();
+                    if probed && !self.host.bridges.iter().any(|b| b.name == br) {
+                        self.notes.warn(
+                            "network.bridge_missing",
+                            format!("宿主机上没有网桥 {br}，启动会失败；先建好网桥，或改用 NAT"),
+                        );
+                    } else if probed && self.host.bridges.iter().any(|b| b.name == br && !b.up) {
+                        self.notes.info(
+                            "network.bridge_down",
+                            format!("网桥 {br} 没有启用（down），客户机会连不上网"),
+                        );
+                    }
+                    if self.host.bridge_deny.iter().any(|a| a == "*" || *a == br) {
+                        self.notes.warn(
+                            "network.bridge_denied",
+                            format!("/etc/qemu/bridge.conf 用 deny 禁止了网桥 {br}，qemu-bridge-helper 会拒绝"),
+                        );
+                    } else if !self.host.bridge_allowed(&br) {
                         self.notes.warn(
                             "network.bridge_not_allowed",
                             format!("/etc/qemu/bridge.conf 没有允许网桥 {br}（需要一行 allow {br}），qemu-bridge-helper 会拒绝"),

@@ -17,6 +17,7 @@ pub async fn vnc(
     State(state): State<AppState>,
     Path(name): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    extensions: axum::http::Extensions,
     ws: WebSocketUpgrade,
 ) -> Response {
     if !kiln_api::valid_vm_name(&name) {
@@ -30,7 +31,12 @@ pub async fn vnc(
         if control { "?control=true" } else { "" }
     );
     // Ask kilnd first, so a refusal reaches the browser as an answer.
-    let stream = match state.client.upgrade(&path, "kiln-vnc").await {
+    let client = crate::client_label(&extensions);
+    let stream = match state
+        .client
+        .upgrade_as(&path, "kiln-vnc", Some(&client))
+        .await
+    {
         Ok(s) => s,
         Err(kiln_client::Error::Api { status, body }) => {
             return (status, Json(body)).into_response();

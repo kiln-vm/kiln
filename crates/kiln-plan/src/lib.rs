@@ -10,6 +10,7 @@
 mod advice;
 mod build;
 mod clock;
+mod edits;
 mod identity;
 mod placement;
 mod plugin;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use advice::{HostAdvice, advise};
+pub use edits::{SOURCE_CONFIG, SOURCE_ONCE, apply_arg_edits, skip_plugins};
 pub use placement::{PinMode, Placement, host_reserved};
 pub use plugin::{
     FORBIDDEN_FLAGS, PATH_FLAGS, PATH_KEYS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput,
@@ -101,6 +103,10 @@ pub struct Plan {
 pub struct QemuCommand {
     pub binary: String,
     pub args: Vec<Arg>,
+    /// Time zone QEMU runs in (its `TZ`), which a real-time clock that
+    /// starts from local time follows; without it, the host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     /// `binary` and `args` rendered, ready for exec.
     pub argv: Vec<String>,
 }
@@ -120,7 +126,13 @@ pub struct Helper {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Prepare {
     /// Create the directory (and parents) with this mode if missing.
-    Dir { path: String, mode: String },
+    Dir {
+        path: String,
+        mode: String,
+        /// Owned by the user QEMU and its helpers run as, who write in it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        qemu: bool,
+    },
     /// Copy `from` to `to` unless `to` already exists, e.g. a UEFI
     /// variable store from its template.
     CopyIfMissing { from: String, to: String },

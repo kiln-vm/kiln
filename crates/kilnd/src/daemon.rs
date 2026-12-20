@@ -26,6 +26,10 @@ pub struct Daemon {
     pub machines: Arc<Machines>,
     /// What the monitoring sampler measured.
     pub stats: Arc<crate::stats::Stats>,
+    /// Where requests are recorded; off unless a path is given.
+    pub audit: Arc<crate::audit::Audit>,
+    /// Held while `kiln bench` measures, so only one runs at a time.
+    pub bench: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for Daemon {
@@ -39,6 +43,8 @@ impl Default for Daemon {
             plugin_user: None,
             machines: Arc::default(),
             stats: Arc::default(),
+            audit: Arc::default(),
+            bench: Arc::default(),
         }
     }
 }

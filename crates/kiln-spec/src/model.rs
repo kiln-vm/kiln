@@ -4,6 +4,8 @@
 //! resolved by the plan engine, which is why they are `Option` here.
 //! Unknown keys are rejected, so a typo never silently does nothing.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -327,6 +329,11 @@ pub struct Clock {
     /// What the guest's real-time clock starts from.
     #[serde(default)]
     pub rtc_base: RtcBase,
+    /// The time zone the real-time clock keeps when it starts from local
+    /// time, as a tz database name such as `"Asia/Shanghai"`; without it,
+    /// the host's. Lets a guest live in another zone than the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtc_timezone: Option<String>,
     /// Catch up on RTC interrupts the guest missed.
     #[serde(default)]
     pub rtc_driftfix: RtcDriftfix,
@@ -729,4 +736,33 @@ pub struct QemuOptions {
     /// Appended to the command line as given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// Edits to the arguments Kiln builds (`[[qemu.arg]]`), applied after
+    /// the plan is built and before plugins run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arg: Vec<ArgEdit>,
+}
+
+/// One edit to the QEMU command line, by argument ID as the plan shows it.
+///
+/// - Change: `id`, then any of `value` (the whole value), `set` (options
+///   to set, added when missing) and `unset` (options to drop).
+/// - Remove: `id` and `remove = true`.
+/// - Add: `flag`, optionally `value` and `id` (default `user:<n>`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArgEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Adds a new argument with this flag, e.g. `-device`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+    /// The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove: bool,
 }

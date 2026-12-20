@@ -59,6 +59,7 @@ invtsc = "auto"            # auto | on | off
 tsc_frequency = "auto"     # auto | 频率，如 "2.5GHz"
 hpet = "auto"              # auto | on | off
 rtc_base = "auto"          # auto | utc | localtime
+# rtc_timezone = "Asia/Shanghai"  # RTC 从本地时间开始时用哪个时区；不写就用宿主机的
 rtc_driftfix = "auto"      # auto | slew | none
 pit_lost_ticks = "auto"    # auto | discard | delay
 kvmclock = "auto"          # auto | on | off
@@ -134,6 +135,18 @@ config = { level = 2 }     # 原样传给插件
 # binary = "/usr/bin/qemu-system-x86_64"   # 只这台用；不写时用 host.toml 的 [qemu] binary，再没有就用 kilnd 的 --qemu
 # machine = "q35"                          # q35（最新版本）或 pc-q35-<版本>
 # extra_args = ["-device", "virtio-rng-pci"]  # 原样追加到命令行
+
+[[qemu.arg]]               # 改 Kiln 生成的某个参数，按计划里的参数 ID（kiln plan <名称> --json 可看）
+id = "rtc"
+set = { driftfix = "none" }  # 设置选项，没有就加上
+# unset = ["clock"]          # 去掉选项
+# value = "base=utc"         # 整个值换掉
+# remove = true              # 整条参数去掉（不能和上面三项一起写）
+
+[[qemu.arg]]               # 新加一条参数
+flag = "-device"
+value = "virtio-rng-pci,id=rng0"
+# id = "rng0"              # 不写时为 user:<序号>
 ```
 
 ## 字段说明
@@ -198,6 +211,7 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
   - 启用了 Hyper-V 时不开 `hv-time`（以及依赖它的 `stimer`）；
   - vCPU 没有绑核，或者 vCPU 所在的 CPU 没有固定调频时给警告。
 - **宿主机 TSC 不稳定**：内核开机时发现各个核的 TSC 对不上，会停用 TSC，改用 HPET 等时钟源。这时 `invtsc = "auto"` 不打开，并在计划里说明；客户机必须用 TSC 计时时仍然打开，并给警告。根本的解决办法在宿主机上：先更新 BIOS，没修好可以在开机时对齐各核 TSC，见 [HOST_TSC.md](HOST_TSC.md)。
+- **客户机用另一个时区**（`rtc_timezone`）：Windows 把主板时钟（RTC）当本地时间，所以 `rtc_base` 默认是 `localtime`，也就是宿主机的本地时间。客户机要用另一个时区时（例如宿主机是纽约时间，Windows 要北京时间），写 `rtc_timezone = "Asia/Shanghai"`（tz 数据库的名称），Kiln 让 QEMU 在这个时区里运行，RTC 就从北京时间开始；Windows 里的时区也要设成同一个，否则开机后时间会差几个小时，要等联网对时才纠正。只在 RTC 从 `localtime` 开始时有用，`rtc_base = "utc"` 时没用上并给警告；宿主机上没有这个时区（`/usr/share/zoneinfo/<名称>`）时计划报错。它只改 RTC 的起点，和计时方式（Hyper-V 时钟、TSC）无关。插件不能改它。
 - **矛盾的组合会报错**：例如 `source = "hyperv"` 却关掉了 Hyper-V，或者 `source = "kvmclock"` 却写了 `kvmclock = "off"`。
 - **预览**：计划里的 `clock.summary` 提示列出所有项的实际取值。
 
@@ -238,6 +252,15 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 
 插件的协议、隔离方式、限制、测试方法和示例，见 [PLUGINS.md](PLUGINS.md)。
 
+### 改 QEMU 参数（qemu.arg）
+
+- **顺序**：Kiln 按配置生成参数（包括 `extra_args`）→ 这里的改动 → 只用这一次启动的改动 → 插件。插件最后执行，看得到你的改动。
+- **按 ID 找参数**：ID 就是计划里的 `id`，如 `cpu`、`rtc`、`net0`、`netdev:net0`、`extra:0`，用 `kiln plan <名称> --json` 查看。由配置字段决定的参数（核数、内存、磁盘、网卡、直通设备等）建议在对应的配置项里改，这里改的会覆盖它们。
+- **锁住的参数**：Kiln 必须用的参数（`name`、`S`、`nodefaults`、`no-user-config`、`qmp`、`vnc`、`sandbox`）不能改、不能删，也不能新加控制通道一类的选项（`-qmp`、`-monitor`、`-daemonize` 等），和插件是同一份清单（见 PLUGINS.md §12）。写了的话计划带错误、不能启动，并说明原因。`extra_args` 不受这个限制，作为兜底。
+- **没用上**：改动指向的参数已不在计划里（比如删了那块磁盘），或要去掉的选项本来就没有，计划里提示「没用上」，不阻止启动。
+- **插件改了你改的**：计划里标出「插件 X 把你改的参数 … 从 … 改成了 …」（`plugin.overrode_edit`）。
+- **只用这一次启动**：`kiln vm start <名称> --edit '{ id = "cpu", unset = ["invtsc"] }'`，写法和 `[[qemu.arg]]` 一样（TOML 行内表），可写多个；`--skip-plugin <名称>` 这次不跑某个插件。不改配置，事件日志里记一笔。`kiln plan <名称>` 带同样的选项可以先预览。
+
 ## 宿主机配置（host.toml）
 
 所有虚拟机共用的宿主机设置，写在 `/etc/kiln/host.toml`（kilnd 的配置目录下）。文件可以不存在，此时全部取默认值。kilnd 每次生成计划时读取，修改后不需要重启。
@@ -253,8 +276,11 @@ timeout = "2m"             # 宿主机关机时，等客户机自己关机的最
 
 [qemu]
 binary = "/usr/bin/qemu-system-x86_64"   # 所有虚拟机默认用的 QEMU；不写时用 kilnd 的 --qemu
+# sandbox = false          # 关掉 QEMU 的 seccomp 沙箱（默认开着），见下
 ```
 
+- **QEMU 的沙箱**：默认开着 QEMU 自带的 seccomp 沙箱，QEMU 不能改自己的身份、不能启动别的程序、不能改自己的调度和绑核；对性能没有可感知的影响。用到 QEMU 要启动别的程序的功能（用户网络的 `smb=`、tap 的 `script=`）时，或排查问题时，写 `sandbox = false` 关掉。
+- **QEMU 以谁运行**：kilnd 以 root 运行时，QEMU 和 swtpm 以专用用户 `kiln-qemu` 运行，磁盘、ISO、网桥的 tap 由 kilnd 打开后交给它，所以镜像放在哪、权限怎样都不用改。`extra_args` 或 `[[qemu.arg]]` 里自己写的文件路径（ROM、`-kernel` 等）要 `kiln-qemu` 能读。直通的 USB 设备重新插拔后，要在网页或 `kiln` 里重新接入。
 - **用哪个 QEMU**：虚拟机自己的 `[qemu] binary` 优先；没写时用 `host.toml` 的 `[qemu] binary`；再没有就用 kilnd 启动参数 `--qemu`（默认 `/usr/bin/qemu-system-x86_64`）。都要写完整路径。网页「系统 → 设置」和虚拟机「配置 → QEMU」里能改，填路径时会显示这个程序的版本，不是 QEMU 时提示。
 
 - **`cpu.reserved = "auto"`**：每个 L3 缓存域留一个物理核（编号最小的那个，包括它的超线程兄弟）。例如 16 核 32 线程、两个缓存域的 Ryzen 9 7945HX，会留下 CPU 0-1 和 16-17。

@@ -61,6 +61,16 @@ struct Args {
     #[arg(long, default_value = "kiln-plugin")]
     plugin_user: String,
 
+    /// Dedicated user QEMU and swtpm run as, when kilnd runs as root.
+    /// VMs do not start when it does not exist; `root` runs them as root.
+    #[arg(long, default_value = "kiln-qemu")]
+    qemu_user: String,
+
+    /// Audit log: one JSON line per request that changes something.
+    /// An empty value keeps records only in kilnd's own log (the journal).
+    #[arg(long, default_value = "/var/log/kiln/audit.log")]
+    audit_log: PathBuf,
+
     /// Probe this directory instead of `/` (for testing).
     #[arg(long, default_value = "/", hide = true)]
     host_root: PathBuf,
@@ -105,6 +115,16 @@ fn main() -> anyhow::Result<()> {
         allowed_uids: args.allow_uids.clone(),
     };
 
+    let run_as = kilnd::machines::RunAs::resolve(&args.qemu_user).map_err(anyhow::Error::msg)?;
+    match &run_as {
+        kilnd::machines::RunAs::Missing(name) => {
+            tracing::warn!(user = %name, "QEMU user does not exist; VMs will not start")
+        }
+        kilnd::machines::RunAs::Kilnd if nix::unistd::geteuid().is_root() => {
+            tracing::warn!("QEMU runs as root (--qemu-user root)")
+        }
+        _ => {}
+    }
     let plugin_user = nix::unistd::User::from_name(&args.plugin_user)
         .context("looking up the plugin user")?
         .map(|u| (u.uid.as_raw(), u.gid.as_raw()));
@@ -124,13 +144,20 @@ fn main() -> anyhow::Result<()> {
         },
         plugin_user,
         qemu_img: args.qemu_img.clone(),
-        machines: std::sync::Arc::new(kilnd::machines::Machines::with_host_changes(
-            kilnd::machines::HostChanges::system(
+        machines: std::sync::Arc::new(
+            kilnd::machines::Machines::with_host_changes(kilnd::machines::HostChanges::system(
                 &args.host_root,
                 std::path::Path::new(&args.state_dir).join("journal"),
-            ),
-        )),
+            ))
+            .with_run_as(run_as),
+        ),
         stats: std::sync::Arc::default(),
+        audit: std::sync::Arc::new(if args.audit_log.as_os_str().is_empty() {
+            kilnd::audit::Audit::default()
+        } else {
+            kilnd::audit::Audit::to_file(&args.audit_log)
+        }),
+        bench: std::sync::Arc::default(),
     };
 
     let (std_listener, origin) = match activated {

@@ -11,10 +11,8 @@ kiln-hostinfo.workspace = true
 kiln-plan.workspace = true
 kiln-spec.workspace = true
 serde.workspace = true
-utoipa.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+utoipa.workspace = true
 
 [lints]
 workspace = true

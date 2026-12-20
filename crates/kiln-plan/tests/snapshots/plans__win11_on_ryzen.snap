@@ -45,7 +45,13 @@ expression: p
       {
         "id": "qmp",
         "flag": "-qmp",
-        "value": "unix:/run/kiln/vms/win11/qmp.sock,server=on,wait=off",
+        "value": "unix:/run/kiln/vms/win11/qemu/qmp.sock,server=on,wait=off",
+        "source": "kiln"
+      },
+      {
+        "id": "sandbox",
+        "flag": "-sandbox",
+        "value": "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "source": "kiln"
       },
       {
@@ -237,7 +243,7 @@ expression: p
       {
         "id": "chardev:kiln-tpm",
         "flag": "-chardev",
-        "value": "socket,id=kiln-tpm,path=/run/kiln/vms/win11/swtpm.sock",
+        "value": "socket,id=kiln-tpm,path=/run/kiln/vms/win11/qemu/swtpm.sock",
         "source": "kiln"
       },
       {
@@ -273,7 +279,7 @@ expression: p
       {
         "id": "vnc",
         "flag": "-vnc",
-        "value": "unix:/run/kiln/vms/win11/vnc.sock",
+        "value": "unix:/run/kiln/vms/win11/qemu/vnc.sock",
         "source": "kiln"
       }
     ],
@@ -289,7 +295,9 @@ expression: p
       "-display",
       "none",
       "-qmp",
-      "unix:/run/kiln/vms/win11/qmp.sock,server=on,wait=off",
+      "unix:/run/kiln/vms/win11/qemu/qmp.sock,server=on,wait=off",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
       "-uuid",
       "2bbcd6c2-ccd0-49e8-8cdf-d999f0caa7e5",
       "-smbios",
@@ -353,7 +361,7 @@ expression: p
       "-device",
       "vfio-pci,host=0000:01:00.1,id=kiln-hostdev-0000-01-00-1,bus=kiln-rp3,addr=0x0.1",
       "-chardev",
-      "socket,id=kiln-tpm,path=/run/kiln/vms/win11/swtpm.sock",
+      "socket,id=kiln-tpm,path=/run/kiln/vms/win11/qemu/swtpm.sock",
       "-tpmdev",
       "emulator,id=kiln-tpm0,chardev=kiln-tpm",
       "-device",
@@ -365,7 +373,7 @@ expression: p
       "-device",
       "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
       "-vnc",
-      "unix:/run/kiln/vms/win11/vnc.sock"
+      "unix:/run/kiln/vms/win11/qemu/vnc.sock"
     ]
   },
   "helpers": [
@@ -378,22 +386,28 @@ expression: p
         "--tpmstate",
         "dir=/var/lib/kiln/vms/win11/tpm,mode=0600",
         "--ctrl",
-        "type=unixio,path=/run/kiln/vms/win11/swtpm.sock,mode=0600",
+        "type=unixio,path=/run/kiln/vms/win11/qemu/swtpm.sock,mode=0600",
         "--terminate"
       ],
-      "socket": "/run/kiln/vms/win11/swtpm.sock"
+      "socket": "/run/kiln/vms/win11/qemu/swtpm.sock"
     }
   ],
   "prepare": [
     {
       "kind": "dir",
       "path": "/var/lib/kiln/vms/win11",
-      "mode": "0700"
+      "mode": "0711"
     },
     {
       "kind": "dir",
       "path": "/run/kiln/vms/win11",
-      "mode": "0700"
+      "mode": "0711"
+    },
+    {
+      "kind": "dir",
+      "path": "/run/kiln/vms/win11/qemu",
+      "mode": "0700",
+      "qemu": true
     },
     {
       "kind": "copy_if_missing",
@@ -403,7 +417,8 @@ expression: p
     {
       "kind": "dir",
       "path": "/var/lib/kiln/vms/win11/tpm",
-      "mode": "0700"
+      "mode": "0700",
+      "qemu": true
     }
   ],
   "host_changes": [

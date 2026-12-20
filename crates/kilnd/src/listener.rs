@@ -98,8 +98,17 @@ pub fn bind_socket(
     let listener = std::os::unix::net::UnixListener::bind(path)
         .with_context(|| format!("binding {}", path.display()))?;
     if let Some(gid) = group {
-        nix::unistd::chown(path, None, Some(nix::unistd::Gid::from_raw(gid)))
-            .with_context(|| format!("setting the group of {}", path.display()))?;
+        match nix::unistd::chown(path, None, Some(nix::unistd::Gid::from_raw(gid))) {
+            Ok(()) => {}
+            // An ordinary user who is not in the group (development runs):
+            // the socket keeps the user's own group, as when it is missing.
+            Err(nix::errno::Errno::EPERM) if !nix::unistd::geteuid().is_root() => {
+                tracing::warn!(gid, path = %path.display(), "cannot give the socket the group; only root and the daemon's own user can connect");
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("setting the group of {}", path.display()));
+            }
+        }
     }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .with_context(|| format!("setting the mode of {}", path.display()))?;

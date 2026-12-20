@@ -6,8 +6,13 @@ After=kilnd.socket
 
 [Service]
 ExecStart=/usr/bin/kilnd
+ConfigurationDirectory=kiln
 StateDirectory=kiln
-StateDirectoryMode=0700
+# 0711: QEMU's user may pass through to a VM's tpm/ directory, not list.
+StateDirectoryMode=0711
+# The audit log (/var/log/kiln/audit.log): root only.
+LogsDirectory=kiln
+LogsDirectoryMode=0700
 # VMs outlive kilnd: stopping or restarting kilnd (an upgrade, a crash)
 # leaves QEMU running, and the next kilnd takes the VMs over. Only kilnd
 # itself is signalled.
@@ -15,8 +20,41 @@ KillMode=process
 # When the host shuts down, kilnd first shuts the guests down, waiting up
 # to [shutdown] timeout in host.toml (at most 9 minutes).
 TimeoutStopSec=10min
-# kilnd needs root for VFIO, cgroups and QEMU. The sandbox is tightened in
-# milestone M5, once the exact set of paths it touches is known.
+
+# Sandbox. kilnd runs as root because it binds devices to vfio-pci, writes
+# CPU, IRQ and KVM settings under /sys and /proc, loads vfio modules, creates
+# taps, hands QEMU its files and moves VMs into cgroups. It needs nothing
+# beyond that, so the rest is taken away.
+#
+# Everything below is also inherited by QEMU, swtpm and plan plugins, which
+# kilnd starts (they drop to kiln-qemu / kiln-plugin on top of it). That is
+# why the file system stays visible and writable: disk images may live
+# anywhere (/home, /srv, /mnt, /tmp), and QEMU must reach them. Options that
+# would break VMs are left out on purpose:
+#   ProtectHome, PrivateTmp       disk images in /home or /tmp
+#   PrivateDevices, DevicePolicy  /dev/kvm, /dev/vfio, /dev/bus/usb, disks
+#   ProtectKernelTunables         /sys and /proc/irq writes (VFIO, CPU, IRQs)
+#   ProtectKernelModules          modprobe vfio-pci
+#   ProtectClock                  implies a device allow-list
+#   MemoryDenyWriteExecute        QEMU's TCG and some libraries need it
+#   RestrictRealtime              `kiln bench` measures with SCHED_FIFO
+# To loosen or tighten for one host, use a drop-in
+# (systemctl edit kilnd), not this file.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_NICE CAP_SYS_RESOURCE CAP_IPC_LOCK
+# /usr, /boot, /efi and /etc read-only, except kilnd's own configuration.
+ProtectSystem=full
+ReadWritePaths=/etc/kiln
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=~@clock @cpu-emulation @mount @obsolete @reboot @swap
+SystemCallErrorNumber=EPERM
 
 [Install]
 Also=kilnd.socket

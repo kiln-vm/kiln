@@ -123,6 +123,7 @@ impl Builder<'_> {
         self.prepare.push(Prepare::Dir {
             path: dir.clone(),
             mode: "0700".into(),
+            qemu: true,
         });
         self.helpers.push(Helper {
             name: "swtpm".into(),

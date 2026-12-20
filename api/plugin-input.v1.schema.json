@@ -194,6 +194,36 @@
       ],
       "type": "object"
     },
+    "HostBridge": {
+      "description": "A bridge interface on the host (`/sys/class/net/<name>/bridge`).",
+      "properties": {
+        "allowed": {
+          "description": "Whether `qemu-bridge-helper` lets VMs attach (see\n[`HostInfo::bridge_allowed`]).",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "description": "Interfaces attached to it (`brif/`): the uplink and VMs' taps.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "up": {
+          "description": "The interface is up (`operstate` is `up`, or `unknown` with carrier).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "up",
+        "ports",
+        "allowed"
+      ],
+      "type": "object"
+    },
     "HostChange": {
       "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it. Only these kinds\nexist: a new kind is a core change in `kiln-exec`, with its own undo.",
       "oneOf": [
@@ -353,9 +383,23 @@
       "description": "What Kiln knows about the host.",
       "properties": {
         "bridge_allow": {
-          "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf`; `*` stands for `allow all`.",
+          "description": "Bridges `qemu-bridge-helper` may attach to, from\n`/etc/qemu/bridge.conf` and the files it includes; `*` stands for\n`allow all`.",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "bridge_deny": {
+          "description": "Bridges it must not attach to (`deny`), which win over `allow`;\n`*` stands for `deny all`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bridges": {
+          "description": "The host's bridge interfaces, by name.",
+          "items": {
+            "$ref": "#/$defs/HostBridge"
           },
           "type": "array"
         },
@@ -1039,6 +1083,10 @@
             },
             "path": {
               "type": "string"
+            },
+            "qemu": {
+              "description": "Owned by the user QEMU and its helpers run as, who write in it.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1091,6 +1139,13 @@
         },
         "binary": {
           "type": "string"
+        },
+        "timezone": {
+          "description": "Time zone QEMU runs in (its `TZ`), which a real-time clock that\nstarts from local time follows; without it, the host's.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

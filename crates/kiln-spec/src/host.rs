@@ -43,6 +43,11 @@ pub struct HostQemu {
     /// wins over it; without either, kilnd's `--qemu` is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
+    /// QEMU's seccomp sandbox (`-sandbox`): on unless `false`. Turning it
+    /// off is for troubleshooting, or for QEMU features that start other
+    /// programs (`smb=`, tap scripts, `qemu-bridge-helper`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 /// What happens to running VMs when the host shuts down.

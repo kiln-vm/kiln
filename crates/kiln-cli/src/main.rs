@@ -48,6 +48,31 @@ enum Command {
     Usb(UsbCommand),
     /// Follow state changes of all VMs until interrupted.
     Events,
+    /// kilnd's audit log, newest first: who changed what, and the answer.
+    Audit {
+        /// Only requests about this VM.
+        #[arg(long)]
+        vm: Option<String>,
+        /// At most this many records.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Measure how late timers fire on host CPUs, from the host side
+    /// (like cyclictest). CPUs running VMs use are skipped.
+    Bench {
+        /// CPUs to measure, e.g. 4-7,20-23 [default: every free CPU].
+        #[arg(long)]
+        cpus: Option<String>,
+        /// How long to measure, in seconds.
+        #[arg(long, default_value_t = 10)]
+        seconds: u32,
+        /// Timer period in microseconds.
+        #[arg(long, default_value_t = 1000)]
+        interval_us: u32,
+        /// SCHED_FIFO priority of the measuring threads; 0 for normal scheduling.
+        #[arg(long, default_value_t = 80)]
+        priority: u8,
+    },
     /// Plan plugins: list, install, test. Works on files directly, without kilnd.
     #[command(subcommand)]
     Plugin(plugin::PluginCommand),
@@ -63,7 +88,41 @@ enum Command {
         /// Print only the QEMU command line.
         #[arg(long)]
         argv: bool,
+        #[command(flatten)]
+        once: OnceArgs,
     },
+}
+
+/// Changes for one start only; the configuration stays as it is.
+#[derive(clap::Args, Default)]
+struct OnceArgs {
+    /// Edit a QEMU argument for this start, written like one `[[qemu.arg]]`
+    /// entry as a TOML inline table, e.g. '{ id = "cpu", unset = ["invtsc"] }'
+    /// or '{ flag = "-device", value = "virtio-rng-pci" }'. Repeatable.
+    #[arg(long = "edit", value_name = "TOML")]
+    edits: Vec<String>,
+    /// Do not run this plugin of the configuration this time. Repeatable.
+    #[arg(long = "skip-plugin", value_name = "NAME")]
+    skip_plugins: Vec<String>,
+}
+
+impl OnceArgs {
+    fn options(&self) -> anyhow::Result<kiln_api::StartOptions> {
+        let args = self
+            .edits
+            .iter()
+            .map(|t| {
+                let mut table: toml::Table = toml::from_str(&format!("e = {t}"))?;
+                let e = table.remove("e").context("empty")?;
+                Ok(e.try_into::<kiln_spec::ArgEdit>()?)
+            })
+            .map(|r: anyhow::Result<_>| r.with_context(|| "--edit takes a TOML inline table"))
+            .collect::<anyhow::Result<_>>()?;
+        Ok(kiln_api::StartOptions {
+            args,
+            skip_plugins: self.skip_plugins.clone(),
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -76,7 +135,11 @@ enum VmCommand {
     /// from the file; an identity seed is added when missing.
     Apply { file: PathBuf },
     /// Plan and start a VM; returns once the guest runs.
-    Start { name: String },
+    Start {
+        name: String,
+        #[command(flatten)]
+        once: OnceArgs,
+    },
     /// Press the power button and wait for the guest to shut down; stop
     /// QEMU if it has not after the timeout.
     Shutdown {
@@ -300,8 +363,8 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
-        Command::Vm(VmCommand::Start { name }) => {
-            let st = client.start_vm(name).await?;
+        Command::Vm(VmCommand::Start { name, once }) => {
+            let st = client.start_vm_with(name, &once.options()?).await?;
             print_status(args.json, &st)?;
         }
         Command::Vm(VmCommand::Shutdown { name, timeout }) => {
@@ -504,6 +567,40 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 println!("unplugged {id} from {vm}");
             }
         }
+        Command::Audit { vm, limit } => {
+            let entries = client.audit(vm.as_deref(), *limit).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else if entries.is_empty() {
+                println!("no records");
+            } else {
+                for e in entries.iter().rev() {
+                    print!("{}", show::audit_entry(e, &local_time(e.time)));
+                }
+            }
+        }
+        Command::Bench {
+            cpus,
+            seconds,
+            interval_us,
+            priority,
+        } => {
+            let req = kiln_api::BenchRequest {
+                cpus: cpus.clone(),
+                seconds: Some(*seconds),
+                interval_us: Some(*interval_us),
+                priority: Some(*priority),
+            };
+            if !args.json {
+                eprintln!("measuring for {seconds} s ...");
+            }
+            let r = client.bench(&req).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", show::bench(&r));
+            }
+        }
         Command::Events => {
             let mut events = client.events().await?;
             while let Some(change) = events.next().await {
@@ -515,14 +612,24 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
-        Command::Plan { name, file, argv } => {
+        Command::Plan {
+            name,
+            file,
+            argv,
+            once,
+        } => {
+            let once = once.options()?;
             let plan = match (name, file) {
+                (_, Some(_)) if !once.is_empty() => {
+                    anyhow::bail!("--edit and --skip-plugin work on a stored VM, not with --file")
+                }
                 (_, Some(f)) => {
                     let text = std::fs::read_to_string(f)
                         .with_context(|| format!("reading {}", f.display()))?;
                     client.plan_toml(&text).await?
                 }
-                (Some(n), None) => client.plan_vm(n).await?,
+                (Some(n), None) if once.is_empty() => client.plan_vm(n).await?,
+                (Some(n), None) => client.preview_start(n, &once).await?,
                 (None, None) => unreachable!("clap requires one"),
             };
             if args.json {

@@ -1,33 +1,54 @@
 <script lang="ts">
+  import { Button } from 'carbon-components-svelte';
   import { ApiError, call } from '../lib/api/client';
   import type { HostInfo, Plan, VmDocument, VmState, VmStatus } from '../lib/api/types';
   import { live, STATE_LABEL } from '../lib/live.svelte';
   import EventTable from '../lib/ui/EventTable.svelte';
   import PageHead from '../lib/ui/PageHead.svelte';
   import StateDot from '../lib/ui/StateDot.svelte';
+  import { VmDraft } from '../lib/vmDraft.svelte';
   import Changes from './vm/Changes.svelte';
-  import Config from './vm/Config.svelte';
-  import Devices from './vm/Devices.svelte';
+  import ConfigSection from './vm/ConfigSection.svelte';
+  import BasicSection from './vm/sections/Basic.svelte';
+  import CpuSection from './vm/sections/Cpu.svelte';
+  import DisplaySection from './vm/sections/Display.svelte';
+  import FileSection from './vm/sections/File.svelte';
+  import MemorySection from './vm/sections/Memory.svelte';
+  import NetworkSection from './vm/sections/Network.svelte';
+  import PciSection from './vm/sections/Pci.svelte';
+  import StorageSection from './vm/sections/Storage.svelte';
+  import UsbSection from './vm/sections/Usb.svelte';
+  import { CONFIG_PAGES, VM_GROUPS } from './vm/VmNav.svelte';
   import Monitor from './vm/Monitor.svelte';
   import Screen from './vm/Screen.svelte';
   import Snapshots from './vm/Snapshots.svelte';
   import Overview from './vm/Overview.svelte';
   import PlanView from './vm/Plan.svelte';
+  import StartDialog from './vm/StartDialog.svelte';
 
   let { name, tab }: { name: string; tab: string } = $props();
 
-  const base = $derived(`/vms/${encodeURIComponent(name)}`);
-  const tabs = $derived([
-    { label: '摘要', href: base },
-    { label: '画面', href: `${base}/screen` },
-    { label: '监控', href: `${base}/monitor` },
-    { label: '启动计划', href: `${base}/plan` },
-    { label: '配置', href: `${base}/config` },
-    { label: '设备', href: `${base}/devices` },
-    { label: '快照', href: `${base}/snapshots` },
-    { label: '宿主机改动', href: `${base}/changes` },
-    { label: '事件', href: `${base}/events` },
-  ]);
+  // One draft of the configuration for all of this VM's config pages.
+  // svelte-ignore state_referenced_locally
+  const draft = new VmDraft(name);
+  $effect(() => {
+    if (doc) draft.take(doc);
+  });
+  $effect(() => draft.guard());
+
+  const pageLabel = $derived(VM_GROUPS.flatMap((g) => g.pages).find((p) => p.id === tab)?.label ?? '');
+  // One line under each config page's title: what it sets, when it takes effect.
+  const NOTES: Record<string, string> = {
+    basic: '名称、系统、固件与平台、QEMU；保存后下次启动生效',
+    cpu: '核数、绑核和宿主机调优；运行中能马上改的在页面最下面',
+    memory: '保存后下次启动生效',
+    storage: '磁盘与光驱；保存后下次启动生效',
+    network: '网卡与端口转发；保存后下次启动生效',
+    pci: '直通给虚拟机的 PCI 设备；保存后下次启动生效',
+    usb: '启动时接入的 USB 设备；运行中插拔在下面',
+    display: '远程画面、虚拟显卡、键鼠',
+    file: '配置文件原文和历史版本',
+  };
 
   const summary = $derived(live.vms.find((v) => v.name === name));
   const vmState: VmState = $derived(summary?.state ?? 'stopped');
@@ -38,6 +59,7 @@
   let plan = $state<Plan | null>(null);
   let planError = $state('');
   let busy = $state('');
+  let startOpen = $state(false);
   let error = $state('');
 
   function loadDoc() {
@@ -52,14 +74,17 @@
     call('vm_status', { path: { name } }).then((s) => (status = s), () => (status = null));
   });
 
-  $effect(() => {
-    if (tab !== 'plan' && tab !== 'changes') return;
-    void vmState;
+  function loadPlan() {
     planError = '';
     call('vm_plan', { path: { name } }).then(
       (p) => (plan = p),
       (e: unknown) => (planError = e instanceof Error ? e.message : String(e)),
     );
+  }
+  $effect(() => {
+    if (tab !== 'plan' && tab !== 'changes') return;
+    void vmState;
+    loadPlan();
   });
 
   type Action = 'start_vm' | 'shutdown_vm' | 'stop_vm' | 'reset_vm' | 'pause_vm' | 'resume_vm';
@@ -75,7 +100,8 @@
     busy = label;
     error = '';
     try {
-      await call(op, { path: { name } });
+      if (op === 'start_vm') await call(op, { path: { name }, body: null });
+      else await call(op, { path: { name } });
     } catch (e) {
       error = e instanceof ApiError ? `${label}失败：${e.message}` : `${label}失败：${String(e)}`;
     } finally {
@@ -97,7 +123,7 @@
   const changing = $derived(vmState === 'starting' || vmState === 'stopping' || vmState === 'shutting_down');
 </script>
 
-<PageHead title={name} sub={summary?.description ?? undefined} {tabs}>
+<PageHead title={pageLabel && tab ? `${name} · ${pageLabel}` : name} sub={summary?.description ?? undefined}>
   {#snippet meta()}
     <span class="state" style:color={summary && !summary.valid ? 'var(--bad)' : vmState === 'running' ? 'var(--ok)' : 'var(--text-2)'}>
       <StateDot state={vmState} valid={summary?.valid ?? true} />{summary && !summary.valid ? '配置有错误' : STATE_LABEL[vmState]}{#if (running || paused) && status?.uptime_secs != null}<span class="m"> · {uptime(status.uptime_secs)}</span>{/if}
@@ -105,20 +131,24 @@
   {/snippet}
   {#snippet actions()}
     {#if stopped}
-      <button class="btn primary" type="button" disabled={!!busy || !summary?.valid} onclick={() => act('start_vm', '启动')}>启动</button>
+      <Button kind="primary" size="small" disabled={!!busy || !summary?.valid} on:click={() => (startOpen = true)}>启动…</Button>
     {:else}
-      <button class="btn" type="button" disabled={!!busy || !running} onclick={() => act('shutdown_vm', '关机')}>关机</button>
-      <button class="btn" type="button" disabled={!!busy || !(running || paused)} onclick={() => act('reset_vm', '重启')}>重启</button>
+      <Button kind="tertiary" size="small" disabled={!!busy || !running} on:click={() => act('shutdown_vm', '关机')}>关机</Button>
+      <Button kind="tertiary" size="small" disabled={!!busy || !(running || paused)} on:click={() => act('reset_vm', '重启')}>重启</Button>
       {#if paused}
-        <button class="btn" type="button" disabled={!!busy} onclick={() => act('resume_vm', '继续')}>继续</button>
+        <Button kind="tertiary" size="small" disabled={!!busy} on:click={() => act('resume_vm', '继续')}>继续</Button>
       {:else}
-        <button class="btn" type="button" disabled={!!busy || !running} onclick={() => act('pause_vm', '暂停')}>暂停</button>
+        <Button kind="tertiary" size="small" disabled={!!busy || !running} on:click={() => act('pause_vm', '暂停')}>暂停</Button>
       {/if}
       <span class="sep" aria-hidden="true"></span>
-      <button class="btn danger" type="button" disabled={!!busy || stopped} onclick={() => act('stop_vm', '强制停止')}>强制停止</button>
+      <Button kind="danger-tertiary" size="small" disabled={!!busy || stopped} on:click={() => act('stop_vm', '强制停止')}>强制停止</Button>
     {/if}
   {/snippet}
 </PageHead>
+
+<StartDialog {name} bind:open={startOpen} spec={doc?.spec ?? null} {draft}
+  onstarted={() => void live.refresh()}
+  onsaved={(d) => { doc = d; if (tab === 'plan' || tab === 'changes') loadPlan(); }} />
 
 {#if error}<div class="pad"><div class="banner" role="alert"><strong>出错</strong>{error}</div></div>{/if}
 {#if busy || changing}<div class="pad"><p class="progress">{busy ? `正在${busy}…` : `${STATE_LABEL[vmState]}…`}</p></div>{/if}
@@ -126,24 +156,50 @@
 {#if !summary && live.updated}
   <div class="pad"><section class="panel"><h2>找不到虚拟机 {name}</h2><p class="nf"><a href="/">回到宿主机</a></p></section></div>
 {:else if tab === ''}
-  <Overview {name} state={vmState} valid={summary?.valid ?? true} spec={doc?.spec ?? null} {status} {host}
-    onadjusted={() => { loadDoc(); call('vm_status', { path: { name } }).then((s) => (status = s), () => {}); }} />
+  <Overview {name} state={vmState} valid={summary?.valid ?? true} spec={doc?.spec ?? null} {status} {host} />
 {:else if tab === 'screen'}
   <Screen {name} running={running || paused} spec={doc?.spec ?? null} />
 {:else if tab === 'monitor'}
   <Monitor {name} running={running || paused} />
 {:else if tab === 'plan'}
-  <PlanView {plan} {planError} />
-{:else if tab === 'devices'}
-  <Devices {name} spec={doc?.spec ?? null} {host} running={running || paused} />
+  <PlanView {name} {plan} {planError} spec={doc?.spec ?? null} {draft} {stopped}
+    onstarted={() => void live.refresh()}
+    onsaved={(d) => { doc = d; loadPlan(); }} />
 {:else if tab === 'snapshots'}
   <Snapshots {name} {stopped} />
 {:else if tab === 'changes'}
   <Changes {name} running={!stopped} {plan} />
 {:else if tab === 'events'}
   <div class="pad"><section class="panel" aria-label="事件"><EventTable entries={live.recent(name)} showVm={false} empty="kilnd 启动以来这台虚拟机还没有事件。" /></section></div>
-{:else if tab === 'config'}
-  <Config {name} {doc} {host} running={!stopped} onsaved={(d) => (doc = d)} />
+{:else if CONFIG_PAGES.has(tab)}
+  <ConfigSection {draft} running={!stopped} title={pageLabel}
+    note={NOTES[tab]}
+    onsaved={(d) => (doc = d)}>
+    {#if tab === 'file'}
+      <FileSection {draft} {name} running={!stopped} />
+    {:else if !draft.spec}
+      <p class="nf">配置有错误，表单打不开。请在「配置文件」里改好。</p>
+    {:else if tab === 'cpu'}
+      <CpuSection {draft} spec={draft.spec} {host} {name} running={running || paused}
+        onadjusted={() => { loadDoc(); call('vm_status', { path: { name } }).then((s) => (status = s), () => {}); }} />
+    {:else if tab === 'memory'}
+      <MemorySection {draft} spec={draft.spec} {host} />
+    {:else if tab === 'basic'}
+      <BasicSection {draft} spec={draft.spec} />
+    {:else if tab === 'storage'}
+      <StorageSection {draft} spec={draft.spec} />
+    {:else if tab === 'network'}
+      <NetworkSection {draft} spec={draft.spec} />
+    {:else if tab === 'pci'}
+      <PciSection {draft} spec={draft.spec} {host} />
+    {:else if tab === 'usb'}
+      <UsbSection {draft} spec={draft.spec} {host} {name} running={running || paused} />
+    {:else if tab === 'display'}
+      <DisplaySection {draft} spec={draft.spec} />
+    {/if}
+  </ConfigSection>
+{:else if tab === 'config' || tab === 'devices'}
+  <div class="pad"><section class="panel"><h2>这一页搬家了</h2><p class="nf">配置按类别分到了左边「配置」下面的各页；<a href={`/vms/${encodeURIComponent(name)}/${tab === 'devices' ? 'usb' : 'cpu'}`}>去{tab === 'devices' ? '「USB 设备」' : '「处理器」'}</a>。</p></section></div>
 {:else}
   <div class="pad"><section class="panel"><h2>找不到这一页</h2></section></div>
 {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Checkbox } from 'carbon-components-svelte';
   import { ApiError, call } from '../../lib/api/client';
   import type { Adjusted, CpuAllocation, HostInfo, VmCpus } from '../../lib/api/types';
   import { coresByL3, guestCores, heldCpus, movedPin, whyNot, type GuestCore, type HostCore } from '../../lib/allocation';
@@ -154,15 +155,15 @@
     {#if picked}
       <div class="bar" role="status">
         <span>选中 <b>{picked.vm.vm}</b> 的客户机核 {picked.g.index}（vCPU {picked.g.vcpus.join('、')}，在 CPU {picked.g.cpus.join('、')}）。虚线框的核可以放。</span>
-        <button class="btn" type="button" onclick={() => (picked = null)}>取消</button>
+        <Button kind="tertiary" size="small" on:click={() => (picked = null)}>取消</Button>
       </div>
     {/if}
     {#if move}
       <div class="bar confirm" role="dialog" aria-label="确认移动">
         <span>把 <b>{move.vm.vm}</b> 的客户机核 {move.g.index}（vCPU {move.g.vcpus.join('、')}）从 CPU {move.g.cpus.join('、')} 移到 CPU {move.to.threads.slice(0, move.g.cpus.length).join('、')}。绑核改为指定 CPU <span class="m">{move.pin}</span>，vCPU 按核的顺序重新编号。</span>
-        <label class="chk"><input type="checkbox" bind:checked={save} />同时写进配置文件</label>
-        <button class="btn" type="button" disabled={busy} onclick={() => (move = null)}>取消</button>
-        <button class="btn primary" type="button" disabled={busy} onclick={apply}>移动</button>
+        <Checkbox labelText="同时写进配置文件" bind:checked={save} />
+        <Button kind="tertiary" size="small" disabled={busy} on:click={() => (move = null)}>取消</Button>
+        <Button kind="primary" size="small" disabled={busy} on:click={apply}>移动</Button>
       </div>
     {/if}
     {#if result}
@@ -234,7 +235,6 @@
   .bar { margin: 0 12px 12px; padding: 7px 10px; border: 1px solid var(--line); background: var(--panel-head); font-size: 12.5px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .bar > span:first-child { flex: 1; min-width: 280px; }
   .bar.confirm { border-color: var(--accent); background: var(--accent-soft); }
-  .chk { display: inline-flex; gap: 6px; align-items: center; }
   .result { margin: 0 12px 12px; padding: 7px 10px; font-size: 12.5px; background: var(--ok-soft); border: 1px solid var(--ok-line); }
   .result.bad { background: var(--bad-soft); border-color: var(--bad-line); }
   .who { display: inline-flex; align-items: center; gap: 6px; }

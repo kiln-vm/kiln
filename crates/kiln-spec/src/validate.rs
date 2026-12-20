@@ -71,6 +71,20 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
+/// A tz database name: `Asia/Shanghai`, `UTC`, `Etc/GMT-8`; no `..`, no
+/// leading `/`.
+pub fn valid_timezone(tz: &str) -> bool {
+    !tz.is_empty()
+        && tz.len() <= 64
+        && tz.split('/').all(|p| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.'))
+        })
+}
+
 fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
     !b.is_empty()
@@ -223,6 +237,14 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
     let vcpus = cpu.vcpus();
     if vcpus > MAX_VCPUS {
         err("cpu", format!("vCPU 总数 {vcpus} 超过上限 {MAX_VCPUS}"));
+    }
+    if let Some(tz) = &spec.clock.rtc_timezone
+        && !valid_timezone(tz)
+    {
+        err(
+            "clock.rtc_timezone",
+            "时区要写 tz 数据库的名称，例如 \"Asia/Shanghai\"".into(),
+        );
     }
     if cpu.model.trim().is_empty() || cpu.model.contains(',') {
         err("cpu.model", "CPU 型号不能为空或含逗号".into());
@@ -555,7 +577,63 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
             "目前只支持 q35 或 pc-q35-<版本>",
         ));
     }
+    v.extend(check_arg_edits(&spec.qemu.arg, "qemu.arg"));
 
+    v
+}
+
+/// Checks the shape of QEMU argument edits; `at` names the list in issue
+/// paths (`qemu.arg` in a configuration). Whether an edit fits the plan
+/// is the plan's to say.
+pub fn check_arg_edits(edits: &[ArgEdit], at: &str) -> Vec<Issue> {
+    let token = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    let mut v = Vec::new();
+    for (i, e) in edits.iter().enumerate() {
+        let p = format!("{at}[{i}]");
+        if let Some(id) = &e.id
+            && !token(id)
+        {
+            v.push(Issue::new(&format!("{p}.id"), "不能为空或含空白"));
+        }
+        if let Some(flag) = &e.flag
+            && !(flag.len() > 1 && flag.starts_with('-') && token(flag))
+        {
+            v.push(Issue::new(
+                &format!("{p}.flag"),
+                "应为 QEMU 选项，如 -device",
+            ));
+        }
+        if e.value
+            .as_ref()
+            .is_some_and(|s| s.chars().any(char::is_control))
+        {
+            v.push(Issue::new(&format!("{p}.value"), "不能含控制字符"));
+        }
+        for k in e.set.keys().chain(e.unset.iter()) {
+            if !token(k) || k.contains(['=', ',']) {
+                v.push(Issue::new(&p, format!("选项名「{k}」无效")));
+            }
+        }
+        if e.set.values().any(|s| s.chars().any(char::is_control)) {
+            v.push(Issue::new(&format!("{p}.set"), "不能含控制字符"));
+        }
+        let changes = e.value.is_some() || !e.set.is_empty() || !e.unset.is_empty();
+        let problem = if e.flag.is_some() {
+            (e.remove || !e.set.is_empty() || !e.unset.is_empty())
+                .then_some("新加参数只写 flag、value 和可选的 id")
+        } else if e.id.is_none() {
+            Some("改已有参数要写 id，新加参数要写 flag")
+        } else if e.remove && changes {
+            Some("remove 不能和 value、set、unset 一起写")
+        } else if !e.remove && !changes {
+            Some("没写要改什么：写 value、set、unset 或 remove")
+        } else {
+            None
+        };
+        if let Some(msg) = problem {
+            v.push(Issue::new(&p, msg));
+        }
+    }
     v
 }
 
@@ -653,6 +731,32 @@ mod tests {
                 "usb[0].vendor",
                 "usb[0].port"
             ]
+        );
+    }
+
+    #[test]
+    fn time_zones_are_tz_database_names() {
+        for good in [
+            "Asia/Shanghai",
+            "UTC",
+            "Etc/GMT-8",
+            "America/Argentina/Buenos_Aires",
+        ] {
+            assert!(valid_timezone(good), "{good}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "Asia//Shanghai",
+            "Asia/Shang hai",
+            "A/./b",
+        ] {
+            assert!(!valid_timezone(bad), "{bad}");
+        }
+        assert_eq!(
+            paths("[clock]\nrtc_timezone = \"../../etc/shadow\"\n"),
+            ["clock.rtc_timezone"]
         );
     }
 

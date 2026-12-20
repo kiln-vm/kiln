@@ -32,6 +32,8 @@ class Theme {
 
   #apply(): void {
     document.documentElement.dataset.theme = this.dark ? 'dark' : 'light';
+    // Carbon's themes: white (light) and g100 (dark).
+    document.documentElement.setAttribute('theme', this.dark ? 'g100' : 'white');
   }
 }
 

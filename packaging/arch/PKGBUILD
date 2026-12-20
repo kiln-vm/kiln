@@ -1,0 +1,72 @@
+# Arch Linux package for Kiln, built from a release tag.
+#
+# Build:   cd packaging/arch && makepkg -si
+# After installing:
+#   systemctl enable --now kilnd.socket
+#   usermod -aG kiln <you>          (then log in again)
+#   systemctl --user enable --now kiln-gateway   (optional web UI)
+
+pkgname=kiln
+pkgver=0.7.0
+pkgrel=1
+pkgdesc='KVM/QEMU virtual machine manager for dedicated workloads: CPU pinning, VFIO passthrough, web console'
+arch=('x86_64')
+url='https://github.com/Renolis-Lyle/kiln'
+# The project licence is not chosen yet (docs/ROADMAP.md, open questions).
+license=('LicenseRef-Unknown')
+depends=(
+  'gcc-libs'
+  'glibc'
+  'iproute2'          # ip link: attach taps to bridges
+  'kmod'              # modprobe vfio-pci
+  'qemu-img'
+  'qemu-system-x86'
+  'swtpm'             # TPM for Windows guests
+  'systemd'           # socket activation, cgroups (scopes), sysusers
+)
+optdepends=(
+  'edk2-ovmf: UEFI firmware for VMs'
+)
+makedepends=('cargo' 'git' 'nodejs' 'npm')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  # --ignore-scripts and IBM_TELEMETRY_DISABLED: the UI component library
+  # runs a telemetry collector on install otherwise.
+  cd web
+  IBM_TELEMETRY_DISABLED=true npm ci --ignore-scripts --no-audit --no-fund
+}
+
+build() {
+  cd "$pkgname"
+  # The gateway embeds web/dist, so the web UI is built first.
+  (cd web && npm run build)
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p kilnd -p kiln-cli -p kiln-gateway
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 -t "$pkgdir/usr/bin/" \
+    target/release/kilnd target/release/kiln target/release/kiln-gateway
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system/" \
+    packaging/systemd/kilnd.service packaging/systemd/kilnd.socket
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user/" \
+    packaging/systemd/kiln-gateway.service
+  install -Dm644 packaging/sysusers.d/kiln.conf "$pkgdir/usr/lib/sysusers.d/kiln.conf"
+  # Plan plugins are installed here (kiln plugin install).
+  install -dm755 "$pkgdir/usr/lib/kiln/plugins"
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/" README.md docs/*.md
+}

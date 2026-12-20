@@ -45,7 +45,13 @@ expression: p
       {
         "id": "qmp",
         "flag": "-qmp",
-        "value": "unix:/run/kiln/vms/debian/qmp.sock,server=on,wait=off",
+        "value": "unix:/run/kiln/vms/debian/qemu/qmp.sock,server=on,wait=off",
+        "source": "kiln"
+      },
+      {
+        "id": "sandbox",
+        "flag": "-sandbox",
+        "value": "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "source": "kiln"
       },
       {
@@ -225,7 +231,7 @@ expression: p
       {
         "id": "vnc",
         "flag": "-vnc",
-        "value": "unix:/run/kiln/vms/debian/vnc.sock",
+        "value": "unix:/run/kiln/vms/debian/qemu/vnc.sock",
         "source": "kiln"
       }
     ],
@@ -241,7 +247,9 @@ expression: p
       "-display",
       "none",
       "-qmp",
-      "unix:/run/kiln/vms/debian/qmp.sock,server=on,wait=off",
+      "unix:/run/kiln/vms/debian/qemu/qmp.sock,server=on,wait=off",
+      "-sandbox",
+      "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
       "-uuid",
       "443f2d7b-ba33-4a05-a5bf-475826252320",
       "-smbios",
@@ -301,7 +309,7 @@ expression: p
       "-device",
       "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
       "-vnc",
-      "unix:/run/kiln/vms/debian/vnc.sock"
+      "unix:/run/kiln/vms/debian/qemu/vnc.sock"
     ]
   },
   "helpers": [],
@@ -309,12 +317,18 @@ expression: p
     {
       "kind": "dir",
       "path": "/var/lib/kiln/vms/debian",
-      "mode": "0700"
+      "mode": "0711"
     },
     {
       "kind": "dir",
       "path": "/run/kiln/vms/debian",
-      "mode": "0700"
+      "mode": "0711"
+    },
+    {
+      "kind": "dir",
+      "path": "/run/kiln/vms/debian/qemu",
+      "mode": "0700",
+      "qemu": true
     },
     {
       "kind": "copy_if_missing",

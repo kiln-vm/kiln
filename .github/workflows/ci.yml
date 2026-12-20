@@ -60,9 +60,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # carbon-components-svelte runs IBM's telemetry collector on install;
+      # Kiln opts out (https://github.com/ibm-telemetry/telemetry-js).
       - run: npm ci
+        env:
+          IBM_TELEMETRY_DISABLED: 'true'
       - name: Type check
         run: npm run check
+      - name: Validate the OpenAPI document
+        run: npm run check:openapi
       - name: Test
         run: npm test
       - name: Build

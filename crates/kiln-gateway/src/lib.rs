@@ -78,6 +78,15 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// What the gateway tells kilnd about a request it forwards
+/// ([`kiln_api::CLIENT_HEADER`]): `gateway` and the browser's address.
+pub(crate) fn client_label(extensions: &axum::http::Extensions) -> String {
+    match extensions.get::<axum::extract::ConnectInfo<SocketAddr>>() {
+        Some(axum::extract::ConnectInfo(addr)) => format!("gateway {addr}"),
+        None => "gateway".to_string(),
+    }
+}
+
 pub(crate) fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (status, Json(ApiError::new(code, message))).into_response()
 }
@@ -110,7 +119,22 @@ struct LoginBody {
     token: String,
 }
 
-async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Response {
+async fn login(
+    State(state): State<AppState>,
+    body: Result<Json<LoginBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    // Axum's own rejection is plain text; answer in the API's error format.
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(e) => {
+            let code = if e.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                "unsupported_media_type"
+            } else {
+                "bad_request"
+            };
+            return json_error(e.status(), code, e.body_text());
+        }
+    };
     if !state.token.matches(body.token.trim()) {
         // Slows guessing; the token is 256 bits, so this is belt and braces.
         tokio::time::sleep(Duration::from_millis(400)).await;

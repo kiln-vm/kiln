@@ -346,6 +346,8 @@
     "bridge_allow": [
       "virbr0"
     ],
+    "bridge_deny": [],
+    "bridges": [],
     "problems": []
   },
   "plan": {
@@ -391,7 +393,13 @@
         {
           "id": "qmp",
           "flag": "-qmp",
-          "value": "unix:/run/kiln/vms/line3-hmi/qmp.sock,server=on,wait=off",
+          "value": "unix:/run/kiln/vms/line3-hmi/qemu/qmp.sock,server=on,wait=off",
+          "source": "kiln"
+        },
+        {
+          "id": "sandbox",
+          "flag": "-sandbox",
+          "value": "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
           "source": "kiln"
         },
         {
@@ -559,7 +567,7 @@
         {
           "id": "chardev:kiln-tpm",
           "flag": "-chardev",
-          "value": "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/swtpm.sock",
+          "value": "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/qemu/swtpm.sock",
           "source": "kiln"
         },
         {
@@ -589,7 +597,7 @@
         {
           "id": "vnc",
           "flag": "-vnc",
-          "value": "unix:/run/kiln/vms/line3-hmi/vnc.sock",
+          "value": "unix:/run/kiln/vms/line3-hmi/qemu/vnc.sock",
           "source": "kiln"
         }
       ],
@@ -605,7 +613,9 @@
         "-display",
         "none",
         "-qmp",
-        "unix:/run/kiln/vms/line3-hmi/qmp.sock,server=on,wait=off",
+        "unix:/run/kiln/vms/line3-hmi/qemu/qmp.sock,server=on,wait=off",
+        "-sandbox",
+        "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "-uuid",
         "ebe05565-5cb7-4483-b0da-342556956b6a",
         "-smbios",
@@ -661,7 +671,7 @@
         "-device",
         "e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2",
         "-chardev",
-        "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/swtpm.sock",
+        "socket,id=kiln-tpm,path=/run/kiln/vms/line3-hmi/qemu/swtpm.sock",
         "-tpmdev",
         "emulator,id=kiln-tpm0,chardev=kiln-tpm",
         "-device",
@@ -671,7 +681,7 @@
         "-device",
         "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0",
         "-vnc",
-        "unix:/run/kiln/vms/line3-hmi/vnc.sock"
+        "unix:/run/kiln/vms/line3-hmi/qemu/vnc.sock"
       ]
     },
     "helpers": [
@@ -684,22 +694,28 @@
           "--tpmstate",
           "dir=/var/lib/kiln/vms/line3-hmi/tpm,mode=0600",
           "--ctrl",
-          "type=unixio,path=/run/kiln/vms/line3-hmi/swtpm.sock,mode=0600",
+          "type=unixio,path=/run/kiln/vms/line3-hmi/qemu/swtpm.sock,mode=0600",
           "--terminate"
         ],
-        "socket": "/run/kiln/vms/line3-hmi/swtpm.sock"
+        "socket": "/run/kiln/vms/line3-hmi/qemu/swtpm.sock"
       }
     ],
     "prepare": [
       {
         "kind": "dir",
         "path": "/var/lib/kiln/vms/line3-hmi",
-        "mode": "0700"
+        "mode": "0711"
       },
       {
         "kind": "dir",
         "path": "/run/kiln/vms/line3-hmi",
-        "mode": "0700"
+        "mode": "0711"
+      },
+      {
+        "kind": "dir",
+        "path": "/run/kiln/vms/line3-hmi/qemu",
+        "mode": "0700",
+        "qemu": true
       },
       {
         "kind": "copy_if_missing",
@@ -709,7 +725,8 @@
       {
         "kind": "dir",
         "path": "/var/lib/kiln/vms/line3-hmi/tpm",
-        "mode": "0700"
+        "mode": "0700",
+        "qemu": true
       }
     ],
     "host_changes": [

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Checkbox, Search } from 'carbon-components-svelte';
   import type { HostInfo, VmDocument } from '../../lib/api/types';
   import { hostUse, isPlumbing, pciClass, pciId, pciName, vendorShort } from '../../lib/pci';
 
@@ -51,9 +52,9 @@
 
 <div class="body">
   <div class="bar">
-    <input class="input" type="search" placeholder="按地址、ID、名称、驱动筛选" aria-label="筛选设备" bind:value={filter} />
+    <div class="search"><Search size="sm" placeholder="按地址、ID、名称、驱动筛选" labelText="筛选设备" bind:value={filter} /></div>
     {#if show !== 'usb'}
-      <label class="check"><input type="checkbox" bind:checked={plumbing} />显示桥和平台设备</label>
+      <Checkbox labelText="显示桥和平台设备" bind:checked={plumbing} />
     {/if}
   </div>
 
@@ -122,8 +123,7 @@
 <style>
   .body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
-  .bar .input { width: 320px; max-width: 100%; }
-  .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .search { width: 320px; max-width: 100%; }
   .scroll { overflow-x: auto; }
   .name { white-space: normal; min-width: 240px; }
   .vendor { color: var(--text-3); }

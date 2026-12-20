@@ -382,6 +382,74 @@ pub struct DiskStorage {
     pub free_bytes: Option<u64>,
 }
 
+/// Answer of `GET /v1/fs`: one directory of the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DirListing {
+    /// The directory, with symbolic links and `..` resolved.
+    pub path: String,
+    /// Its parent; none for `/`.
+    pub parent: Option<String>,
+    /// Directories first, then by name.
+    pub entries: Vec<DirEntry>,
+    /// The directory has more entries than were listed.
+    pub truncated: bool,
+}
+
+/// One entry of a [`DirListing`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DirEntry {
+    pub name: String,
+    /// What it is; a symbolic link counts as what it points to.
+    pub kind: EntryKind,
+    /// Bytes: the file's size, or the block device's capacity.
+    pub size: Option<u64>,
+    /// Where a symbolic link points, as written in the link.
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Dir,
+    File,
+    /// A block device, such as a disk or a partition.
+    Block,
+    /// A symbolic link whose target does not exist.
+    Broken,
+    /// A socket, pipe or character device.
+    Other,
+}
+
+/// Changes for one start only; the configuration stays as it is. Applied
+/// after `[[qemu.arg]]` and before plugins.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartOptions {
+    /// QEMU argument edits, in the form of `[[qemu.arg]]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<kiln_spec::ArgEdit>,
+    /// Plugins of the configuration not to run this time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_plugins: Vec<String>,
+}
+
+impl StartOptions {
+    pub fn is_empty(&self) -> bool {
+        self.args.is_empty() && self.skip_plugins.is_empty()
+    }
+
+    /// What is wrong with the request itself, as `args[0].flag` etc.
+    pub fn issues(&self) -> Vec<Issue> {
+        let mut v = kiln_spec::check_arg_edits(&self.args, "args");
+        for (i, p) in self.skip_plugins.iter().enumerate() {
+            if !kiln_spec::valid_name(p) {
+                v.push(Issue::new(&format!("skip_plugins[{i}]"), "插件名无效"));
+            }
+        }
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,4 +603,144 @@ pub struct Snapshot {
 pub struct NewSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// Header a caller may set to say what it is, e.g. the web gateway sends
+/// `gateway 192.168.1.5:51234` (the browser's address). kilnd copies it into
+/// the audit log as told; who the caller is comes from the socket.
+pub const CLIENT_HEADER: &str = "kiln-client";
+
+/// One request in kilnd's audit log (`GET /v1/audit`): every request that
+/// changes something, every remote-screen connection, and every request
+/// from a caller that was not let in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AuditEntry {
+    /// When the request arrived, in milliseconds since the Unix epoch.
+    pub time: u64,
+    /// The caller's uid, from the socket's peer credentials.
+    pub uid: u32,
+    /// The caller's user name, when the uid has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i32>,
+    /// What the caller says it is ([`CLIENT_HEADER`]); not verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// False when the caller was not let in.
+    pub allowed: bool,
+    pub method: String,
+    /// Path and query, e.g. `/v1/vms/win11/shutdown?timeout=60`.
+    pub path: String,
+    /// The VM the path names, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<String>,
+    /// The HTTP status kilnd answered with.
+    pub status: u16,
+    /// How long kilnd took to answer, in milliseconds.
+    pub millis: u64,
+    /// The error code and message, when the request failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The request body, when it is JSON of at most 4 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+    /// Size of the request body in bytes.
+    #[serde(default)]
+    pub body_bytes: u64,
+}
+
+/// What edits to the QEMU command line may not touch (`GET /v1/qemu/locks`):
+/// the same lists that bind plan plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct QemuLocks {
+    /// Arguments Kiln relies on, by the ID the plan shows: they cannot be
+    /// changed or removed.
+    pub args: Vec<Locked>,
+    /// Flags that cannot be added, e.g. `-monitor`.
+    pub flags: Vec<Locked>,
+}
+
+/// One locked argument or flag, with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Locked {
+    /// The argument ID (`qmp`) or the flag (`-monitor`).
+    pub name: String,
+    pub why: String,
+}
+
+/// Body of `POST /v1/host/bench`: measure how late timers fire on host CPUs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BenchRequest {
+    /// CPUs to measure, e.g. `"4-7,20-23"`. Default: every online CPU that
+    /// no running VM's vCPUs may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<String>,
+    /// How long to measure, 1–300 seconds. Default 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    /// Timer period in microseconds, 100–100000. Default 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_us: Option<u32>,
+    /// SCHED_FIFO priority of the measuring threads, 1–99; 0 measures with
+    /// normal scheduling. Default 80.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+}
+
+/// Answer of `POST /v1/host/bench`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct BenchResult {
+    pub seconds: u32,
+    pub interval_us: u32,
+    /// How the measuring threads were scheduled: `fifo 80` or `normal`.
+    pub scheduling: String,
+    /// The host's clock source while measuring, e.g. `tsc`.
+    pub clocksource: String,
+    /// One row per measured CPU.
+    pub cpus: Vec<CpuLatency>,
+    /// CPUs asked for (or online) that were not measured, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCpu>,
+    /// Things to know when reading the numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Timer wake-up latency on one CPU: how long after the requested moment
+/// the measuring thread ran again, in microseconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CpuLatency {
+    pub cpu: u32,
+    pub samples: u64,
+    pub min_us: f64,
+    pub avg_us: f64,
+    pub p99_us: f64,
+    pub p999_us: f64,
+    pub max_us: f64,
+    /// Wake-ups more than 100 µs late.
+    pub over_100us: u64,
+    /// Interrupts the CPU took while measuring, per second.
+    pub irqs_per_second: f64,
+    /// The interrupt sources that fired most on this CPU, busiest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_irqs: Vec<IrqCount>,
+}
+
+/// How often one interrupt source fired on one CPU while measuring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IrqCount {
+    /// The `/proc/interrupts` row: a number or a name such as `LOC`.
+    pub irq: String,
+    /// What it is, e.g. `Local timer interrupts` or `nvme0q3`.
+    pub name: String,
+    pub count: u64,
+}
+
+/// A CPU that `POST /v1/host/bench` did not measure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SkippedCpu {
+    pub cpu: u32,
+    pub reason: String,
 }

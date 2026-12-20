@@ -33,6 +33,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod access;
 mod adjust;
 mod host;
 mod launch;
@@ -43,6 +44,8 @@ mod process;
 mod recover;
 mod usb;
 
+pub use access::RunAs;
+use access::*;
 pub use adjust::{AdjustError, Adjusted};
 pub use host::{AcquireError, HostChanges};
 use launch::*;
@@ -138,6 +141,8 @@ pub struct Machines {
     /// Stopped VMs whose files are being worked on (snapshots); they do not
     /// start meanwhile.
     held_off: Mutex<std::collections::HashSet<String>>,
+    /// Who QEMU and its helpers run as.
+    run_as: RunAs,
 }
 
 /// Keeps a stopped VM from starting until it is dropped.
@@ -173,7 +178,18 @@ impl Machines {
             host_changes: Arc::new(host_changes),
             log: Arc::default(),
             held_off: Mutex::default(),
+            run_as: RunAs::default(),
         }
+    }
+
+    /// Runs QEMU and its helpers as `run_as` from now on.
+    pub fn with_run_as(mut self, run_as: RunAs) -> Machines {
+        self.run_as = run_as;
+        self
+    }
+
+    pub fn run_as(&self) -> &RunAs {
+        &self.run_as
     }
 
     /// Keeps `vm` stopped while its files are worked on. `None` when it is
@@ -240,6 +256,10 @@ pub struct Machine {
     supervisor: Mutex<Option<JoinHandle<()>>>,
     /// IDs of devices QEMU reports deleted (`DEVICE_DELETED`).
     deleted: broadcast::Sender<String>,
+    /// Device files handed to the QEMU user while it runs.
+    grants: Mutex<Vec<Grant>>,
+    /// Who its QEMU runs as.
+    run_as: RunAs,
 }
 
 impl Machines {
@@ -377,6 +397,7 @@ impl Machines {
         spec: Option<&VmSpec>,
     ) -> Result<Arc<Machine>, StartError> {
         startable(plan).map_err(StartError::NotStartable)?;
+        self.run_as.check().map_err(StartError::NotStartable)?;
         if !plan.host_changes.is_empty() && !self.host_changes.privileged() {
             let mut kinds: Vec<&str> = plan
                 .host_changes
@@ -461,10 +482,20 @@ impl Machines {
             }
         }
 
-        match launch(plan, &self.host_changes).await {
-            Ok((qmp, events, qemu, helpers)) => {
+        match launch(plan, &self.host_changes, &self.run_as).await {
+            Ok(Launched {
+                qmp,
+                events,
+                qemu,
+                helpers,
+                grants,
+                notes,
+            }) => {
+                for n in notes {
+                    self.log.info(Some(&plan.vm), n);
+                }
                 let record = record_path(plan);
-                if let Err(e) = write_record(&record, plan, spec, &qemu, &helpers) {
+                if let Err(e) = write_record(&record, plan, spec, &qemu, &helpers, &grants) {
                     // Only a later takeover suffers; the VM itself is fine.
                     tracing::warn!(vm = %plan.vm, error = %e, "cannot write the runtime record");
                 }
@@ -485,6 +516,8 @@ impl Machines {
                     log: self.log.clone(),
                     supervisor: Mutex::new(None),
                     deleted: broadcast::channel(16).0,
+                    grants: Mutex::new(grants),
+                    run_as: self.run_as.clone(),
                 });
                 self.slots
                     .lock()

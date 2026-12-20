@@ -13,8 +13,8 @@ use hyper::header::{HOST, HeaderValue};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use kiln_api::{
-    ApiError, Health, HostInfo, Peer, Plan, StateChange, StopResult, UsbAttachRequest, UsbAttached,
-    VersionInfo, VmDocument, VmStatus, VmSummary,
+    ApiError, Health, HostInfo, Peer, Plan, StartOptions, StateChange, StopResult,
+    UsbAttachRequest, UsbAttached, VersionInfo, VmDocument, VmStatus, VmSummary,
 };
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
@@ -112,10 +112,23 @@ impl Client {
         path: &str,
         protocol: &str,
     ) -> Result<TokioIo<hyper::upgrade::Upgraded>, Error> {
-        let req = Request::get(path)
+        self.upgrade_as(path, protocol, None).await
+    }
+
+    /// [`Client::upgrade`], saying what the caller is ([`kiln_api::CLIENT_HEADER`]).
+    pub async fn upgrade_as(
+        &self,
+        path: &str,
+        protocol: &str,
+        client: Option<&str>,
+    ) -> Result<TokioIo<hyper::upgrade::Upgraded>, Error> {
+        let mut req = Request::get(path)
             .header(hyper::header::CONNECTION, "upgrade")
-            .header(hyper::header::UPGRADE, protocol)
-            .body(Empty::<Bytes>::new())?;
+            .header(hyper::header::UPGRADE, protocol);
+        if let Some(c) = client.and_then(|c| HeaderValue::from_str(c).ok()) {
+            req = req.header(kiln_api::CLIENT_HEADER, c);
+        }
+        let req = req.body(Empty::<Bytes>::new())?;
         let resp = self.send(req).await?;
         if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
             let status = resp.status();
@@ -208,6 +221,28 @@ impl Client {
         self.get_json(&path).await
     }
 
+    /// kilnd's audit log, newest first.
+    pub async fn audit(
+        &self,
+        vm: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<kiln_api::AuditEntry>, Error> {
+        let path = match vm {
+            Some(vm) => format!("/v1/audit?vm={}&limit={limit}", checked(vm)?),
+            None => format!("/v1/audit?limit={limit}"),
+        };
+        self.get_json(&path).await
+    }
+
+    /// Measures timer latency on host CPUs; returns when done.
+    pub async fn bench(
+        &self,
+        req: &kiln_api::BenchRequest,
+    ) -> Result<kiln_api::BenchResult, Error> {
+        self.send_json(hyper::Method::POST, "/v1/host/bench", Some(req))
+            .await
+    }
+
     pub async fn list_vms(&self) -> Result<Vec<VmSummary>, Error> {
         self.get_json("/v1/vms").await
     }
@@ -229,6 +264,26 @@ impl Client {
     pub async fn plan_vm(&self, name: &str) -> Result<Plan, Error> {
         self.get_json(&format!("/v1/vms/{}/plan", checked(name)?))
             .await
+    }
+
+    /// The plan a start with these one-time changes would use.
+    pub async fn preview_start(&self, name: &str, once: &StartOptions) -> Result<Plan, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/plan", checked(name)?),
+            Some(once),
+        )
+        .await
+    }
+
+    /// Plans and starts a stored VM with changes for this start only.
+    pub async fn start_vm_with(&self, name: &str, once: &StartOptions) -> Result<VmStatus, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/start", checked(name)?),
+            Some(once),
+        )
+        .await
     }
 
     /// Plans a configuration without storing it.

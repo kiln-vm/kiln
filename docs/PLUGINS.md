@@ -23,6 +23,7 @@
 
 - **运行时机**：计划生成之后、执行之前。`kiln plan`、网页的计划预览和真正启动时，插件都会运行，所以预览看到的就是将要执行的内容。
 - **多个插件**：按虚拟机配置里 `[[plugin]]` 的顺序串行执行，每个插件拿到的是前一个插件修改后的计划。
+- **用户的改动在插件之前**：配置里的 `[[qemu.arg]]` 和只用这一次启动的改动都在插件之前生效，插件拿到的计划里已经有它们（来源含 `config` 或 `once`）。插件改了或删了用户改过的参数时，计划里加一条警告 `plugin.overrode_edit`，写明改成了什么；一次启动可以选择不跑某个插件（`plugin.skipped`）。
 - **失败时**：任何一个插件失败，计划就带上错误（`plugin.failed`），虚拟机不能启动，后面的插件不再运行。错误信息里有插件的 stderr。
 
 ## 2. 快速开始
@@ -167,7 +168,7 @@ description = "…"           # 可选
 "iommu": { "enabled": true, "groups": 2 }
 ```
 
-`host` 另外还有 `memory`、`pci`、`usb`、`firmware`、`kernel`、`bridge_allow`、`problems`，字段含义见 schema。
+`host` 另外还有 `memory`、`pci`、`usb`、`firmware`、`kernel`、`bridge_allow`、`bridge_deny`、`bridges`、`problems`，字段含义见 schema。
 
 `plan` 的结构（`qemu.args` 共 40 项，这里列出插件最常碰到的几项）：
 
@@ -279,6 +280,7 @@ notes
 | `vm` | 否 | 虚拟机名称 |
 | `qemu.args` | **能** | QEMU 参数列表，见下文 |
 | `qemu.binary` | 否 | QEMU 程序路径 |
+| `qemu.timezone` | 否 | QEMU 运行的时区（`clock.rtc_timezone`），没有时不出现 |
 | `qemu.argv` | 无需修改 | 由 `args` 重新渲染，插件写什么都会被覆盖 |
 | `host_changes` | **能** | 宿主机改动，见下文 |
 | `helpers` | 否 | 辅助进程（swtpm） |
@@ -298,7 +300,7 @@ notes
 ```
 
 - **`id`**：在计划里唯一，插件用它找到要改的参数，自己新加的参数也要起一个唯一的 ID。
-  - Kiln 的命名规则：QEMU 设备 ID 直接使用，如 `disk0`、`net0`、`kiln-vga`；其他种类带前缀，如 `netdev:net0`、`blockdev:disk0-file`、`object:kiln-ram`、`global:ICH9-LPC.disable_s3`；只出现一次的参数用选项名，如 `machine`、`cpu`、`smp`、`m`、`rtc`；用户 `extra_args` 里的参数是 `extra:<序号>`。
+  - Kiln 的命名规则：QEMU 设备 ID 直接使用，如 `disk0`、`net0`、`kiln-vga`；其他种类带前缀，如 `netdev:net0`、`blockdev:disk0-file`、`object:kiln-ram`、`global:ICH9-LPC.disable_s3`；只出现一次的参数用选项名，如 `machine`、`cpu`、`smp`、`m`、`rtc`；用户 `extra_args` 里的参数是 `extra:<序号>`，`[[qemu.arg]]` 新加而没写 ID 的是 `user:<序号>`。
   - 用 `kiln plan <名称> --json` 可以看到一台虚拟机的全部 ID。
 - **`flag`**：选项名，带 `-`。
 - **`value`**：QEMU 的 `key=value,…` 写法；没有值的选项（如 `-S`）不带这个字段，写 `null` 也可以。值里的逗号要写成两个逗号（`,,`），这是 QEMU 的转义规则。
@@ -337,6 +339,8 @@ kilnd 比对插件运行前后的计划，自动标注来源：
 
 | 情况 | `source` |
 | :--- | :--- |
+| 用户在配置里改的或新加的（`[[qemu.arg]]`、`extra_args`） | `kiln+config` / `config` |
+| 只用这一次启动的改动 | `kiln+once` / `once` |
 | 插件新增 | `plugin:<名称>` |
 | 插件修改了 Kiln 的参数 | `kiln+plugin:<名称>` |
 | 多个插件先后修改 | `kiln+plugin:a+plugin:b` |
@@ -406,7 +410,7 @@ args.append({"id": "my-table", "flag": "-acpitable", "value": "file=" + table})
 | 3 格式 | 解析 stdout；所有计划类型拒绝未知字段 | `crates/kiln-plugin/src/lib.rs` | `Plugin::exec()`、`PluginOutput` |
 | 3 格式 | 计划类型的定义 | `crates/kiln-plan/src/lib.rs` | `deny_unknown_fields`、`HostChange` |
 | 3 格式 | 协议的 JSON Schema，由 `cargo xtask codegen` 生成 | `api/plugin-output.v1.schema.json` | `additionalProperties` |
-| 4 审核 | 入口：`plan_version` 不变，固定部分（`vm`、`placement`、`identity`、`prepare`、`helpers`、`plugins`、`qemu.binary`）必须原样交回 | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()` |
+| 4 审核 | 入口：`plan_version` 不变，固定部分（`vm`、`placement`、`identity`、`prepare`、`helpers`、`plugins`、`qemu.binary`、`qemu.timezone`）必须原样交回 | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()` |
 | 4 审核 | QEMU 参数：ID、受保护参数、禁止选项、JSON 形式、新路径 | `crates/kiln-plan/src/plugin.rs` | `merge_args()`、`check_flag()`、`check_json()`、`resolve_new_paths()`、`PROTECTED_ARGS`、`FORBIDDEN_FLAGS`、`PATH_KEYS`、`PATH_FLAGS` |
 | 4 审核 | 宿主机改动：ID 唯一；`kind` 只能是已知的种类（由格式一关的 `HostChange` 保证） | `crates/kiln-plan/src/plugin.rs` | `merge_host_changes()` |
 | 4 审核 | 路径规范化（解析 `..` 和符号链接）后必须在插件自己的 `assets/` 里 | `crates/kiln-plugin/src/lib.rs` | `Plugin::resolve_asset()` |
@@ -538,6 +542,7 @@ kiln plugin test plugins/asset-tag --bless
 | `no-user-config` | 不读取宿主机上的 QEMU 默认配置文件 |
 | `qmp` | kilnd 控制虚拟机的唯一通道 |
 | `vnc` | kilnd 和网页控制台使用的画面通道 |
+| `sandbox` | QEMU 的 seccomp 沙箱；要关只能在 `host.toml` 里关（`[qemu] sandbox = false`） |
 
 放开的风险：kilnd 可能连不上虚拟机、绑核失效，或者画面通道被改到 kilnd 不知道的地方，比如开在网络上。
 
@@ -995,7 +1000,7 @@ kiln --json plugin test my-plugin
 
 | 报错 | 原因 | 处理 |
 | :--- | :--- | :--- |
-| `插件不能修改 placement`（或 `identity`、`prepare`、`helpers`、`plugins`、`vm`、`qemu.binary`） | 改了不允许插件改的部分 | 这些部分原样交回（§5） |
+| `插件不能修改 placement`（或 `identity`、`prepare`、`helpers`、`plugins`、`vm`、`qemu.binary`、`qemu.timezone`） | 改了不允许插件改的部分 | 这些部分原样交回（§5） |
 | `返回的计划格式是 v2，Kiln 使用 v1` | 改了 `plan_version` | 原样交回 |
 | `参数 qmp 由 Kiln 管理，插件不能修改（kilnd 控制虚拟机的唯一通道）` | 改动或删除了受保护参数 | 见 §12 规则二 |
 | `插件不能使用 -monitor（会多开一条控制通道，绕过 kilnd）` | 用了禁止的选项 | 见 §12 规则一 |

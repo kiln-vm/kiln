@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from 'carbon-components-svelte';
   import type { HostChangeGroup } from '../../lib/api/types';
 
   let { groups, onrefresh }: { groups: HostChangeGroup[] | null; onrefresh: () => void } = $props();
@@ -26,7 +27,7 @@
 <div class="body">
   <section class="panel" aria-labelledby="c-now">
     <h2 id="c-now">正在生效的宿主机改动<span class="aside">来自回滚日志；虚拟机停止时按倒序还原</span>
-      <button class="btn small" type="button" onclick={onrefresh}>刷新</button></h2>
+      <Button kind="tertiary" size="small" on:click={onrefresh}>刷新</Button></h2>
     {#if groups === null}
       <p class="wait">读取中…</p>
     {:else if groups.length === 0}
@@ -68,5 +69,4 @@
   .vms { vertical-align: top; }
   .target { white-space: normal; word-break: break-all; }
   .now { color: var(--accent); }
-  .small { height: 22px; padding: 0 8px; margin-left: 8px; font-size: 12px; font-weight: 400; }
 </style>

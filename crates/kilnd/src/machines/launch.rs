@@ -19,6 +19,17 @@ pub(super) fn startable(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
+/// The VM's run directory, where kilnd keeps its own files: the one above
+/// QEMU's socket directory `qemu/` (VMs started by Kiln 0.6 had their
+/// sockets directly in it).
+pub(super) fn run_dir_of(qmp: &Path) -> PathBuf {
+    let sockets = qmp.parent().unwrap_or(Path::new("/"));
+    match sockets.file_name() {
+        Some(n) if n == "qemu" => sockets.parent().unwrap_or(sockets).to_path_buf(),
+        _ => sockets.to_path_buf(),
+    }
+}
+
 /// The path of the QMP socket, from the `qmp` argument.
 pub(super) fn qmp_socket(plan: &Plan) -> Option<PathBuf> {
     let head = plan.arg("qmp")?.value.as_ref()?.0.first()?;
@@ -28,21 +39,30 @@ pub(super) fn qmp_socket(plan: &Plan) -> Option<PathBuf> {
     head.value.strip_prefix("unix:").map(PathBuf::from)
 }
 
-pub(super) type Launched = (Qmp, Events, Proc, Vec<Proc>);
+pub(super) struct Launched {
+    pub(super) qmp: Qmp,
+    pub(super) events: Events,
+    pub(super) qemu: Proc,
+    pub(super) helpers: Vec<Proc>,
+    /// Device files handed to the QEMU user, to give back when it stops.
+    pub(super) grants: Vec<Grant>,
+    pub(super) notes: Vec<String>,
+}
 
-pub(super) async fn launch(plan: &Plan, host: &Arc<HostChanges>) -> Result<Launched, String> {
+pub(super) async fn launch(
+    plan: &Plan,
+    host: &Arc<HostChanges>,
+    run_as: &RunAs,
+) -> Result<Launched, String> {
     for p in &plan.prepare {
-        prepare(p)?;
+        prepare(p, run_as)?;
     }
     let qmp_path = qmp_socket(plan).expect("checked by startable");
-    let run_dir = qmp_path
-        .parent()
-        .ok_or("QMP socket 没有所在目录")?
-        .to_path_buf();
+    let run_dir = run_dir_of(&qmp_path);
 
     let mut helpers = Vec::new();
     for h in &plan.helpers {
-        match start_helper(h, &run_dir).await {
+        match start_helper(h, &run_dir, run_as).await {
             Ok(p) => helpers.push(p),
             Err(e) => {
                 kill_all(&mut helpers).await;
@@ -51,14 +71,48 @@ pub(super) async fn launch(plan: &Plan, host: &Arc<HostChanges>) -> Result<Launc
         }
     }
 
-    remove_stale(&qmp_path)?;
-    let log = run_dir.join("qemu.log");
-    let mut qemu = match spawn("QEMU", &plan.qemu.argv, &log) {
+    if let Err(e) = remove_stale(&qmp_path) {
+        kill_all(&mut helpers).await;
+        return Err(e);
+    }
+    let prepared = {
+        let (binary, args, dir, ra) = (
+            plan.qemu.binary.clone(),
+            plan.qemu.args.clone(),
+            run_dir.clone(),
+            run_as.clone(),
+        );
+        tokio::task::spawn_blocking(move || prepare_qemu(&binary, &args, &dir, &ra))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
             kill_all(&mut helpers).await;
             return Err(e);
         }
+    };
+    let log = run_dir.join("qemu.log");
+    let tz = plan.qemu.timezone.as_deref().map(|tz| ("TZ", tz));
+    let spawned = spawn_with(
+        "QEMU",
+        &prepared.argv,
+        &log,
+        run_as,
+        prepared.keep(),
+        tz.as_slice(),
+    );
+    // QEMU has its own copies now; a new tap lives as long as QEMU does.
+    let Prepared { grants, notes, .. } = prepared;
+    let fail = async |mut helpers: Vec<Proc>, e: String| {
+        kill_all(&mut helpers).await;
+        restore_all(&grants);
+        Err(e)
+    };
+    let mut qemu = match spawned {
+        Ok(p) => p,
+        Err(e) => return fail(helpers, e).await,
     };
 
     let pids: Vec<u32> = std::iter::once(&qemu)
@@ -72,12 +126,18 @@ pub(super) async fn launch(plan: &Plan, host: &Arc<HostChanges>) -> Result<Launc
         .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = scoped {
         qemu.kill().await;
-        kill_all(&mut helpers).await;
-        return Err(e);
+        return fail(helpers, e).await;
     }
 
     match connect_and_run(plan, &qmp_path, &mut qemu, &mut helpers).await {
-        Ok((qmp, events)) => Ok((qmp, events, qemu, helpers)),
+        Ok((qmp, events)) => Ok(Launched {
+            qmp,
+            events,
+            qemu,
+            helpers,
+            grants,
+            notes,
+        }),
         Err(e) => {
             // A QEMU that died while kilnd talked to it explains itself in
             // its log.
@@ -86,8 +146,7 @@ pub(super) async fn launch(plan: &Plan, host: &Arc<HostChanges>) -> Result<Launc
                 _ => e,
             };
             qemu.kill().await;
-            kill_all(&mut helpers).await;
-            Err(e)
+            fail(helpers, e).await
         }
     }
 }
@@ -137,14 +196,18 @@ pub(super) async fn kill_all(procs: &mut [Proc]) {
     }
 }
 
-pub(super) fn prepare(p: &Prepare) -> Result<(), String> {
+pub(super) fn prepare(p: &Prepare, run_as: &RunAs) -> Result<(), String> {
     match p {
-        Prepare::Dir { path, mode } => {
+        Prepare::Dir { path, mode, qemu } => {
             let mode =
                 u32::from_str_radix(mode, 8).map_err(|_| format!("{path}：权限 {mode} 无效"))?;
             fs::create_dir_all(path).map_err(|e| format!("无法创建目录 {path}：{e}"))?;
             fs::set_permissions(path, fs::Permissions::from_mode(mode))
-                .map_err(|e| format!("无法设置 {path} 的权限：{e}"))
+                .map_err(|e| format!("无法设置 {path} 的权限：{e}"))?;
+            if *qemu {
+                own_dir(path, run_as)?;
+            }
+            Ok(())
         }
         Prepare::CopyIfMissing { from, to } => {
             if Path::new(to).exists() {
@@ -178,12 +241,16 @@ pub(super) fn remove_stale(path: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) async fn start_helper(h: &Helper, run_dir: &Path) -> Result<Proc, String> {
+pub(super) async fn start_helper(
+    h: &Helper,
+    run_dir: &Path,
+    run_as: &RunAs,
+) -> Result<Proc, String> {
     if let Some(sock) = &h.socket {
         remove_stale(Path::new(sock))?;
     }
     let log = run_dir.join(format!("{}.log", h.name));
-    let mut p = spawn(&h.name, &h.argv, &log)?;
+    let mut p = spawn(&h.name, &h.argv, &log, run_as, Vec::new())?;
     let Some(sock) = &h.socket else {
         return Ok(p);
     };
@@ -201,10 +268,28 @@ pub(super) async fn start_helper(h: &Helper, run_dir: &Path) -> Result<Proc, Str
     Ok(p)
 }
 
-/// Starts `argv` in a new session with output to `log`. The new session
-/// keeps the process alive when kilnd exits or restarts, and gives it its
-/// own process group to kill.
-pub(super) fn spawn(name: &str, argv: &[String], log: &Path) -> Result<Proc, String> {
+/// Starts `argv` as `run_as` in a new session with output to `log`, with
+/// the open files `keep`. The new session keeps the process alive when
+/// kilnd exits or restarts, and gives it its own process group to kill.
+pub(super) fn spawn(
+    name: &str,
+    argv: &[String],
+    log: &Path,
+    run_as: &RunAs,
+    keep: Vec<RawFd>,
+) -> Result<Proc, String> {
+    spawn_with(name, argv, log, run_as, keep, &[])
+}
+
+/// [`spawn`] with extra environment variables.
+pub(super) fn spawn_with(
+    name: &str,
+    argv: &[String],
+    log: &Path,
+    run_as: &RunAs,
+    keep: Vec<RawFd>,
+    env: &[(&str, &str)],
+) -> Result<Proc, String> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| format!("{name} 没有命令"))?;
@@ -215,10 +300,12 @@ pub(super) fn spawn(name: &str, argv: &[String], log: &Path) -> Result<Proc, Str
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
+        .envs(env.iter().copied())
         .kill_on_drop(false);
-    // SAFETY: setsid is async-signal-safe and touches no memory of ours.
+    // SAFETY: the setup only makes system calls (setsid, fcntl, setrlimit,
+    // setgroups, setgid, setuid) with what was prepared before the fork.
     unsafe {
-        cmd.pre_exec(|| nix::unistd::setsid().map(drop).map_err(io::Error::from));
+        cmd.pre_exec(run_as.child_setup(keep));
     }
     let child = cmd
         .spawn()
