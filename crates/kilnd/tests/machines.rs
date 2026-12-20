@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use kiln_plan::{
     Arg, Helper, HostChange, HostChangeEntry, Level, Note, Opts, PLAN_VERSION, PinMode, Placement,
-    Plan, Prepare, QemuCommand, ResolvedIdentity,
+    Plan, QemuCommand, QemuEnv, ResolvedIdentity, Resource,
 };
 use kiln_spec::CpuList;
 use kilnd::machines::{
-    AdjustError, HostChanges, Machines, StartError, State, StateChange, Stopped, UsbTarget,
+    AdjustError, ExitReason, HostChanges, Layout, Machines, StartError, State, StateChange,
+    Stopped, UsbError, UsbTarget,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -21,6 +22,29 @@ use tokio::time::timeout;
 const QEMU: &str = "/usr/bin/qemu-system-x86_64";
 const SWTPM: &str = "/usr/bin/swtpm";
 const WAIT: Duration = Duration::from_secs(20);
+
+/// The ID tests give VM `name`.
+fn id_for(name: &str) -> kiln_spec::VmId {
+    let mut b = [0u8; 16];
+    for (i, c) in name.bytes().enumerate() {
+        b[i % 16] ^= c.wrapping_add(i as u8);
+    }
+    kiln_spec::VmId::from_random(b)
+}
+
+/// The VM of each ID, for [`Machines::recover`].
+fn names(vms: &[&str]) -> std::collections::BTreeMap<kiln_spec::VmId, String> {
+    vms.iter().map(|n| (id_for(n), n.to_string())).collect()
+}
+
+/// VM `vm`'s instance directory.
+fn instance(dir: &Path, vm: &str) -> std::path::PathBuf {
+    layout(dir).instances().join(id_for(vm).as_str())
+}
+
+fn rid(id: &str) -> kiln_plan::ResourceId {
+    kiln_plan::ResourceId::new(id).unwrap()
+}
 
 fn have(tool: &str) -> bool {
     if Path::new(tool).exists() {
@@ -42,9 +66,27 @@ fn allowed_cpus() -> Vec<u32> {
         .collect()
 }
 
+/// Where VMs started in `dir` keep their files.
+fn layout(dir: &Path) -> Layout {
+    Layout {
+        state: dir.join("state"),
+        run: dir.join("run"),
+    }
+}
+
+/// One kilnd's VMs, with their files in `dir`.
+fn machines(dir: &Path) -> Arc<Machines> {
+    Arc::new(
+        Machines::with_host_changes(HostChanges::new(
+            kiln_exec::Host::system(),
+            dir.join("state/journal"),
+        ))
+        .with_layout(layout(dir)),
+    )
+}
+
 /// A diskless two-vCPU VM: QEMU runs, but there is no guest OS.
-fn plan(dir: &Path) -> Plan {
-    let run = dir.join("run/vms/test").display().to_string();
+fn plan() -> Plan {
     // Different CPUs for each vCPU and the emulator, where there are enough.
     let cpus = allowed_cpus();
     let pick = |i: usize| cpus[i.min(cpus.len() - 1)];
@@ -73,7 +115,7 @@ fn plan(dir: &Path) -> Plan {
             "qmp",
             "-qmp",
             Some(
-                Opts::head(format!("unix:{run}/qmp.sock"))
+                Opts::head_ref(rid("socket:qmp"))
                     .kv("server", "on")
                     .kv("wait", "off"),
             ),
@@ -82,19 +124,20 @@ fn plan(dir: &Path) -> Plan {
     Plan {
         plan_version: PLAN_VERSION,
         vm: "test".into(),
+        vm_id: Some(id_for("test")),
         ok: true,
+        resources: vec![Resource::Socket {
+            id: rid("socket:qmp"),
+            uri: true,
+        }],
         qemu: QemuCommand {
             binary: QEMU.into(),
-            argv: kiln_plan::qemu::render(QEMU, &args),
             args,
-            timezone: None,
+            env: QemuEnv::default(),
+            qmp: rid("socket:qmp"),
+            vnc: None,
         },
         helpers: Vec::new(),
-        prepare: vec![Prepare::Dir {
-            path: run,
-            mode: "0700".into(),
-            qemu: true,
-        }],
         host_changes: Vec::new(),
         placement: Placement {
             mode: PinMode::Manual,
@@ -108,10 +151,6 @@ fn plan(dir: &Path) -> Plan {
         plugins: Vec::new(),
         notes: Vec::new(),
     }
-}
-
-fn render(plan: &mut Plan) {
-    plan.qemu.argv = kiln_plan::qemu::render(&plan.qemu.binary, &plan.qemu.args);
 }
 
 /// `Cpus_allowed_list` of a thread.
@@ -139,15 +178,15 @@ async fn starts_pins_pauses_and_stops() {
         return;
     }
     let dir = common::test_dir();
-    let mut plan = plan(dir.path());
-    plan.qemu.timezone = Some("Asia/Shanghai".into());
-    let machines = Arc::new(Machines::default());
+    let mut plan = plan();
+    plan.qemu.env.tz = Some("Asia/Shanghai".into());
+    let machines = machines(dir.path());
     let mut changes = machines.subscribe();
 
     let vm = machines.start(&plan).await.unwrap();
     assert_eq!(next(&mut changes).await, State::Starting);
     assert_eq!(next(&mut changes).await, State::Running);
-    assert_eq!(machines.state("test"), State::Running);
+    assert_eq!(machines.state(&id_for("test")), State::Running);
 
     // QEMU runs in the plan's time zone, which a localtime RTC follows.
     let environ = std::fs::read(format!("/proc/{}/environ", vm.pid)).unwrap();
@@ -184,8 +223,8 @@ async fn starts_pins_pauses_and_stops() {
     assert_eq!(vm.force_stop().await.unwrap(), Stopped::Forced);
     assert_eq!(next(&mut changes).await, State::Stopping);
     assert_eq!(next(&mut changes).await, State::Stopped);
-    assert_eq!(machines.state("test"), State::Stopped);
-    assert!(machines.get("test").is_none());
+    assert_eq!(machines.state(&id_for("test")), State::Stopped);
+    assert!(machines.get(&id_for("test")).is_none());
     assert!(!Path::new(&format!("/proc/{}", vm.pid)).exists());
 
     // A stopped VM can start again.
@@ -199,8 +238,8 @@ async fn shutdown_without_a_guest_is_forced_after_the_grace_period() {
         return;
     }
     let dir = common::test_dir();
-    let machines = Arc::new(Machines::default());
-    let vm = machines.start(&plan(dir.path())).await.unwrap();
+    let machines = machines(dir.path());
+    let vm = machines.start(&plan()).await.unwrap();
     let mut changes = machines.subscribe();
     // No OS answers the power button.
     let how = vm.shutdown(Duration::from_secs(1)).await.unwrap();
@@ -216,9 +255,9 @@ async fn refuses_plans_it_cannot_start_and_leaves_nothing_behind() {
         return;
     }
     let dir = common::test_dir();
-    let machines = Arc::new(Machines::default());
+    let machines = machines(dir.path());
 
-    let mut bad = plan(dir.path());
+    let mut bad = plan();
     bad.ok = false;
     bad.notes.push(Note {
         level: Level::Error,
@@ -230,12 +269,11 @@ async fn refuses_plans_it_cannot_start_and_leaves_nothing_behind() {
     assert!(err.contains("磁盘不存在"), "{err}");
 
     // QEMU rejects an option: its own message is in the error.
-    let mut broken = plan(dir.path());
+    let mut broken = plan();
     broken
         .qemu
         .args
         .push(Arg::new("x", "-device", Some(Opts::head("no-such-device"))));
-    render(&mut broken);
     let err = machines.start(&broken).await.unwrap_err().to_string();
     assert!(
         err.contains("QEMU 退出了") && err.contains("no-such-device"),
@@ -243,7 +281,7 @@ async fn refuses_plans_it_cannot_start_and_leaves_nothing_behind() {
     );
 
     assert!(machines.list().is_empty());
-    assert_eq!(machines.state("test"), State::Stopped);
+    assert_eq!(machines.state(&id_for("test")), State::Stopped);
 }
 
 #[tokio::test]
@@ -252,10 +290,10 @@ async fn starts_swtpm_first_and_it_ends_with_qemu() {
         return;
     }
     let dir = common::test_dir();
-    let mut plan = plan(dir.path());
+    let mut plan = plan();
     let sock = with_swtpm(dir.path(), &mut plan);
 
-    let machines = Arc::new(Machines::default());
+    let machines = machines(dir.path());
     let vm = machines.start(&plan).await.unwrap();
     let swtpm_running = || swtpm_running(&sock);
     assert!(swtpm_running());
@@ -277,22 +315,25 @@ async fn held_cpus_do_not_clash_and_shared_vms_make_room() {
         return;
     }
     let dir = common::test_dir();
-    let machines = Arc::new(Machines::default());
+    let machines = machines(dir.path());
 
-    let mut first = plan(&dir.path().join("a"));
+    let mut first = plan();
     first.vm = "a".into();
+    first.vm_id = Some(id_for("a"));
     let a = machines.start(&first).await.unwrap();
     assert_eq!(machines.held()["a"], CpuList::new([cpus[0], cpus[1]]));
 
-    let mut second = plan(&dir.path().join("b"));
+    let mut second = plan();
     second.vm = "b".into();
+    second.vm_id = Some(id_for("b"));
     let err = machines.start(&second).await.unwrap_err().to_string();
     assert!(err.contains("冲突") && err.contains('a'), "{err}");
 
     // A shared VM floats on every online CPU except the reserved and held
     // ones.
-    let mut shared = plan(&dir.path().join("s"));
+    let mut shared = plan();
     shared.vm = "s".into();
+    shared.vm_id = Some(id_for("s"));
     shared.placement = Placement {
         mode: PinMode::Shared,
         pool: Some(CpuList::new(cpus[2..].iter().copied())),
@@ -316,37 +357,51 @@ async fn held_cpus_do_not_clash_and_shared_vms_make_room() {
     s.force_stop().await.unwrap();
 }
 
-/// Adds swtpm to `plan`, as the planner does for a TPM; returns its socket.
+/// Adds swtpm to `plan`, as the planner does for a TPM; returns its
+/// socket when the VM runs with its files in `dir`.
 fn with_swtpm(dir: &Path, plan: &mut Plan) -> String {
-    let run = dir.join("run/vms/test").display().to_string();
-    let tpm = dir.join("tpm").display().to_string();
-    let sock = format!("{run}/swtpm.sock");
-    plan.prepare.push(Prepare::Dir {
-        path: tpm.clone(),
-        mode: "0700".into(),
-        qemu: true,
-    });
+    plan.resources.extend([
+        Resource::StateDir {
+            id: rid("state:tpm"),
+            name: "tpm".into(),
+        },
+        Resource::Socket {
+            id: rid("socket:swtpm"),
+            uri: false,
+        },
+    ]);
     plan.helpers.push(Helper {
         name: "swtpm".into(),
-        argv: [
-            SWTPM,
-            "socket",
-            "--tpm2",
-            "--tpmstate",
-            &format!("dir={tpm},mode=0600"),
-            "--ctrl",
-            &format!("type=unixio,path={sock},mode=0600"),
-            "--terminate",
-        ]
-        .map(String::from)
-        .to_vec(),
-        socket: Some(sock.clone()),
+        binary: SWTPM.into(),
+        args: vec![
+            Opts::head("socket"),
+            Opts::head("--tpm2"),
+            Opts::head("--tpmstate"),
+            Opts::empty()
+                .kv_ref("dir", rid("state:tpm"))
+                .kv("mode", "0600"),
+            Opts::head("--ctrl"),
+            Opts::empty()
+                .kv("type", "unixio")
+                .kv_ref("path", rid("socket:swtpm"))
+                .kv("mode", "0600"),
+            Opts::head("--terminate"),
+        ],
+        ready: Some(rid("socket:swtpm")),
     });
+    let sock = instance(dir, &plan.vm)
+        .join("qemu/socket:swtpm.sock")
+        .display()
+        .to_string();
     plan.qemu.args.extend([
         Arg::new(
             "chardev:kiln-tpm",
             "-chardev",
-            Some(Opts::head("socket").kv("id", "kiln-tpm").kv("path", &sock)),
+            Some(
+                Opts::head("socket")
+                    .kv("id", "kiln-tpm")
+                    .kv_ref("path", rid("socket:swtpm")),
+            ),
         ),
         Arg::new(
             "tpmdev:kiln-tpm0",
@@ -363,7 +418,6 @@ fn with_swtpm(dir: &Path, plan: &mut Plan) -> String {
             Some(Opts::head("tpm-crb").kv("tpmdev", "kiln-tpm0")),
         ),
     ]);
-    render(plan);
     sock
 }
 
@@ -385,30 +439,31 @@ async fn a_new_kilnd_takes_over_running_vms() {
         return;
     }
     let dir = common::test_dir();
-    let mut plan = plan(dir.path());
+    let mut plan = plan();
     let sock = with_swtpm(dir.path(), &mut plan);
-    let run_root = dir.path().join("run");
-    let record = run_root.join("vms/test/runtime.json");
+    let record = instance(dir.path(), "test").join("runtime.json");
 
-    let first = Arc::new(Machines::default());
+    let first = machines(dir.path());
     let vm = first.start(&plan).await.unwrap();
     let pid = vm.pid;
     assert!(record.exists());
     first.release().await;
     drop(vm);
-    assert!(first.get("test").is_none());
+    assert!(first.get(&id_for("test")).is_none());
     assert!(
         Path::new(&format!("/proc/{pid}")).exists(),
         "QEMU keeps running"
     );
     assert!(swtpm_running(&sock));
 
-    let second = Arc::new(Machines::default());
+    let second = machines(dir.path());
     let mut changes = second.subscribe();
-    let found = second.recover(&run_root).await;
+    let found = second
+        .recover(&names(&["test", "a", "b", "garbled", "silent"]))
+        .await;
     assert_eq!(found, vec![("test".to_string(), Ok(State::Running))]);
     assert_eq!(next(&mut changes).await, State::Running);
-    let vm = second.get("test").unwrap();
+    let vm = second.get(&id_for("test")).unwrap();
     assert_eq!(vm.pid, pid);
     assert_eq!(vm.vcpus().await.unwrap().len(), 2);
     assert_eq!(second.held()["test"], plan.placement.held.clone().unwrap());
@@ -421,7 +476,7 @@ async fn a_new_kilnd_takes_over_running_vms() {
     // Exit is noticed through the pidfd, though QEMU is not our child any
     // more as far as the new Machines knows.
     assert_eq!(vm.force_stop().await.unwrap(), Stopped::Forced);
-    assert_eq!(second.state("test"), State::Stopped);
+    assert_eq!(second.state(&id_for("test")), State::Stopped);
     assert!(!record.exists(), "the record goes with the VM");
     assert!(!swtpm_running(&sock));
 }
@@ -433,12 +488,11 @@ async fn records_of_exited_vms_are_cleaned_up() {
         return;
     }
     let dir = common::test_dir();
-    let mut plan = plan(dir.path());
+    let mut plan = plan();
     with_swtpm(dir.path(), &mut plan);
-    let run_root = dir.path().join("run");
-    let record = run_root.join("vms/test/runtime.json");
+    let record = instance(dir.path(), "test").join("runtime.json");
 
-    let first = Arc::new(Machines::default());
+    let first = machines(dir.path());
     let vm = first.start(&plan).await.unwrap();
     let pid = vm.pid;
     first.release().await;
@@ -457,16 +511,294 @@ async fn records_of_exited_vms_are_cleaned_up() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let second = Arc::new(Machines::default());
-    let found = second.recover(&run_root).await;
+    let second = machines(dir.path());
+    let found = second
+        .recover(&names(&["test", "a", "b", "garbled", "silent"]))
+        .await;
     assert_eq!(found.len(), 1);
     let err = found[0].1.as_ref().unwrap_err();
     assert!(err.contains("已经退出"), "{err}");
     assert!(!record.exists());
-    assert!(second.get("test").is_none());
+    assert!(second.get(&id_for("test")).is_none());
 
     // Nothing to take over: an empty or missing run directory is fine.
-    assert!(second.recover(&dir.path().join("nothing")).await.is_empty());
+    assert!(
+        machines(&dir.path().join("nothing"))
+            .recover(&names(&[]))
+            .await
+            .is_empty()
+    );
+}
+
+/// A record kilnd cannot act on is kept, and its VM counts as lost: it
+/// does not start, its run directory is not wiped, and the CPUs its plan
+/// holds stay held. Needs no QEMU: the "QEMU" is this test process.
+#[tokio::test]
+async fn records_kilnd_cannot_act_on_make_the_vm_lost() {
+    let dir = common::test_dir();
+    // Unparseable.
+    let garbled = instance(dir.path(), "garbled");
+    std::fs::create_dir_all(garbled.join("files")).unwrap();
+    std::fs::write(garbled.join("runtime.json"), "{not json").unwrap();
+    std::fs::write(garbled.join("files/kept"), "x").unwrap();
+
+    // Readable, its process alive, but QMP does not answer.
+    let mut silent = vm_named("silent");
+    silent.placement.held = Some("2-3".parse::<CpuList>().unwrap());
+    let run = instance(dir.path(), "silent");
+    std::fs::create_dir_all(&run).unwrap();
+    let record = serde_json::json!({
+        "version": 2,
+        "vm": "silent",
+        "vm_id": id_for("silent"),
+        "qemu": proc_json("qemu", std::process::id() as i32),
+        "helpers": [],
+        "argv": ["/q"],
+        "sockets": {"qmp": run.join("qemu/nobody.sock")},
+        "plan": silent,
+        "from_a_newer_kilnd": true,
+    });
+    std::fs::write(run.join("runtime.json"), record.to_string()).unwrap();
+
+    let m = machines(dir.path());
+    let found = m
+        .recover(&names(&["test", "a", "b", "garbled", "silent"]))
+        .await;
+    assert_eq!(
+        found,
+        vec![
+            ("garbled".to_string(), Ok(State::Lost)),
+            ("silent".to_string(), Ok(State::Lost)),
+        ]
+    );
+    assert_eq!(m.state(&id_for("garbled")), State::Lost);
+    assert!(garbled.join("runtime.json").exists(), "the record is kept");
+    assert!(run.join("runtime.json").exists());
+    assert_eq!(m.held()["silent"], "2-3".parse::<CpuList>().unwrap());
+    assert!(!m.held().contains_key("garbled"));
+
+    let err = m.start(&vm_named("garbled")).await.unwrap_err();
+    assert!(
+        matches!(&err, StartError::Lost { vm, .. } if vm == "garbled"),
+        "{err}"
+    );
+    assert!(garbled.join("files/kept").exists(), "nothing is wiped");
+    let err = m.start(&silent).await.unwrap_err();
+    assert!(matches!(err, StartError::Lost { .. }), "{err}");
+
+    // A record no slot knows of still keeps a start out of its directory.
+    let fresh = machines(dir.path());
+    let err = fresh.start(&vm_named("garbled")).await.unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            StartError::Delivery(kilnd::machines::DeliveryError::InstanceInUse { .. })
+        ),
+        "{err}"
+    );
+    assert!(garbled.join("files/kept").exists());
+}
+
+/// `{name, pid, start_time}` of a process, as a record has it.
+fn proc_json(name: &str, pid: i32) -> serde_json::Value {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let start_time: u64 = stat[stat.rfind(')').unwrap() + 1..]
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    serde_json::json!({"name": name, "pid": pid, "start_time": start_time})
+}
+
+/// A process standing in for QEMU: in a process group of its own, as
+/// QEMU is.
+fn stand_in() -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new("sleep")
+        .arg("600")
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+/// What kilnd 0.7 left running is taken over by its record; when QMP does
+/// not answer it is lost, and a forced stop ends exactly its processes,
+/// then gives back what it held.
+#[tokio::test]
+async fn a_lost_vm_is_stopped_by_its_process_identity() {
+    let dir = common::test_dir();
+    let mut qemu = stand_in();
+    let mut swtpm = stand_in();
+    // kilnd 0.7's record, by name, with its plan format.
+    let run = layout(dir.path()).legacy_runs().join("old");
+    std::fs::create_dir_all(&run).unwrap();
+    let record = serde_json::json!({
+        "version": 1,
+        "qemu": proc_json("qemu", qemu.id() as i32),
+        "helpers": [proc_json("swtpm", swtpm.id() as i32)],
+        "plan": {
+            "plan_version": 1,
+            "vm": "old",
+            "placement": {"mode": "exclusive", "vcpus": [4, 5], "emulator": null, "held": "4-5", "reserved": "", "nice": null, "l3_domains": 1},
+            "qemu": {"binary": "/q", "argv": [], "args": [
+                {"id": "qmp", "flag": "-qmp", "value": format!("unix:{},server=on,wait=off", run.join("qemu/qmp.sock").display())},
+            ]},
+        },
+    });
+    std::fs::write(run.join("runtime.json"), record.to_string()).unwrap();
+
+    let m = machines(dir.path());
+    let found = m.recover(&names(&["old"])).await;
+    assert_eq!(found, vec![("old".to_string(), Ok(State::Lost))]);
+    assert_eq!(m.held()["old"], "4-5".parse::<CpuList>().unwrap());
+    let err = m.start(&vm_named("old")).await.unwrap_err();
+    assert!(matches!(err, StartError::Lost { .. }), "{err}");
+
+    assert_eq!(
+        m.force_stop_lost(&id_for("old")).await.unwrap(),
+        Stopped::Forced
+    );
+    for p in [&mut qemu, &mut swtpm] {
+        let status = p.wait().unwrap();
+        assert!(!status.success(), "ended by a signal");
+    }
+    assert_eq!(m.state(&id_for("old")), State::Stopped);
+    assert!(!m.held().contains_key("old"));
+    assert!(
+        !run.join("runtime.json").exists(),
+        "the record goes with it"
+    );
+    // Not lost any more.
+    assert!(m.force_stop_lost(&id_for("old")).await.is_err());
+}
+
+/// VMs are told apart by ID, not name: a lost VM whose configuration was
+/// deleted keeps what it holds, and a new VM made under its name starts
+/// on its own.
+#[tokio::test]
+async fn a_new_vm_under_a_lost_ones_name_is_its_own() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let mut qemu = stand_in();
+    let run = layout(dir.path()).legacy_runs().join("old");
+    std::fs::create_dir_all(&run).unwrap();
+    let record = serde_json::json!({
+        "version": 1,
+        "qemu": proc_json("qemu", qemu.id() as i32),
+        "helpers": [],
+        "plan": {
+            "plan_version": 1,
+            "vm": "old",
+            "placement": {"mode": "exclusive", "vcpus": [4, 5], "emulator": null, "held": "4-5", "reserved": "", "nice": null, "l3_domains": 1},
+            "qemu": {"binary": "/q", "argv": [], "args": [
+                {"id": "qmp", "flag": "-qmp", "value": format!("unix:{},server=on,wait=off", run.join("qemu/qmp.sock").display())},
+            ]},
+        },
+    });
+    std::fs::write(run.join("runtime.json"), record.to_string()).unwrap();
+
+    let m = machines(dir.path());
+    // Its configuration is gone: no ID to know it by.
+    let found = m.recover(&names(&[])).await;
+    assert_eq!(found, vec![("old".to_string(), Ok(State::Lost))]);
+
+    let vm = m.start(&vm_named("old")).await.unwrap();
+    assert_eq!(m.state(&id_for("old")), State::Running);
+    let held = m.held();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held["old"], "4-5".parse::<CpuList>().unwrap());
+    vm.force_stop().await.unwrap();
+    // The lost one is still there, still holding its CPUs.
+    assert_eq!(m.list().len(), 1);
+    assert_eq!(m.list()[0].state, State::Lost);
+    let _ = qemu.kill();
+    let _ = qemu.wait();
+}
+
+/// A VM whose record has a plan this kilnd cannot read is taken over in
+/// degraded mode: it can be stopped, not adjusted, and stopping it undoes
+/// its host changes all the same.
+#[tokio::test]
+async fn a_plan_kilnd_cannot_read_is_managed_degraded() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let mut a = vm_named("a");
+    a.host_changes = vec![kvm("50000")];
+    let first = host.machines();
+    let vm = first.start(&a).await.unwrap();
+    assert_eq!(host.halt_poll_ns(), "50000");
+    first.release().await;
+    drop(vm);
+
+    // As a newer kilnd might write it.
+    let path = instance(dir.path(), "a").join("runtime.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["plan"]["plan_version"] = 99.into();
+    record["plan"]["qemu"] = serde_json::json!({"something": "new"});
+    std::fs::write(&path, record.to_string()).unwrap();
+
+    let second = host.machines();
+    let found = second.recover(&names(&["a"])).await;
+    assert_eq!(found, vec![("a".to_string(), Ok(State::Running))]);
+    assert_eq!(host.halt_poll_ns(), "50000", "kept: its plan is not known");
+    let vm = second.get(&id_for("a")).unwrap();
+    assert!(vm.plan().is_err());
+    assert_eq!(vm.placement(), a.placement);
+    let err = second.adjust(&a, None).await.unwrap_err();
+    assert!(matches!(err, AdjustError::Degraded(_)), "{err}");
+
+    vm.force_stop().await.unwrap();
+    assert_eq!(second.state(&id_for("a")), State::Stopped);
+    assert!(!path.exists());
+    assert_eq!(host.halt_poll_ns(), "200000", "undone when it stopped");
+}
+
+/// How each run ended is told and kept: a stop on request, and QEMU
+/// killed from outside, with its log's last lines and the run's log kept
+/// in the VM's storage directory.
+#[tokio::test]
+async fn how_a_run_ended_is_told_and_kept() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let m = machines(dir.path());
+    let mut exits = m.exits();
+    let storage = layout(dir.path()).vm_state(&id_for("test"));
+
+    let vm = m.start(&plan()).await.unwrap();
+    vm.force_stop().await.unwrap();
+    let e = timeout(WAIT, exits.recv()).await.unwrap().unwrap();
+    assert_eq!((e.vm.as_str(), e.info.reason), ("test", ExitReason::Forced));
+    assert_eq!(kilnd::machines::last_exit(&storage).unwrap(), e.info);
+
+    let vm = m.start(&plan()).await.unwrap();
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(vm.pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    let e = timeout(WAIT, exits.recv()).await.unwrap().unwrap();
+    assert_eq!(e.info.reason, ExitReason::QemuFailed);
+    assert!(e.info.reason.is_crash());
+    assert!(
+        e.info.status.as_deref().is_some_and(|s| s.contains('9')),
+        "{:?}",
+        e.info
+    );
+    assert_eq!(
+        kilnd::machines::last_exit(&storage).unwrap().reason,
+        ExitReason::QemuFailed
+    );
+    // Each run logged on its own.
+    assert_eq!(kilnd::machines::log_runs(&storage.join("logs")).len(), 2);
 }
 
 /// USB devices plug in and out of a running VM. A device that is not
@@ -478,8 +810,8 @@ async fn usb_devices_plug_in_and_out() {
         return;
     }
     let dir = common::test_dir();
-    let machines = Arc::new(Machines::default());
-    let vm = machines.start(&plan(dir.path())).await.unwrap();
+    let machines = machines(dir.path());
+    let vm = machines.start(&plan()).await.unwrap();
     assert!(vm.usb_list().await.unwrap().is_empty());
 
     let target = UsbTarget::Ids {
@@ -493,24 +825,23 @@ async fn usb_devices_plug_in_and_out() {
     assert_eq!(listed[0].vendor.as_deref(), Some("0x1d6b"));
     assert_eq!(listed[0].bus, None);
     let again = vm.usb_attach(target).await.unwrap_err();
-    assert!(again.contains("已经接入"), "{again}");
+    assert!(matches!(again, UsbError::AlreadyAttached(_)), "{again}");
 
     vm.usb_detach(&id).await.unwrap();
     assert!(vm.usb_list().await.unwrap().is_empty());
     let missing = vm.usb_detach(&id).await.unwrap_err();
-    assert!(missing.contains("没有 ID"), "{missing}");
+    assert!(matches!(missing, UsbError::NotAttached(_)), "{missing}");
     // Only USB devices can be unplugged this way.
     assert!(vm.usb_detach("kiln-xhci").await.is_err());
 
     vm.force_stop().await.unwrap();
 
     // Without a controller the error says why.
-    let mut bare = plan(dir.path());
+    let mut bare = plan();
     bare.qemu.args.retain(|a| a.id != "kiln-xhci");
-    render(&mut bare);
     let vm = machines.start(&bare).await.unwrap();
     let err = vm.usb_attach(target).await.unwrap_err();
-    assert!(err.contains("没有 USB 控制器"), "{err}");
+    assert!(matches!(err, UsbError::NoController), "{err}");
     vm.force_stop().await.unwrap();
 }
 
@@ -546,6 +877,8 @@ struct FakeHost {
     root: std::path::PathBuf,
     journal: std::path::PathBuf,
     units: FakeUnits,
+    /// Where VMs keep their files.
+    files: std::path::PathBuf,
 }
 
 impl FakeHost {
@@ -563,16 +896,17 @@ impl FakeHost {
             root,
             journal: dir.join("journal"),
             units: FakeUnits::default(),
+            files: dir.to_path_buf(),
         }
     }
 
     /// A Machines (one kilnd) changing this host.
     fn machines(&self) -> Arc<Machines> {
         let host = kiln_exec::Host::new(&self.root).with_units(self.units.clone());
-        Arc::new(Machines::with_host_changes(HostChanges::new(
-            host,
-            &self.journal,
-        )))
+        Arc::new(
+            Machines::with_host_changes(HostChanges::new(host, &self.journal))
+                .with_layout(layout(&self.files)),
+        )
     }
 
     fn halt_poll_ns(&self) -> String {
@@ -620,10 +954,11 @@ fn isolate(cpus: &str) -> HostChangeEntry {
     }
 }
 
-/// VM `name`, files under `dir/name`, holding no CPUs (so several fit).
-fn vm_named(dir: &Path, name: &str) -> Plan {
-    let mut p = plan(&dir.join(name));
+/// VM `name`, holding no CPUs (so several fit).
+fn vm_named(name: &str) -> Plan {
+    let mut p = plan();
     p.vm = name.into();
+    p.vm_id = Some(id_for(name));
     p.placement.held = None;
     p
 }
@@ -637,18 +972,18 @@ async fn host_changes_are_shared_while_vms_run_and_undone_after() {
     let host = FakeHost::new(dir.path());
     let machines = host.machines();
 
-    let mut a = vm_named(dir.path(), "a");
+    let mut a = vm_named("a");
     a.host_changes = vec![kvm("50000"), isolate("2-7")];
     let va = machines.start(&a).await.unwrap();
     assert_eq!(host.halt_poll_ns(), "50000");
     assert_eq!(host.allowed(), "2-7");
 
     // Another value for a host-wide parameter is refused.
-    let mut b = vm_named(dir.path(), "b");
+    let mut b = vm_named("b");
     b.host_changes = vec![kvm("100")];
     let err = machines.start(&b).await.unwrap_err();
     assert!(matches!(err, StartError::HostClash(_)), "{err}");
-    assert_eq!(machines.state("b"), State::Stopped);
+    assert_eq!(machines.state(&id_for("b")), State::Stopped);
     assert_eq!(host.halt_poll_ns(), "50000");
 
     // The same value is shared; host units keep off both VMs' CPUs.
@@ -698,14 +1033,21 @@ async fn host_changes_are_shared_while_vms_run_and_undone_after() {
     // kilnd restarts while B runs: its changes stay in effect.
     machines.release().await;
     let second = host.machines();
-    let found = second.recover(&dir.path().join("b/run")).await;
+    let found = second
+        .recover(&names(&["test", "a", "b", "garbled", "silent"]))
+        .await;
     assert_eq!(found.len(), 1);
     assert!(found[0].1.is_ok(), "{found:?}");
     assert_eq!(host.halt_poll_ns(), "50000");
     assert_eq!(host.allowed(), "0-1,4-7");
 
     // B stops: the host is as it was.
-    second.get("b").unwrap().force_stop().await.unwrap();
+    second
+        .get(&id_for("b"))
+        .unwrap()
+        .force_stop()
+        .await
+        .unwrap();
     assert_eq!(host.halt_poll_ns(), "200000");
     assert_eq!(host.allowed(), "");
     assert_eq!(host.journals(), 0);
@@ -721,7 +1063,7 @@ async fn a_failed_start_undoes_its_host_changes() {
     let machines = host.machines();
 
     // A change that cannot be made: nothing else is done.
-    let mut bad = vm_named(dir.path(), "a");
+    let mut bad = vm_named("a");
     bad.host_changes = vec![
         kvm("50000"),
         HostChangeEntry {
@@ -739,19 +1081,18 @@ async fn a_failed_start_undoes_its_host_changes() {
     assert_eq!(host.halt_poll_ns(), "200000");
 
     // QEMU fails after the changes were made: they are undone.
-    let mut broken = vm_named(dir.path(), "a");
+    let mut broken = vm_named("a");
     broken.host_changes = vec![kvm("50000"), isolate("2-7")];
     broken
         .qemu
         .args
         .push(Arg::new("x", "-device", Some(Opts::head("no-such-device"))));
-    render(&mut broken);
     let err = machines.start(&broken).await.unwrap_err().to_string();
     assert!(err.contains("no-such-device"), "{err}");
     assert_eq!(host.halt_poll_ns(), "200000");
     assert_eq!(host.allowed(), "");
     assert_eq!(host.journals(), 0);
-    assert_eq!(machines.state("a"), State::Stopped);
+    assert_eq!(machines.state(&id_for("a")), State::Stopped);
 }
 
 /// Nice value of a thread, from field 19 of its stat file.
@@ -772,7 +1113,7 @@ async fn a_running_vm_is_adjusted_in_place() {
     let host = FakeHost::new(dir.path());
     let machines = host.machines();
 
-    let a = vm_named(dir.path(), "a");
+    let a = vm_named("a");
     let mut a = a;
     a.placement.held = Some(CpuList::new([pick(0), pick(1)]));
     let vm = machines.start(&a).await.unwrap();
@@ -793,7 +1134,7 @@ async fn a_running_vm_is_adjusted_in_place() {
     assert_eq!(machines.held()["a"], moved.placement.held.clone().unwrap());
     // The record follows, so a new kilnd takes over the adjusted VM.
     let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(dir.path().join("a/run/vms/test/runtime.json")).unwrap(),
+        &std::fs::read(instance(dir.path(), "a").join("runtime.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(record["plan"]["placement"]["vcpus"][0], pick(2));
@@ -807,10 +1148,9 @@ async fn a_running_vm_is_adjusted_in_place() {
         .find(|a| a.id == "m")
         .unwrap()
         .value = Some(Opts::head("128"));
-    render(&mut bigger);
     let err = machines.adjust(&bigger, None).await.unwrap_err();
     assert!(
-        matches!(&err, AdjustError::NeedsRestart(m) if m.contains("参数 m")),
+        matches!(&err, AdjustError::NeedsRestart(m) if m.iter().any(|x| x == "参数 m")),
         "{err}"
     );
 
@@ -819,7 +1159,7 @@ async fn a_running_vm_is_adjusted_in_place() {
     // (CI runners for private repositories have two).
     let b_runs = cpus.len() >= 4;
     if b_runs {
-        let mut b = vm_named(dir.path(), "b");
+        let mut b = vm_named("b");
         b.placement.vcpus = vec![pick(3), pick(3)];
         b.placement.held = Some(CpuList::new([pick(3)]));
         machines.start(&b).await.unwrap();
@@ -827,11 +1167,11 @@ async fn a_running_vm_is_adjusted_in_place() {
         onto_b.placement.vcpus = vec![pick(3), pick(1)];
         onto_b.placement.held = Some(CpuList::new([pick(1), pick(3)]));
         let err = machines.adjust(&onto_b, None).await.unwrap_err();
-        assert!(matches!(err, AdjustError::CpuClash(_)), "{err}");
+        assert!(matches!(err, AdjustError::CpuClash { .. }), "{err}");
     } else {
         eprintln!("skipped the second VM: fewer than four CPUs here");
     }
-    assert_eq!(machines.get("a").unwrap().plan(), moved);
+    assert_eq!(machines.get(&id_for("a")).unwrap().plan().unwrap(), moved);
 
     // Tuning off again: the host is as it was.
     let mut plain = moved.clone();
@@ -841,8 +1181,18 @@ async fn a_running_vm_is_adjusted_in_place() {
     assert_eq!(host.allowed(), "");
     assert_eq!(host.journals(), 0);
 
-    machines.get("a").unwrap().force_stop().await.unwrap();
+    machines
+        .get(&id_for("a"))
+        .unwrap()
+        .force_stop()
+        .await
+        .unwrap();
     if b_runs {
-        machines.get("b").unwrap().force_stop().await.unwrap();
+        machines
+            .get(&id_for("b"))
+            .unwrap()
+            .force_stop()
+            .await
+            .unwrap();
     }
 }

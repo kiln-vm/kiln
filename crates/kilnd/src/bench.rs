@@ -33,6 +33,23 @@ pub struct Settings {
     pub priority: u8,
 }
 
+/// Why a measurement cannot be made as asked.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BenchError {
+    #[error("seconds 要在 1 到 300 之间，现在是 {0}")]
+    Seconds(u32),
+    #[error("interval_us 要在 100 到 100000 之间，现在是 {0}")]
+    Interval(u32),
+    #[error("priority 要在 0 到 99 之间，现在是 {0}")]
+    Priority(u8),
+    #[error("cpus「{text}」写错了：{error}")]
+    Cpus { text: String, error: String },
+    #[error("没有要测的核")]
+    NoCpus,
+    #[error("要测的核都被运行中的虚拟机占着或不在线；关掉虚拟机或换几个核再测")]
+    AllSkipped,
+}
+
 /// Checks `req` against the online CPUs and the CPUs running VMs may use
 /// (`busy`: CPU → why). CPUs that cannot be measured are returned as
 /// skipped; it is an error only when nothing is left.
@@ -40,25 +57,26 @@ pub fn settings(
     req: &BenchRequest,
     online: &[u32],
     busy: &BTreeMap<u32, String>,
-) -> Result<(Settings, Vec<SkippedCpu>), String> {
+) -> Result<(Settings, Vec<SkippedCpu>), BenchError> {
     let seconds = req.seconds.unwrap_or(DEFAULT_SECONDS);
     if !(1..=300).contains(&seconds) {
-        return Err(format!("seconds 要在 1 到 300 之间，现在是 {seconds}"));
+        return Err(BenchError::Seconds(seconds));
     }
     let interval_us = req.interval_us.unwrap_or(DEFAULT_INTERVAL_US);
     if !(100..=100_000).contains(&interval_us) {
-        return Err(format!(
-            "interval_us 要在 100 到 100000 之间，现在是 {interval_us}"
-        ));
+        return Err(BenchError::Interval(interval_us));
     }
     let priority = req.priority.unwrap_or(DEFAULT_PRIORITY);
     if priority > 99 {
-        return Err(format!("priority 要在 0 到 99 之间，现在是 {priority}"));
+        return Err(BenchError::Priority(priority));
     }
     let wanted: Vec<u32> = match &req.cpus {
         Some(text) => text
             .parse::<kiln_spec::CpuList>()
-            .map_err(|e| format!("cpus「{text}」写错了：{e}"))?
+            .map_err(|e| BenchError::Cpus {
+                text: text.clone(),
+                error: e.to_string(),
+            })?
             .cpus()
             .to_vec(),
         None => online.to_vec(),
@@ -82,9 +100,9 @@ pub fn settings(
     }
     if cpus.is_empty() {
         return Err(if skipped.is_empty() {
-            "没有要测的核".into()
+            BenchError::NoCpus
         } else {
-            "要测的核都被运行中的虚拟机占着或不在线；关掉虚拟机或换几个核再测".into()
+            BenchError::AllSkipped
         });
     }
     Ok((

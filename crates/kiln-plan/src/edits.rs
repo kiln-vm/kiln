@@ -9,7 +9,7 @@
 use kiln_spec::ArgEdit;
 
 use crate::plugin::{FORBIDDEN_FLAGS, PROTECTED_ARGS};
-use crate::qemu::{Arg, Opts};
+use crate::qemu::{Arg, BadReference, OptValue, Opts};
 use crate::{Level, Note, Plan};
 
 /// Source of edits saved in the configuration.
@@ -39,8 +39,20 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[ArgEdit], source: &str) {
     let mut done = 0;
     for (n, e) in edits.iter().enumerate() {
         let args = &mut plan.qemu.args;
+        let (new_value, set) = match read_values(e) {
+            Ok(v) => v,
+            Err(err) => {
+                let what = e.id.as_deref().or(e.flag.as_deref()).unwrap_or("?");
+                note(
+                    Level::Error,
+                    "qemu.arg_bad_value",
+                    format!("对参数 {what} 的改动：{err}"),
+                );
+                continue;
+            }
+        };
         if let Some(flag) = &e.flag {
-            if let Some((_, why)) = FORBIDDEN_FLAGS.iter().find(|(f, _)| f == flag) {
+            if let Some((_, why)) = FORBIDDEN_FLAGS.iter().find(|(f, _)| flag == *f) {
                 note(
                     Level::Error,
                     "qemu.arg_locked",
@@ -57,7 +69,7 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[ArgEdit], source: &str) {
                 );
                 continue;
             }
-            let mut a = Arg::new(id, flag, e.value.as_deref().map(parse));
+            let mut a = Arg::with_flag(id, flag.clone(), new_value);
             a.source = source.into();
             args.push(a);
             done += 1;
@@ -86,8 +98,8 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[ArgEdit], source: &str) {
             continue;
         }
         let a = &mut args[pos];
-        let mut value = match &e.value {
-            Some(v) => parse(v),
+        let mut value = match new_value {
+            Some(v) => v,
             None => a.value.clone().unwrap_or_else(Opts::empty),
         };
         for k in &e.unset {
@@ -99,8 +111,8 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[ArgEdit], source: &str) {
                 );
             }
         }
-        for (k, v) in &e.set {
-            value.set(k, v);
+        for (k, v) in set {
+            value.set(&k, v);
         }
         a.value = (!value.0.is_empty()).then_some(value);
         a.source = tag(&a.source, source);
@@ -125,16 +137,14 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[ArgEdit], source: &str) {
 /// Leaves `names` out of the plugins this plan runs, for one start.
 pub fn skip_plugins(plan: &mut Plan, names: &[String]) {
     for name in names {
-        let message = if plan.plugins.contains(name) {
+        let (level, message) = if plan.plugins.contains(name) {
             plan.plugins.retain(|p| p != name);
-            format!("这次启动不跑插件 {name}")
+            (Level::Info, format!("这次启动不跑插件 {name}"))
         } else {
-            format!("插件 {name} 本来就不在这台虚拟机的配置里，跳过它没用上")
-        };
-        let level = if message.contains("没用上") {
-            Level::Warn
-        } else {
-            Level::Info
+            (
+                Level::Warn,
+                format!("插件 {name} 本来就不在这台虚拟机的配置里，跳过它没用上"),
+            )
         };
         plan.notes.push(Note {
             level,
@@ -146,13 +156,23 @@ pub fn skip_plugins(plan: &mut Plan, names: &[String]) {
     plan.refresh();
 }
 
-/// An empty value means no options at all.
-fn parse(v: &str) -> Opts {
-    if v.is_empty() {
-        Opts::empty()
-    } else {
-        Opts::parse(v)
-    }
+/// An edit's whole value, if it has one, and its `set` values.
+type ReadEdit = (Option<Opts>, Vec<(String, OptValue)>);
+
+/// The edit's whole value and `set` values, read; an empty value means
+/// no options at all.
+fn read_values(e: &ArgEdit) -> Result<ReadEdit, BadReference> {
+    let value = match e.value.as_deref() {
+        None => None,
+        Some("") => Some(Opts::empty()),
+        Some(v) => Some(Opts::parse(v)?),
+    };
+    let set = e
+        .set
+        .iter()
+        .map(|(k, v)| Ok((k.clone(), OptValue::parse(v)?)))
+        .collect::<Result<_, BadReference>>()?;
+    Ok((value, set))
 }
 
 fn tag(prev: &str, source: &str) -> String {

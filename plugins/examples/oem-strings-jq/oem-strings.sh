@@ -17,7 +17,7 @@ set -eu
 input=$(cat)
 
 # 2. 只处理自己认识的计划格式版本。
-if [ "$(printf '%s' "$input" | jq '.plan_version')" != 1 ]; then
+if [ "$(printf '%s' "$input" | jq '.plan_version')" != 2 ]; then
     echo "不支持的计划格式版本" >&2
     exit 1
 fi

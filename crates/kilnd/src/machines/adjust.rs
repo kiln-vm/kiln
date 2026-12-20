@@ -5,35 +5,39 @@
 use super::*;
 
 /// Why a running VM was not adjusted. It keeps running as it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AdjustError {
+    #[error("虚拟机 {0} 没有在运行")]
     NotRunning(String),
-    /// The changes need a restart of the VM.
-    NeedsRestart(String),
-    /// The new plan has errors.
-    NotStartable(String),
+    /// Taken over in degraded mode: its plan is not known.
+    #[error("这台虚拟机处于降级管理（{0}），运行中不能调整；关机后重新启动即可")]
+    Degraded(String),
+    /// What differs that only a restart applies.
+    #[error("这些改动要重启虚拟机才能生效：{}", .0.join("、"))]
+    NeedsRestart(Vec<String>),
+    /// The new plan cannot run.
+    #[error(transparent)]
+    NotStartable(StartError),
     /// The new plan wants CPUs another VM took since it was made; plan
     /// again.
-    CpuClash(String),
+    #[error(
+        "计划分到的 CPU {want} 和正在运行的虚拟机 {other}（占用 {theirs}）冲突，请重新生成计划"
+    )]
+    CpuClash {
+        want: CpuList,
+        other: String,
+        theirs: CpuList,
+    },
     /// Another running VM wants a different value for a host-wide setting.
+    #[error("{0}")]
     HostClash(String),
-    Failed(String),
+    /// Changing the host failed; the earlier settings are back.
+    #[error("宿主机改动没有做成，已恢复原来的设置：{0}")]
+    HostChangeFailed(String),
+    /// Moving the threads failed; the earlier settings are back.
+    #[error("没能移动线程，已恢复原来的设置：{0}")]
+    MoveFailed(String),
 }
-
-impl std::fmt::Display for AdjustError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AdjustError::NotRunning(m)
-            | AdjustError::NeedsRestart(m)
-            | AdjustError::NotStartable(m)
-            | AdjustError::CpuClash(m)
-            | AdjustError::HostClash(m)
-            | AdjustError::Failed(m) => f.write_str(m),
-        }
-    }
-}
-
-impl std::error::Error for AdjustError {}
 
 /// What an adjustment did.
 #[derive(Debug, Clone)]
@@ -44,13 +48,13 @@ pub struct Adjusted {
 }
 
 /// What differs between two plans of a VM that only a restart applies:
-/// QEMU arguments by ID, helpers, prepared files.
+/// QEMU arguments by ID, resources, helpers.
 pub(super) fn restart_needed(old: &Plan, new: &Plan) -> Vec<String> {
     let mut out = Vec::new();
     if old.qemu.binary != new.qemu.binary {
         out.push("QEMU 程序".to_string());
     }
-    if old.qemu.timezone != new.qemu.timezone {
+    if old.qemu.env != new.qemu.env {
         out.push("RTC 时区".to_string());
     }
     for a in &new.qemu.args {
@@ -63,14 +67,24 @@ pub(super) fn restart_needed(old: &Plan, new: &Plan) -> Vec<String> {
             out.push(format!("参数 {}", a.id));
         }
     }
-    if out.is_empty() && old.qemu.argv != new.qemu.argv {
+    if out.is_empty() && old.command_line() != new.command_line() {
         out.push("参数顺序".into());
+    }
+    for r in &new.resources {
+        if old.resource(r.id()) != Some(r) {
+            out.push(format!("资源 {}", r.id()));
+        }
+    }
+    for r in &old.resources {
+        if new.resource(r.id()).is_none() {
+            out.push(format!("资源 {}", r.id()));
+        }
     }
     if old.helpers != new.helpers {
         out.push("辅助进程".into());
     }
-    if old.prepare != new.prepare {
-        out.push("准备的文件".into());
+    if (&old.qemu.qmp, &old.qemu.vnc) != (&new.qemu.qmp, &new.qemu.vnc) {
+        out.push("控制通道".into());
     }
     // Passthrough devices need no check of their own: each is a QEMU
     // argument. Their host changes are not compared either: while the VM
@@ -81,14 +95,21 @@ pub(super) fn restart_needed(old: &Plan, new: &Plan) -> Vec<String> {
 }
 
 impl Machine {
-    /// The plan it runs with now.
-    pub fn plan(&self) -> Plan {
-        self.plan.lock().unwrap().clone()
+    /// The plan it runs with now; `Err` with why it is not known when it
+    /// was taken over in degraded mode.
+    pub fn plan(&self) -> Result<Plan, String> {
+        match &*self.plan.lock().unwrap() {
+            Running::Plan(p) => Ok((**p).clone()),
+            Running::Degraded { why, .. } => Err(why.clone()),
+        }
     }
 
     /// Where its threads run now.
     pub fn placement(&self) -> Placement {
-        self.plan.lock().unwrap().placement.clone()
+        match &*self.plan.lock().unwrap() {
+            Running::Plan(p) => p.placement.clone(),
+            Running::Degraded { placement, .. } => placement.clone(),
+        }
     }
 
     /// The configuration it runs with now, when known (a VM started by an
@@ -125,35 +146,36 @@ impl Machines {
         plan: &Plan,
         spec: Option<&VmSpec>,
     ) -> Result<Adjusted, AdjustError> {
-        let m = self
-            .get(&plan.vm)
-            .ok_or_else(|| AdjustError::NotRunning(format!("虚拟机 {} 没有在运行", plan.vm)))?;
+        let m = plan
+            .vm_id
+            .as_ref()
+            .and_then(|id| self.get(id))
+            .ok_or_else(|| AdjustError::NotRunning(plan.vm.clone()))?;
         let _one_at_a_time = m.adjusting.lock().await;
         startable(plan).map_err(AdjustError::NotStartable)?;
-        let old = m.plan();
+        let old = m.plan().map_err(AdjustError::Degraded)?;
         let differs = restart_needed(&old, plan);
         if !differs.is_empty() {
-            return Err(AdjustError::NeedsRestart(format!(
-                "这些改动要重启虚拟机才能生效：{}",
-                differs.join("、")
-            )));
+            return Err(AdjustError::NeedsRestart(differs));
         }
 
         // Claim the new CPUs.
         {
             let slots = self.slots.lock().unwrap();
             if let Some(want) = &plan.placement.held {
-                for (vm, slot) in slots.iter().filter(|(vm, _)| **vm != plan.vm) {
+                for (_, slot) in slots.iter().filter(|(id, _)| **id != m.id) {
                     if let Some(theirs) = slot.held()
                         && want.intersects(&theirs)
                     {
-                        return Err(AdjustError::CpuClash(format!(
-                            "计划分到的 CPU {want} 和正在运行的虚拟机 {vm}（占用 {theirs}）冲突，请重新生成计划"
-                        )));
+                        return Err(AdjustError::CpuClash {
+                            want: want.clone(),
+                            other: slot.name().to_string(),
+                            theirs,
+                        });
                     }
                 }
             }
-            *m.plan.lock().unwrap() = plan.clone();
+            *m.plan.lock().unwrap() = Running::Plan(Box::new(plan.clone()));
         }
 
         // Host units are about to be kept off the VM's CPUs: the VM has to
@@ -170,8 +192,8 @@ impl Machines {
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = scoped {
-            *m.plan.lock().unwrap() = old;
-            return Err(AdjustError::Failed(e));
+            *m.plan.lock().unwrap() = Running::Plan(Box::new(old));
+            return Err(AdjustError::HostChangeFailed(e));
         }
 
         let host = |from: Plan, to: Plan| {
@@ -185,12 +207,10 @@ impl Machines {
         let notes = match host(old.clone(), plan.clone()).await {
             Ok(n) => n,
             Err(e) => {
-                *m.plan.lock().unwrap() = old;
+                *m.plan.lock().unwrap() = Running::Plan(Box::new(old));
                 return Err(match e {
                     AcquireError::Clash(m) => AdjustError::HostClash(m),
-                    AcquireError::Failed(m) => {
-                        AdjustError::Failed(format!("宿主机改动没有做成，已恢复原来的设置：{m}"))
-                    }
+                    AcquireError::Failed(m) => AdjustError::HostChangeFailed(m),
                 });
             }
         };
@@ -203,11 +223,9 @@ impl Machines {
             if let Err(e) = m.replace(&old.placement).await {
                 tracing::warn!(vm = %plan.vm, error = %e, "moving threads back");
             }
-            *m.plan.lock().unwrap() = old;
+            *m.plan.lock().unwrap() = Running::Plan(Box::new(old));
             self.rebalance();
-            return Err(AdjustError::Failed(format!(
-                "没能移动线程，已恢复原来的设置：{e}"
-            )));
+            return Err(AdjustError::MoveFailed(e.to_string()));
         }
 
         *m.spec.lock().unwrap() = spec.cloned();

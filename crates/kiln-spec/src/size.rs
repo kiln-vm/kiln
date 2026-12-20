@@ -33,8 +33,31 @@ impl fmt::Display for MemSize {
     }
 }
 
+/// Why a size did not parse. Says nothing of what the size is for; the
+/// caller adds that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SizeError {
+    /// No number in front.
+    NotANumber(String),
+    /// A unit other than M, G or T.
+    BadUnit(String),
+    TooLarge(String),
+}
+
+impl fmt::Display for SizeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SizeError::NotANumber(s) => write!(f, "「{s}」不是大小，应写成 8G、512M 这样"),
+            SizeError::BadUnit(s) => write!(f, "「{s}」的单位应为 M、G 或 T"),
+            SizeError::TooLarge(s) => write!(f, "「{s}」太大"),
+        }
+    }
+}
+
+impl std::error::Error for SizeError {}
+
 impl FromStr for MemSize {
-    type Err = String;
+    type Err = SizeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let t = s.trim();
@@ -42,16 +65,16 @@ impl FromStr for MemSize {
         let (num, unit) = t.split_at(split);
         let n: u64 = num
             .parse()
-            .map_err(|_| format!("「{s}」不是内存大小，应写成 8G、512M 这样"))?;
+            .map_err(|_| SizeError::NotANumber(s.to_string()))?;
         let factor = match unit.trim().to_ascii_uppercase().as_str() {
             "M" | "MB" | "MIB" => 1,
             "G" | "GB" | "GIB" => 1024,
             "T" | "TB" | "TIB" => 1024 * 1024,
-            _ => return Err(format!("「{s}」的单位应为 M、G 或 T")),
+            _ => return Err(SizeError::BadUnit(s.to_string())),
         };
         n.checked_mul(factor)
             .map(MemSize::from_mib)
-            .ok_or_else(|| format!("「{s}」太大"))
+            .ok_or_else(|| SizeError::TooLarge(s.to_string()))
     }
 }
 

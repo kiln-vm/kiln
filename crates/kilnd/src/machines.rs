@@ -4,7 +4,8 @@
 //! Starting a VM ([`Machines::start`]):
 //! 1. refuse plans with errors; make the plan's host changes
 //!    ([`HostChanges`]);
-//! 2. create the plan's directories and copy its files (`prepare`);
+//! 2. deliver the plan's resources: open its images, copy its files, make
+//!    its taps and sockets, hand its devices to QEMU's user (`resources`);
 //! 3. start the helpers (swtpm) and wait for their sockets;
 //! 4. start QEMU paused (`-S`) in its own session, so it outlives kilnd;
 //! 5. connect to QMP, pin the vCPU threads and the other QEMU threads as
@@ -17,8 +18,8 @@
 //!
 //! Taking over ([`Machines::recover`]): QEMU and the helpers run in their
 //! own sessions, so they outlive kilnd. Each running VM keeps a record,
-//! `runtime.json` in its run directory, with the process IDs, their start
-//! times and the plan. A restarted kilnd reads the records, checks each
+//! `runtime.json` in its instance directory, with the process IDs, their
+//! start times, the command line and the plan. A restarted kilnd reads the records, checks each
 //! process is still the same one (a reused PID has another start time),
 //! reconnects to QMP and watches the processes through pidfds, since they
 //! are no longer its children.
@@ -42,25 +43,28 @@ mod machine;
 mod placement;
 mod process;
 mod recover;
+mod resources;
 mod usb;
 
 pub use access::RunAs;
-use access::*;
 pub use adjust::{AdjustError, Adjusted};
 pub use host::{AcquireError, HostChanges};
 use launch::*;
 pub use log::EventLog;
+pub use machine::MachineError;
 use machine::*;
 use placement::*;
 pub(crate) use process::running_secs;
 use process::*;
 use recover::*;
-pub use usb::UsbTarget;
+use resources::*;
+pub use resources::{DeliveryError, LOGS_KEPT, log_runs};
+pub use usb::{UsbError, UsbTarget};
 
-pub use kiln_api::{StateChange, Stopped, UsbAttached, VmState as State};
-use kiln_plan::{Helper, HostChange, Level, PinMode, Placement, Plan, Prepare};
+pub use kiln_api::{ExitInfo, ExitReason, StateChange, Stopped, UsbAttached, VmState as State};
+use kiln_plan::{HostChange, Level, PinMode, Placement, Plan};
 use kiln_qmp::{Events, Qmp, Vcpu};
-use kiln_spec::{CpuList, VmSpec};
+use kiln_spec::{CpuList, VmId, VmSpec};
 use nix::sched::{CpuSet, sched_setaffinity};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -80,76 +84,221 @@ const LOG_TAIL: u64 = 4096;
 
 #[derive(Debug)]
 enum Slot {
-    /// Being started; holds these CPUs already.
-    Starting(Option<CpuList>),
+    /// VM `name` being started; holds these CPUs already.
+    Starting {
+        name: String,
+        held: Option<CpuList>,
+    },
     Up(Arc<Machine>),
+    /// Found running, but not managed (see [`State::Lost`]).
+    Lost(Lost),
+}
+
+/// A VM kilnd found a record of but could not take over. Everything it
+/// holds stays held until its process is confirmed dead.
+#[derive(Debug, Clone)]
+pub(crate) struct Lost {
+    pub(crate) name: String,
+    /// Under what its host changes are journaled (see
+    /// [`Machine::journal`]).
+    pub(crate) journal: String,
+    /// Why, for the log and the start refusal.
+    why: String,
+    /// The CPUs its plan holds, when the plan could be read.
+    held: Option<CpuList>,
+    /// Its runtime record, kept as it is.
+    record: PathBuf,
+    /// QEMU and the helpers, when the record could be read: what a forced
+    /// stop ends.
+    procs: Option<(RecordedProc, Vec<RecordedProc>)>,
+    /// Device files handed to the QEMU user.
+    grants: Vec<Grant>,
+    /// Whether trying again may help (QMP did not answer), unlike a record
+    /// that cannot be read.
+    retry: bool,
+}
+
+/// What kilnd knows of the plan a running VM runs with.
+#[derive(Debug)]
+enum Running {
+    Plan(Box<Plan>),
+    /// Taken over from a record whose plan this kilnd cannot read (an
+    /// older kilnd's): it can be watched, shut down and stopped, not
+    /// adjusted.
+    Degraded {
+        why: String,
+        placement: Placement,
+    },
 }
 
 impl Slot {
+    fn name(&self) -> &str {
+        match self {
+            Slot::Starting { name, .. } => name,
+            Slot::Up(m) => &m.name,
+            Slot::Lost(l) => &l.name,
+        }
+    }
+
     fn held(&self) -> Option<CpuList> {
         match self {
-            Slot::Starting(held) => held.clone(),
+            Slot::Starting { held, .. } => held.clone(),
             Slot::Up(m) => m.placement().held,
+            Slot::Lost(l) => l.held.clone(),
         }
     }
-}
 
-/// Why a VM did not start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StartError {
-    /// It runs already.
-    Running(String),
-    /// Its plan wants CPUs another VM took since the plan was made; plan
-    /// again.
-    CpuClash(String),
-    /// The plan cannot be started: it has errors.
-    NotStartable(String),
-    /// Another running VM wants a different value for a host-wide setting.
-    HostClash(String),
-    /// Starting failed: QEMU or a helper refused or crashed.
-    Failed(String),
-    /// Its disks are being worked on (a snapshot).
-    Busy(String),
-}
-
-impl std::fmt::Display for StartError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn state(&self) -> State {
         match self {
-            StartError::Running(m)
-            | StartError::CpuClash(m)
-            | StartError::NotStartable(m)
-            | StartError::HostClash(m)
-            | StartError::Failed(m)
-            | StartError::Busy(m) => f.write_str(m),
+            Slot::Starting { .. } => State::Starting,
+            Slot::Up(m) => m.state(),
+            Slot::Lost(_) => State::Lost,
         }
     }
 }
 
-impl std::error::Error for StartError {}
+/// Why a VM did not start. Nothing it started is left behind.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StartError {
+    /// The plan has errors (their messages).
+    #[error("计划有错误，不能启动：{}", .0.join("；"))]
+    PlanErrors(Vec<String>),
+    #[error("计划里没有 QMP 控制通道（参数 qmp）")]
+    NoQmp,
+    /// QEMU is to run as a user the host does not have.
+    #[error(
+        "QEMU 要以专用用户 {0} 运行，但宿主机上没有这个用户。重新安装 Kiln 会建好它（sysusers.d），或运行 sudo systemd-sysusers；确实要让 QEMU 以 root 运行，用 kilnd --qemu-user root 启动"
+    )]
+    NoQemuUser(String),
+    /// The plan changes the host and kilnd does not run as root.
+    #[error("这台虚拟机启动时要改宿主机（{}），只有以 root 运行的 kilnd 能做；现在的 kilnd 以 uid {uid} 运行。请用 systemd 的 kilnd.service 启动 kilnd，或者去掉这些设置。宿主机没有被改动", .changes.join("、"))]
+    NeedsRoot {
+        changes: Vec<&'static str>,
+        uid: u32,
+    },
+    #[error("虚拟机 {0} 已经在运行")]
+    AlreadyRunning(String),
+    /// kilnd found it running but cannot manage it.
+    #[error("虚拟机 {vm} 失联：{why}。它可能还在运行，查明之前不能启动")]
+    Lost { vm: String, why: String },
+    /// Its disks are being worked on (a snapshot).
+    #[error("虚拟机 {0} 正在拍快照或回滚，完成后再启动")]
+    HeldOff(String),
+    /// The plan wants CPUs another VM took since it was made; plan again.
+    #[error(
+        "计划分到的 CPU {want} 和正在运行的虚拟机 {other}（占用 {theirs}）冲突，请重新生成计划后再启动"
+    )]
+    CpuClash {
+        want: CpuList,
+        other: String,
+        theirs: CpuList,
+    },
+    /// Another running VM wants a different value for a host-wide setting.
+    #[error("{0}")]
+    HostClash(String),
+    /// Making the host changes failed; they were undone.
+    #[error("宿主机改动没有做成，已还原：{0}")]
+    HostChangeFailed(String),
+    /// A resource of the plan could not be delivered.
+    #[error("{0}")]
+    Delivery(#[from] DeliveryError),
+    /// QEMU or a helper refused or crashed.
+    #[error("{0}")]
+    LaunchFailed(String),
+    /// A bug in Kiln: the plan check passed what the executor cannot run.
+    #[error("Kiln 内部错误：{0}")]
+    Internal(String),
+}
+
+/// Where kilnd keeps the files of VMs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    /// Kept across reboots: each VM's state, history, snapshots.
+    pub state: PathBuf,
+    /// Gone after a reboot: each running VM's instance directory.
+    pub run: PathBuf,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout {
+            state: "/var/lib/kiln".into(),
+            run: "/run/kiln".into(),
+        }
+    }
+}
+
+impl Layout {
+    /// What VM `id` keeps: UEFI variables, TPM state, history, snapshots,
+    /// logs.
+    pub fn vm_state(&self, id: &VmId) -> PathBuf {
+        self.state.join("vms").join(id.as_str())
+    }
+
+    /// Where running VMs keep their instance directories.
+    pub fn instances(&self) -> PathBuf {
+        self.run.join("instances")
+    }
+
+    /// Where kilnd 0.7 kept the runs, by VM name.
+    pub fn legacy_runs(&self) -> PathBuf {
+        self.run.join("vms")
+    }
+
+    /// A new run of VM `id`.
+    fn instance(&self, id: &VmId) -> Instance {
+        Instance {
+            state: self.vm_state(id),
+            run: self.instances().join(id.as_str()),
+            started: crate::vms::now_ms(),
+        }
+    }
+}
+
+/// A run that ended.
+#[derive(Debug, Clone)]
+pub struct Exited {
+    pub vm: String,
+    pub info: ExitInfo,
+}
+
+/// Where a VM's storage directory keeps how its last run ended.
+pub const LAST_EXIT: &str = "last-exit.json";
+
+/// How the last run of the VM with storage directory `dir` ended.
+pub fn last_exit(dir: &Path) -> Option<ExitInfo> {
+    serde_json::from_slice(&fs::read(dir.join(LAST_EXIT)).ok()?).ok()
+}
 
 /// All VMs kilnd runs.
 #[derive(Debug)]
 pub struct Machines {
-    slots: Mutex<HashMap<String, Slot>>,
+    /// By VM ID: two VMs may share a name for a while (one deleted while
+    /// lost, a new one made under its name).
+    slots: Mutex<HashMap<VmId, Slot>>,
     changes: broadcast::Sender<StateChange>,
     /// Set when kilnd exits, so long-lived event streams end.
     closing: watch::Sender<bool>,
+    /// Runs that ended, and how.
+    exits: broadcast::Sender<Exited>,
     /// Host changes of the running VMs.
     host_changes: Arc<HostChanges>,
     /// What happened since kilnd started.
     log: Arc<EventLog>,
     /// Stopped VMs whose files are being worked on (snapshots); they do not
     /// start meanwhile.
-    held_off: Mutex<std::collections::HashSet<String>>,
+    held_off: Mutex<std::collections::HashSet<VmId>>,
     /// Who QEMU and its helpers run as.
     run_as: RunAs,
+    /// Where VMs keep their files.
+    layout: Layout,
 }
 
 /// Keeps a stopped VM from starting until it is dropped.
 #[derive(Debug)]
 pub struct HeldOff<'a> {
     machines: &'a Machines,
-    vm: String,
+    vm: VmId,
 }
 
 impl Drop for HeldOff<'_> {
@@ -160,11 +309,13 @@ impl Drop for HeldOff<'_> {
 
 impl Default for Machines {
     /// Host changes go to the real host, journaled in the default place,
-    /// without systemd (see [`Machines::with_host_changes`]).
+    /// without systemd (see [`Machines::with_host_changes`]); files in the
+    /// default [`Layout`].
     fn default() -> Self {
+        let layout = Layout::default();
         Machines::with_host_changes(HostChanges::new(
             kiln_exec::Host::system(),
-            "/var/lib/kiln/journal",
+            layout.state.join("journal"),
         ))
     }
 }
@@ -174,12 +325,24 @@ impl Machines {
         Machines {
             slots: Mutex::new(HashMap::new()),
             changes: broadcast::channel(256).0,
+            exits: broadcast::channel(64).0,
             closing: watch::channel(false).0,
             host_changes: Arc::new(host_changes),
             log: Arc::default(),
             held_off: Mutex::default(),
             run_as: RunAs::default(),
+            layout: Layout::default(),
         }
+    }
+
+    /// Keeps VMs' files in `layout` from now on.
+    pub fn with_layout(mut self, layout: Layout) -> Machines {
+        self.layout = layout;
+        self
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Runs QEMU and its helpers as `run_as` from now on.
@@ -194,15 +357,15 @@ impl Machines {
 
     /// Keeps `vm` stopped while its files are worked on. `None` when it is
     /// not stopped, or something else holds it already.
-    pub fn hold_stopped(&self, vm: &str) -> Option<HeldOff<'_>> {
+    pub fn hold_stopped(&self, vm: &VmId) -> Option<HeldOff<'_>> {
         let slots = self.slots.lock().unwrap();
         let mut held = self.held_off.lock().unwrap();
-        if slots.contains_key(vm) || !held.insert(vm.to_string()) {
+        if slots.contains_key(vm) || !held.insert(vm.clone()) {
             return None;
         }
         Some(HeldOff {
             machines: self,
-            vm: vm.to_string(),
+            vm: vm.clone(),
         })
     }
 
@@ -216,11 +379,12 @@ impl Machines {
         self.host_changes.snapshot()
     }
 
-    /// Undoes the host changes `vm` needed, in the background of the caller.
-    async fn release_host(&self, vm: &str) {
+    /// Undoes the host changes VM `vm` needed, journaled under `journal`,
+    /// in the background of the caller.
+    async fn release_host(&self, vm: &str, journal: &str) {
         let hc = self.host_changes.clone();
-        let name = vm.to_string();
-        let warnings = tokio::task::spawn_blocking(move || hc.release(&name))
+        let key = journal.to_string();
+        let warnings = tokio::task::spawn_blocking(move || hc.release(&key))
             .await
             .unwrap_or_else(|e| vec![e.to_string()]);
         for w in warnings {
@@ -234,18 +398,34 @@ impl Machines {
 #[derive(Debug)]
 pub struct Machine {
     pub name: String,
+    pub id: VmId,
+    /// Under what its host changes are journaled: its ID, or its name for
+    /// a VM kilnd 0.7 started.
+    journal: String,
     /// QEMU's process ID; also its process group, as QEMU leads its own
     /// session.
     pub pid: i32,
     /// The plan it runs with: the one it started with, or the last
     /// adjustment.
-    plan: Mutex<Plan>,
+    plan: Mutex<Running>,
     /// The configuration of that plan, when known.
     spec: Mutex<Option<VmSpec>>,
     /// Process IDs of the helpers.
     helpers: Vec<i32>,
+    /// Its control and screen sockets.
+    sockets: Sockets,
     /// Its runtime record.
     record: PathBuf,
+    /// Its storage directory, where how the run ended is kept; unknown for
+    /// a VM kilnd 0.7 started.
+    storage: Option<PathBuf>,
+    /// QEMU's log of this run, when known.
+    qemu_log: Option<PathBuf>,
+    /// What was asked of it that ends the run: a shutdown or a stop.
+    ending: Mutex<Option<ExitReason>>,
+    /// Why QEMU said the run ends (`SHUTDOWN`, `GUEST_PANICKED`).
+    seen: Mutex<Option<ExitReason>>,
+    exits: broadcast::Sender<Exited>,
     /// Held while it is being adjusted.
     adjusting: tokio::sync::Mutex<()>,
     qmp: Qmp,
@@ -264,16 +444,16 @@ pub struct Machine {
 
 impl Machines {
     /// The state of `vm`: `Stopped` when kilnd does not run it.
-    pub fn state(&self, vm: &str) -> State {
-        match self.slots.lock().unwrap().get(vm) {
-            None => State::Stopped,
-            Some(Slot::Starting(_)) => State::Starting,
-            Some(Slot::Up(m)) => m.state(),
-        }
+    pub fn state(&self, vm: &VmId) -> State {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(vm)
+            .map_or(State::Stopped, Slot::state)
     }
 
     /// The running VM `vm`, if any.
-    pub fn get(&self, vm: &str) -> Option<Arc<Machine>> {
+    pub fn get(&self, vm: &VmId) -> Option<Arc<Machine>> {
         match self.slots.lock().unwrap().get(vm) {
             Some(Slot::Up(m)) => Some(m.clone()),
             _ => None,
@@ -287,7 +467,7 @@ impl Machines {
             .values()
             .filter_map(|s| match s {
                 Slot::Up(m) => Some(m.clone()),
-                Slot::Starting(_) => None,
+                Slot::Starting { .. } | Slot::Lost(_) => None,
             })
             .collect();
         all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -298,27 +478,35 @@ impl Machines {
     pub fn list(&self) -> Vec<StateChange> {
         let slots = self.slots.lock().unwrap();
         let mut all: Vec<_> = slots
-            .iter()
-            .map(|(vm, slot)| StateChange {
-                vm: vm.clone(),
-                state: match slot {
-                    Slot::Starting(_) => State::Starting,
-                    Slot::Up(m) => m.state(),
-                },
+            .values()
+            .map(|slot| StateChange {
+                vm: slot.name().to_string(),
+                state: slot.state(),
             })
             .collect();
         all.sort_by(|a, b| a.vm.cmp(&b.vm));
         all
     }
 
-    /// CPUs held by each running (or starting) VM.
+    /// CPUs held by each running (or starting) VM, by name.
     pub fn held(&self) -> BTreeMap<String, CpuList> {
-        self.slots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(vm, slot)| Some((vm.clone(), slot.held()?)))
-            .collect()
+        self.held_by_others(None)
+    }
+
+    /// CPUs held by the VMs other than `me`, by name (a name two of them
+    /// share gets the ID added).
+    pub fn held_by_others(&self, me: Option<&VmId>) -> BTreeMap<String, CpuList> {
+        let slots = self.slots.lock().unwrap();
+        let mut out = BTreeMap::new();
+        for (id, slot) in slots.iter().filter(|(id, _)| Some(*id) != me) {
+            let Some(held) = slot.held() else { continue };
+            let mut name = slot.name().to_string();
+            if out.contains_key(&name) {
+                name = format!("{name}（{id}）");
+            }
+            out.insert(name, held);
+        }
+        out
     }
 
     /// Moves every running shared VM onto the current shared pool: online
@@ -371,6 +559,11 @@ impl Machines {
         self.closing.subscribe()
     }
 
+    /// Every run that ends from now on.
+    pub fn exits(&self) -> broadcast::Receiver<Exited> {
+        self.exits.subscribe()
+    }
+
     /// Every state change from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<StateChange> {
         self.changes.subscribe()
@@ -396,10 +589,11 @@ impl Machines {
         plan: &Plan,
         spec: Option<&VmSpec>,
     ) -> Result<Arc<Machine>, StartError> {
-        startable(plan).map_err(StartError::NotStartable)?;
-        self.run_as.check().map_err(StartError::NotStartable)?;
+        startable(plan)?;
+        let id = plan.vm_id.clone().expect("checked by startable");
+        self.run_as.check()?;
         if !plan.host_changes.is_empty() && !self.host_changes.privileged() {
-            let mut kinds: Vec<&str> = plan
+            let mut kinds: Vec<&'static str> = plan
                 .host_changes
                 .iter()
                 .map(|c| match c.change {
@@ -411,40 +605,48 @@ impl Machines {
                 })
                 .collect();
             kinds.dedup();
-            return Err(StartError::NotStartable(format!(
-                "这台虚拟机启动时要改宿主机（{}），只有以 root 运行的 kilnd 能做；现在的 kilnd 以 uid {} 运行。请用 systemd 的 kilnd.service 启动 kilnd，或者去掉这些设置。宿主机没有被改动",
-                kinds.join("、"),
-                nix::unistd::geteuid()
-            )));
+            return Err(StartError::NeedsRoot {
+                changes: kinds,
+                uid: nix::unistd::geteuid().as_raw(),
+            });
         }
         {
             let mut slots = self.slots.lock().unwrap();
-            if slots.contains_key(&plan.vm) {
-                return Err(StartError::Running(format!(
-                    "虚拟机 {} 已经在运行",
-                    plan.vm
-                )));
+            match slots.get(&id) {
+                Some(Slot::Lost(l)) => {
+                    return Err(StartError::Lost {
+                        vm: plan.vm.clone(),
+                        why: l.why.clone(),
+                    });
+                }
+                Some(_) => return Err(StartError::AlreadyRunning(plan.vm.clone())),
+                None => {}
             }
-            if self.held_off.lock().unwrap().contains(&plan.vm) {
-                return Err(StartError::Busy(format!(
-                    "虚拟机 {} 正在拍快照或回滚，完成后再启动",
-                    plan.vm
-                )));
+            if self.held_off.lock().unwrap().contains(&id) {
+                return Err(StartError::HeldOff(plan.vm.clone()));
             }
             // The plan was made with the CPUs held at that time; another VM
             // may have started since.
             if let Some(want) = &plan.placement.held {
-                for (vm, slot) in slots.iter() {
+                for slot in slots.values() {
                     if let Some(theirs) = slot.held()
                         && want.intersects(&theirs)
                     {
-                        return Err(StartError::CpuClash(format!(
-                            "计划分到的 CPU {want} 和正在运行的虚拟机 {vm}（占用 {theirs}）冲突，请重新生成计划后再启动"
-                        )));
+                        return Err(StartError::CpuClash {
+                            want: want.clone(),
+                            other: slot.name().to_string(),
+                            theirs,
+                        });
                     }
                 }
             }
-            slots.insert(plan.vm.clone(), Slot::Starting(plan.placement.held.clone()));
+            slots.insert(
+                id.clone(),
+                Slot::Starting {
+                    name: plan.vm.clone(),
+                    held: plan.placement.held.clone(),
+                },
+            );
         }
         self.announce(&plan.vm, State::Starting);
 
@@ -467,7 +669,7 @@ impl Machines {
                 }
             }
             Err(e) => {
-                self.slots.lock().unwrap().remove(&plan.vm);
+                self.slots.lock().unwrap().remove(&id);
                 self.announce(&plan.vm, State::Stopped);
                 let msg = match &e {
                     AcquireError::Clash(m) | AcquireError::Failed(m) => m.clone(),
@@ -475,39 +677,62 @@ impl Machines {
                 self.log.error(Some(&plan.vm), format!("启动失败：{msg}"));
                 return Err(match e {
                     AcquireError::Clash(m) => StartError::HostClash(m),
-                    AcquireError::Failed(m) => {
-                        StartError::Failed(format!("宿主机改动没有做成，已还原：{m}"))
-                    }
+                    AcquireError::Failed(m) => StartError::HostChangeFailed(m),
                 });
             }
         }
 
-        match launch(plan, &self.host_changes, &self.run_as).await {
+        let instance = self.layout.instance(&id);
+        match launch(plan, &instance, &self.host_changes, &self.run_as).await {
             Ok(Launched {
                 qmp,
                 events,
                 qemu,
                 helpers,
+                argv,
+                sockets,
                 grants,
                 notes,
             }) => {
                 for n in notes {
                     self.log.info(Some(&plan.vm), n);
                 }
-                let record = record_path(plan);
-                if let Err(e) = write_record(&record, plan, spec, &qemu, &helpers, &grants) {
+                let record = instance.record();
+                let written = write_record(
+                    &record,
+                    Started {
+                        plan,
+                        vm_id: &id,
+                        spec,
+                        qemu: &qemu,
+                        helpers: &helpers,
+                        argv,
+                        sockets: sockets.clone(),
+                        grants: &grants,
+                        qemu_log: &qemu.log,
+                    },
+                );
+                if let Err(e) = written {
                     // Only a later takeover suffers; the VM itself is fine.
                     tracing::warn!(vm = %plan.vm, error = %e, "cannot write the runtime record");
                 }
                 let machine = Arc::new(Machine {
                     name: plan.vm.clone(),
-                    plan: Mutex::new(plan.clone()),
+                    id: id.clone(),
+                    journal: id.to_string(),
+                    plan: Mutex::new(Running::Plan(Box::new(plan.clone()))),
                     spec: Mutex::new(spec.cloned()),
                     helpers: helpers
                         .iter()
                         .filter_map(|h| h.pid().map(Pid::as_raw))
                         .collect(),
+                    sockets,
                     record: record.clone(),
+                    storage: Some(instance.state.clone()),
+                    qemu_log: Some(qemu.log.clone()),
+                    ending: Mutex::new(None),
+                    seen: Mutex::new(None),
+                    exits: self.exits.clone(),
                     adjusting: tokio::sync::Mutex::new(()),
                     pid: qemu.pid().map_or(0, Pid::as_raw),
                     qmp,
@@ -522,7 +747,7 @@ impl Machines {
                 self.slots
                     .lock()
                     .unwrap()
-                    .insert(plan.vm.clone(), Slot::Up(machine.clone()));
+                    .insert(id.clone(), Slot::Up(machine.clone()));
                 self.announce(&plan.vm, State::Running);
                 self.rebalance();
                 let task = tokio::spawn(supervise(
@@ -541,10 +766,10 @@ impl Machines {
             }
             Err(e) => {
                 self.log.error(Some(&plan.vm), format!("启动失败：{e}"));
-                self.release_host(&plan.vm).await;
-                self.slots.lock().unwrap().remove(&plan.vm);
+                self.release_host(&plan.vm, id.as_str()).await;
+                self.slots.lock().unwrap().remove(&id);
                 self.announce(&plan.vm, State::Stopped);
-                Err(StartError::Failed(e))
+                Err(e)
             }
         }
     }

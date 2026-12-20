@@ -10,11 +10,16 @@
 //!   kilnd needs to manage the VM ([`PROTECTED_ARGS`], [`FORBIDDEN_FLAGS`]).
 //! - Host changes may be added, changed and removed; their kinds are the
 //!   ones Kiln knows, which deserialization already enforces.
-//! - Every other part of the plan (placement, identity, files to prepare,
-//!   helpers, the QEMU binary) must come back unchanged. Notes are kilnd's:
-//!   the plugin's warnings are added to them, edits to them are ignored.
-//! - A file path a plugin puts into an argument must point into that
-//!   plugin's own `assets/` directory; the caller resolves and checks it.
+//! - Resources: a plugin may add `file` resources, each a file in its own
+//!   `assets/` directory (the caller resolves and checks the path); the
+//!   resources it was given come back unchanged.
+//! - Arguments name no file: a value at a key or flag that takes a path
+//!   ([`PATH_KEYS`], [`PATH_FLAGS`]) is a reference to a `file` resource,
+//!   `@{id}`, and no new value is an absolute path.
+//! - Every other part of the plan (placement, identity, helpers, the QEMU
+//!   binary, environment and control sockets) must come back unchanged.
+//!   Notes are kilnd's: the plugin's warnings are added to them, edits to
+//!   them are ignored.
 //!
 //! Whatever a plugin added or changed gets `plugin:<name>` in its source.
 
@@ -24,12 +29,14 @@ use kiln_hostinfo::HostInfo;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::qemu::{Arg, Opt, Opts};
-use crate::{HostChangeEntry, Level, Note, PLAN_VERSION, Plan};
+use crate::qemu::{Arg, Opt, OptValue, Opts};
+use crate::{HostChangeEntry, Level, Note, PLAN_VERSION, Plan, Resource, ResourceId};
 
-// The rules below are the defaults for plugin output only; arguments a user
-// writes in `[qemu] extra_args` are not checked. docs/PLUGINS.md, section
-// 「插件限制与如何修改」, explains each one and how to lift it.
+// The rules below check plugin output. Of a user's own arguments, those in
+// `[[qemu.arg]]` and `[qemu] extra_args` are checked against
+// `FORBIDDEN_FLAGS` (what takes control of QEMU away from kilnd), not
+// against the path rules: paths are the user's to write. docs/PLUGINS.md,
+// section 「插件限制与如何修改」, explains each one and how to lift it.
 
 /// Arguments kilnd relies on, with why. A plugin must return them unchanged.
 pub const PROTECTED_ARGS: &[(&str, &str)] = &[
@@ -37,6 +44,10 @@ pub const PROTECTED_ARGS: &[(&str, &str)] = &[
     ("S", "kilnd 要在 vCPU 运行前绑核，必须暂停启动"),
     ("nodefaults", "去掉 QEMU 默认设备，设备布局才可预测"),
     ("no-user-config", "不读取宿主机上的 QEMU 默认配置文件"),
+    (
+        "action",
+        "客户机关机或崩溃时 QEMU 只暂停，kilnd 读出原因后再让它退出；kilnd 不在时原因也不会丢",
+    ),
     ("qmp", "kilnd 控制虚拟机的唯一通道"),
     ("vnc", "kilnd 和网页控制台使用的画面通道"),
     (
@@ -49,6 +60,10 @@ pub const PROTECTED_ARGS: &[(&str, &str)] = &[
 pub const FORBIDDEN_FLAGS: &[(&str, &str)] = &[
     ("-qmp", "会多开一条控制通道，绕过 kilnd"),
     ("-monitor", "会多开一条控制通道，绕过 kilnd"),
+    (
+        "-action",
+        "会改变客户机关机或崩溃时 QEMU 的反应，kilnd 就分不清运行是怎么结束的",
+    ),
     ("-mon", "会多开一条控制通道，绕过 kilnd"),
     (
         "-daemonize",
@@ -68,7 +83,8 @@ pub const FORBIDDEN_FLAGS: &[(&str, &str)] = &[
     ("-incoming", "会让虚拟机等待迁移数据而不是正常启动"),
 ];
 
-/// Option keys whose values are file paths.
+/// Option keys whose values are file paths; a plugin sets them to a
+/// resource reference.
 pub const PATH_KEYS: &[&str] = &[
     "file",
     "filename",
@@ -89,7 +105,8 @@ pub const PATH_KEYS: &[&str] = &[
     "bootfile",
 ];
 
-/// Flags whose bare value is a file path.
+/// Flags whose bare value is a file path; a plugin sets it to a resource
+/// reference.
 pub const PATH_FLAGS: &[&str] = &[
     "-kernel",
     "-initrd",
@@ -151,9 +168,9 @@ pub struct PluginOutput {
 /// Checks a plugin's result against the plan it was given and returns the
 /// accepted plan.
 ///
-/// `resolve_path` is called for every file path the plugin added or
-/// changed; it returns the path to use (normally the canonical one) or why
-/// the path is not allowed.
+/// `resolve_path` is called for the path of every `file` resource the
+/// plugin added; it returns the path to use (normally the canonical one)
+/// or why the path is not allowed.
 pub fn merge_plugin_output(
     before: &Plan,
     output: PluginOutput,
@@ -170,27 +187,36 @@ pub fn merge_plugin_output(
     }
 
     // Parts that are not the plugin's to change.
-    let fixed: [(&str, bool); 8] = [
+    let fixed: [(&str, bool); 10] = [
         ("vm", after.vm == before.vm),
         ("placement", after.placement == before.placement),
         ("identity", after.identity == before.identity),
-        ("prepare", after.prepare == before.prepare),
         ("helpers", after.helpers == before.helpers),
         ("plugins", after.plugins == before.plugins),
         ("qemu.binary", after.qemu.binary == before.qemu.binary),
-        ("qemu.timezone", after.qemu.timezone == before.qemu.timezone),
+        ("qemu.env", after.qemu.env == before.qemu.env),
+        ("qemu.qmp", after.qemu.qmp == before.qemu.qmp),
+        ("qemu.vnc", after.qemu.vnc == before.qemu.vnc),
+        ("plan_version", after.plan_version == before.plan_version),
     ];
     if let Some((field, _)) = fixed.iter().find(|(_, same)| !same) {
         return Err(format!("插件不能修改 {field}"));
     }
 
+    after.resources = merge_resources(&before.resources, after.resources, resolve_path)?;
+    let files: BTreeSet<ResourceId> = after
+        .resources
+        .iter()
+        .filter(|r| matches!(r, Resource::File { .. }))
+        .map(|r| r.id().clone())
+        .collect();
     let mut removed = Vec::new();
     let mut overrode = Vec::new();
     after.qemu.args = merge_args(
         &before.qemu.args,
         after.qemu.args,
         &source,
-        resolve_path,
+        &files,
         &mut removed,
         &mut overrode,
     )?;
@@ -232,11 +258,51 @@ pub fn merge_plugin_output(
     Ok(after)
 }
 
+/// The resources the plugin was given, unchanged and in order, then the
+/// `file` resources it added, their paths resolved.
+fn merge_resources(
+    before: &[Resource],
+    after: Vec<Resource>,
+    resolve_path: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<Vec<Resource>, String> {
+    let mut out = Vec::with_capacity(after.len());
+    for r in after {
+        match before.iter().find(|b| b.id() == r.id()) {
+            Some(b) if *b == r => out.push(r),
+            Some(_) => return Err(format!("插件不能修改资源 {}", r.id())),
+            None => match r {
+                Resource::File { id, path } => {
+                    let path =
+                        resolve_path(&path).map_err(|e| format!("资源 {id} 的路径 {path}：{e}"))?;
+                    out.push(Resource::File { id, path });
+                }
+                other => {
+                    return Err(format!(
+                        "插件只能添加 file 资源（自己 assets/ 里的文件），不能添加 {}",
+                        other.id()
+                    ));
+                }
+            },
+        }
+    }
+    if let Some(gone) = before
+        .iter()
+        .find(|b| !out.iter().any(|r| r.id() == b.id()))
+    {
+        return Err(format!("插件不能删除资源 {}", gone.id()));
+    }
+    let kept: Vec<&ResourceId> = out.iter().take(before.len()).map(Resource::id).collect();
+    if kept != before.iter().map(Resource::id).collect::<Vec<_>>() {
+        return Err("插件添加的资源要放在已有资源之后".into());
+    }
+    Ok(out)
+}
+
 fn merge_args(
     before: &[Arg],
     after: Vec<Arg>,
     source: &str,
-    resolve_path: &mut dyn FnMut(&str) -> Result<String, String>,
+    files: &BTreeSet<ResourceId>,
     removed: &mut Vec<String>,
     overrode: &mut Vec<String>,
 ) -> Result<Vec<Arg>, String> {
@@ -246,9 +312,6 @@ fn merge_args(
     for mut a in after {
         if a.id.is_empty() || !seen.insert(a.id.clone()) {
             return Err(format!("参数 ID「{}」为空或重复", a.id));
-        }
-        if !a.flag.starts_with('-') || a.flag.len() < 2 || a.flag.contains(char::is_whitespace) {
-            return Err(format!("「{}」不是 QEMU 选项", a.flag));
         }
         match old.get(a.id.as_str()) {
             // Compared as QEMU reads them: Kiln may build an option list
@@ -267,12 +330,12 @@ fn merge_args(
                 if prev.flag != a.flag {
                     check_flag(&a.flag)?;
                 }
-                let known: BTreeSet<(Option<String>, String)> = normalized(&prev.value)
+                let known: BTreeSet<(Option<String>, OptValue)> = normalized(&prev.value)
                     .into_iter()
                     .flat_map(|v| v.0)
                     .map(|o| (o.key, o.value))
                     .collect();
-                resolve_new_paths(&a.flag, &mut a.value, &known, resolve_path)?;
+                check_new_values(&a.flag, &a.value, &known, files)?;
                 if crate::edits::user_touched(&prev.source) {
                     overrode.push(format!(
                         "把你改的参数 {} 从「{}」改成了「{}」",
@@ -286,7 +349,7 @@ fn merge_args(
             None => {
                 check_flag(&a.flag)?;
                 check_json(&a)?;
-                resolve_new_paths(&a.flag, &mut a.value, &BTreeSet::new(), resolve_path)?;
+                check_new_values(&a.flag, &a.value, &BTreeSet::new(), files)?;
                 a.source = source.to_string();
             }
         }
@@ -310,7 +373,7 @@ fn merge_args(
 fn shown(a: &Arg) -> String {
     match &a.value {
         Some(v) => format!("{} {v}", a.flag),
-        None => a.flag.clone(),
+        None => a.flag.to_string(),
     }
 }
 
@@ -345,7 +408,9 @@ fn merge_host_changes(
 
 /// The option list as QEMU would read its rendered text.
 fn normalized(v: &Option<Opts>) -> Option<Opts> {
-    v.as_ref().map(|o| Opts::parse(&o.to_string()))
+    // The written form of a value always reads back.
+    v.as_ref()
+        .map(|o| Opts::parse(&o.to_string()).expect("written values read back"))
 }
 
 fn check_flag(flag: &str) -> Result<(), String> {
@@ -376,40 +441,46 @@ fn tagged(prev: &str, source: &str) -> String {
     }
 }
 
-/// Resolves every option in `value` that is a file path and was not in
-/// `known` (the argument's options before the plugin ran). A value is a
-/// path when it starts with `/`, contains one after a `:` (`file:/x`,
-/// `cmd:/bin/sh`, `unix:/x`), or belongs to a [`PATH_KEYS`] key or a
-/// [`PATH_FLAGS`] flag.
-fn resolve_new_paths(
+/// Checks every option in `value` that was not in `known` (the argument's
+/// options before the plugin ran): a reference names a `file` resource; a
+/// path key or flag holds a reference; no text is an absolute path, also
+/// not after a `:` (`file:/x`, `unix:/x`).
+fn check_new_values(
     flag: &str,
-    value: &mut Option<Opts>,
-    known: &BTreeSet<(Option<String>, String)>,
-    resolve_path: &mut dyn FnMut(&str) -> Result<String, String>,
+    value: &Option<Opts>,
+    known: &BTreeSet<(Option<String>, OptValue)>,
+    files: &BTreeSet<ResourceId>,
 ) -> Result<(), String> {
     let Some(opts) = value else { return Ok(()) };
-    for (i, Opt { key, value }) in opts.0.iter_mut().enumerate() {
+    for (i, Opt { key, value }) in opts.0.iter().enumerate() {
         if known.contains(&(key.clone(), value.clone())) {
             continue;
         }
-        let at = if value.starts_with('/') {
-            Some(0)
-        } else if let Some(p) = value.find(":/") {
-            Some(p + 1)
-        } else {
-            let path_like = match key.as_deref() {
-                Some(k) => {
-                    PATH_KEYS.contains(&k)
-                        && !(matches!(k, "script" | "downscript") && value == "no")
-                }
-                None => i == 0 && PATH_FLAGS.contains(&flag),
-            };
-            path_like.then_some(0)
+        let shown = match key {
+            Some(k) => format!("{k}={value}"),
+            None => value.to_string(),
         };
-        if let Some(at) = at {
-            let resolved =
-                resolve_path(&value[at..]).map_err(|e| format!("{flag} 里的路径 {value}：{e}"))?;
-            value.replace_range(at.., &resolved);
+        match value {
+            OptValue::Resource(id) if files.contains(id) => {}
+            OptValue::Resource(id) => {
+                return Err(format!(
+                    "{flag} 里的 {shown}：插件只能引用 file 资源，{id} 不是"
+                ));
+            }
+            OptValue::Text(t) => {
+                let path_like = match key.as_deref() {
+                    Some(k) => {
+                        PATH_KEYS.contains(&k)
+                            && !(matches!(k, "script" | "downscript") && t == "no")
+                    }
+                    None => i == 0 && PATH_FLAGS.contains(&flag),
+                };
+                if path_like || t.starts_with('/') || t.contains(":/") {
+                    return Err(format!(
+                        "{flag} 里的 {shown}：插件不能在参数里写文件路径。把文件放进插件的 assets/，在 resources 里声明为 file 资源，再用 @{{资源 ID}} 引用"
+                    ));
+                }
+            }
         }
     }
     Ok(())

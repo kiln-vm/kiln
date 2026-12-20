@@ -17,8 +17,9 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::Method;
 use axum::middleware::Next;
+use axum::response::IntoResponse;
 use axum::response::Response;
 use kiln_api::{ApiError, AuditEntry, CLIENT_HEADER};
 
@@ -201,27 +202,31 @@ pub async fn layer(
         let bytes = match axum::body::to_bytes(body, BODY_LIMIT).await {
             Ok(b) => b,
             Err(_) => {
-                let res = crate::api::error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "body_too_large",
+                let res = crate::api::Failure::new(
+                    kiln_api::ErrorCode::BodyTooLarge,
                     format!("请求体超过 {} MiB", BODY_LIMIT / 1024 / 1024),
-                );
-                d.audit.record(&AuditEntry {
-                    time,
-                    uid: peer.cred.uid,
-                    user: d.audit.user_name(peer.cred.uid),
-                    pid: peer.cred.pid,
-                    client,
-                    allowed,
-                    vm: vm_of(&path),
-                    path,
-                    method,
-                    status: res.status().as_u16(),
-                    millis: started.elapsed().as_millis() as u64,
-                    error: Some("body_too_large".into()),
-                    body: None,
-                    body_bytes: 0,
-                });
+                )
+                .into_response();
+                keep(
+                    &d,
+                    AuditEntry {
+                        time,
+                        uid: peer.cred.uid,
+                        user: None,
+                        pid: peer.cred.pid,
+                        client,
+                        allowed,
+                        vm: vm_of(&path),
+                        path,
+                        method,
+                        status: res.status().as_u16(),
+                        millis: started.elapsed().as_millis() as u64,
+                        error: Some("body_too_large".into()),
+                        body: None,
+                        body_bytes: 0,
+                    },
+                )
+                .await;
                 return res;
             }
         };
@@ -248,23 +253,40 @@ pub async fn layer(
     } else {
         (res, None)
     };
-    d.audit.record(&AuditEntry {
-        time,
-        uid: peer.cred.uid,
-        user: d.audit.user_name(peer.cred.uid),
-        pid: peer.cred.pid,
-        client,
-        allowed,
-        vm: vm_of(&path),
-        path,
-        method,
-        status: status.as_u16(),
-        millis: started.elapsed().as_millis() as u64,
-        error,
-        body: body_json,
-        body_bytes,
-    });
+    keep(
+        &d,
+        AuditEntry {
+            time,
+            uid: peer.cred.uid,
+            user: None,
+            pid: peer.cred.pid,
+            client,
+            allowed,
+            vm: vm_of(&path),
+            path,
+            method,
+            status: status.as_u16(),
+            millis: started.elapsed().as_millis() as u64,
+            error,
+            body: body_json,
+            body_bytes,
+        },
+    )
+    .await;
     res
+}
+
+/// Writes `entry` off the async threads, with the caller's user name.
+async fn keep(d: &Daemon, mut entry: AuditEntry) {
+    let audit = d.audit.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        entry.user = audit.user_name(entry.uid);
+        audit.record(&entry);
+    })
+    .await;
+    if let Err(e) = written {
+        tracing::error!(error = %e, "writing the audit record panicked");
+    }
 }
 
 #[cfg(test)]

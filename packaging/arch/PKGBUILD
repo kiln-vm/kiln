@@ -2,12 +2,12 @@
 #
 # Build:   cd packaging/arch && makepkg -si
 # After installing:
-#   systemctl enable --now kilnd.socket
+#   systemctl enable --now kilnd.service   (also enables kilnd.socket; starts at boot for autostart)
 #   usermod -aG kiln <you>          (then log in again)
 #   systemctl --user enable --now kiln-gateway   (optional web UI)
 
 pkgname=kiln
-pkgver=0.7.0
+pkgver=0.8.0
 pkgrel=1
 pkgdesc='KVM/QEMU virtual machine manager for dedicated workloads: CPU pinning, VFIO passthrough, web console'
 arch=('x86_64')

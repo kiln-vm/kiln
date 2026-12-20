@@ -421,3 +421,14 @@ fn finds_devices_the_host_uses() {
         "nvme0n1p1 挂载在 /boot"
     );
 }
+
+#[test]
+fn time_zones_are_found_under_the_root_only() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "usr/share/zoneinfo/Asia/Shanghai", "TZif");
+    assert!(has_timezone(dir.path(), "Asia/Shanghai"));
+    assert!(!has_timezone(dir.path(), "Asia/Tokyo"));
+    assert!(!has_timezone(dir.path(), "Asia"));
+    assert!(!has_timezone(dir.path(), "../zoneinfo/Asia/Shanghai"));
+    assert!(!has_timezone(dir.path(), ""));
+}

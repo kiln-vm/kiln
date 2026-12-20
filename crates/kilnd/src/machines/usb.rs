@@ -29,24 +29,36 @@ impl UsbTarget {
     }
 }
 
+/// Why plugging or unplugging a USB device failed.
+#[derive(Debug, thiserror::Error)]
+pub enum UsbError {
+    #[error("这个 USB 设备已经接入（{0}）")]
+    AlreadyAttached(String),
+    #[error("没有 ID 为 {0} 的 USB 设备")]
+    NotAttached(String),
+    #[error("这台虚拟机没有 USB 控制器（配置里 [controllers] usb = false），不能接入 USB 设备")]
+    NoController,
+    /// QEMU's user could not be given the device file.
+    #[error("{0}")]
+    Grant(String),
+    #[error("USB 设备 {id} 在 {secs} 秒内没有移除")]
+    NotRemoved { id: String, secs: u64 },
+    #[error("虚拟机已经停止")]
+    Stopped,
+    #[error(transparent)]
+    Qmp(#[from] kiln_qmp::Error),
+}
+
 impl Machine {
     /// USB devices plugged into the guest.
-    pub async fn usb_list(&self) -> Result<Vec<UsbAttached>, String> {
+    pub async fn usb_list(&self) -> Result<Vec<UsbAttached>, kiln_qmp::Error> {
         const PERIPHERALS: &str = "/machine/peripheral";
-        let children = self
-            .qmp
-            .qom_list(PERIPHERALS)
-            .await
-            .map_err(|e| e.to_string())?;
+        let children = self.qmp.qom_list(PERIPHERALS).await?;
         let mut out = Vec::new();
         for c in children.iter().filter(|c| c.kind == "child<usb-host>") {
             let path = format!("{PERIPHERALS}/{}", c.name);
-            let number = async |prop: &str| -> Result<Option<u32>, String> {
-                let v = self
-                    .qmp
-                    .qom_get(&path, prop)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let number = async |prop: &str| -> Result<Option<u32>, kiln_qmp::Error> {
+                let v = self.qmp.qom_get(&path, prop).await?;
                 Ok(v.as_u64().filter(|n| *n != 0).map(|n| n as u32))
             };
             let (bus, addr) = (number("hostbus").await?, number("hostaddr").await?);
@@ -65,10 +77,10 @@ impl Machine {
 
     /// Plugs a host USB device into the guest; returns its device ID. Only
     /// for this run: the configuration is not changed.
-    pub async fn usb_attach(&self, target: UsbTarget) -> Result<String, String> {
+    pub async fn usb_attach(&self, target: UsbTarget) -> Result<String, UsbError> {
         let id = target.device_id();
         if self.usb_list().await?.iter().any(|u| u.id == id) {
-            return Err(format!("这个 USB 设备已经接入（{id}）"));
+            return Err(UsbError::AlreadyAttached(id));
         }
         let mut args = serde_json::json!({ "driver": "usb-host", "id": id, "bus": USB_BUS });
         match target {
@@ -84,13 +96,7 @@ impl Machine {
         // QEMU's user has to be able to open the device file.
         let mut granted = Vec::new();
         if let Some(ids) = self.run_as.ids() {
-            let mut o = kiln_plan::qemu::Opts::empty();
-            for k in ["hostbus", "hostaddr", "vendorid", "productid"] {
-                if let Some(v) = args.get(k).and_then(|v| v.as_u64()) {
-                    o = o.kv(k, v);
-                }
-            }
-            for node in usb_nodes(&o) {
+            for node in usb_nodes(&target) {
                 match grant(&node, ids) {
                     Ok(Some(mut g)) => {
                         g.device = Some(id.clone());
@@ -99,7 +105,7 @@ impl Machine {
                     Ok(None) => {}
                     Err(e) => {
                         restore_all(&granted);
-                        return Err(e);
+                        return Err(UsbError::Grant(e));
                     }
                 }
             }
@@ -112,35 +118,38 @@ impl Machine {
         }
         match added {
             Ok(()) => Ok(id),
-            Err(kiln_qmp::Error::Command { desc, .. }) if desc.contains(USB_BUS) => Err(
-                "这台虚拟机没有 USB 控制器（配置里 [controllers] usb = false），不能接入 USB 设备"
-                    .into(),
-            ),
-            Err(e) => Err(e.to_string()),
+            // QEMU names the missing bus.
+            Err(kiln_qmp::Error::Command { class, desc, .. })
+                if class == "GenericError" && desc.contains(USB_BUS) =>
+            {
+                Err(UsbError::NoController)
+            }
+            Err(e) => Err(e.into()),
         }
     }
 
     /// Unplugs USB device `id` from the guest and waits until it is gone.
-    pub async fn usb_detach(&self, id: &str) -> Result<(), String> {
+    pub async fn usb_detach(&self, id: &str) -> Result<(), UsbError> {
         if !self.usb_list().await?.iter().any(|u| u.id == id) {
-            return Err(format!("没有 ID 为 {id} 的 USB 设备"));
+            return Err(UsbError::NotAttached(id.to_string()));
         }
         let mut deleted = self.deleted.subscribe();
-        self.qmp.device_del(id).await.map_err(|e| e.to_string())?;
+        self.qmp.device_del(id).await?;
         let gone = async {
             loop {
                 match deleted.recv().await {
                     Ok(d) if d == id => return Ok(()),
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err("虚拟机已经停止".to_string());
-                    }
+                    Err(broadcast::error::RecvError::Closed) => return Err(UsbError::Stopped),
                 }
             }
         };
         timeout(DETACH_WAIT, gone)
             .await
-            .map_err(|_| format!("USB 设备 {id} 在 {} 秒内没有移除", DETACH_WAIT.as_secs()))??;
+            .map_err(|_| UsbError::NotRemoved {
+                id: id.to_string(),
+                secs: DETACH_WAIT.as_secs(),
+            })??;
         let back: Vec<Grant> = {
             let mut all = self.grants.lock().unwrap();
             let (mine, rest) = all.drain(..).partition(|g| g.device.as_deref() == Some(id));

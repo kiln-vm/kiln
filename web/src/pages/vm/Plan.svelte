@@ -341,7 +341,7 @@
 
   {#if shown}
     <section class="panel wide" aria-labelledby="p-qemu">
-      <h2 id="p-qemu">QEMU 命令行{#if pending}（含你的改动）{/if}<Button kind="tertiary" size="small" on:click={() => navigator.clipboard.writeText(shown!.qemu.argv.join(' '))}>复制</Button></h2>
+      <h2 id="p-qemu">QEMU 命令行{#if pending}（含你的改动）{/if}<Button kind="tertiary" size="small" on:click={() => navigator.clipboard.writeText([shown!.qemu.binary, ...shown!.qemu.args.map(render)].join(' '))}>复制</Button></h2>
       <pre class="m">{[shown.qemu.binary, ...shown.qemu.args.map(render)].join(' \\\n  ')}</pre>
     </section>
   {/if}

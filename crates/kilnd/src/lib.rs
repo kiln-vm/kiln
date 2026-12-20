@@ -11,11 +11,14 @@ pub mod browse;
 pub mod daemon;
 pub mod disks;
 pub mod hostconf;
+pub mod lifecycle;
 pub mod listener;
 pub mod machines;
+pub mod migrate;
 pub mod policy;
 pub mod snapshots;
 pub mod stats;
+pub mod tool;
 pub mod vms;
 pub mod vnc;
 
@@ -37,9 +40,10 @@ pub async fn serve(
 /// Serves the API on `listener` with `daemon`'s settings.
 pub async fn serve_with(
     listener: PeerListener,
-    daemon: Daemon,
+    daemon: impl Into<Arc<Daemon>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let daemon: Arc<Daemon> = daemon.into();
     // Event streams never end by themselves; end them so the graceful
     // shutdown does not wait for their clients.
     let machines = daemon.machines.clone();
@@ -47,7 +51,6 @@ pub async fn serve_with(
         shutdown.await;
         machines.close_streams();
     };
-    let daemon = Arc::new(daemon);
     tokio::spawn(stats::run(daemon.clone()));
     axum::serve(
         listener,

@@ -11,6 +11,13 @@ impl Builder<'_> {
         });
     }
 
+    /// Adds a resource; returns its ID.
+    pub(super) fn resource(&mut self, r: Resource) -> ResourceId {
+        let id = r.id().clone();
+        self.resources.push(r);
+        id
+    }
+
     pub(super) fn arg(&mut self, id: impl Into<String>, flag: &str, value: Opts) -> &mut Arg {
         self.head.push(Arg::new(id, flag, Some(value)));
         self.head.last_mut().expect("just pushed")
@@ -59,15 +66,45 @@ impl Builder<'_> {
         let mut it = self.spec.qemu.extra_args.iter().peekable();
         let mut n = 0;
         while let Some(tok) = it.next() {
-            if !tok.starts_with('-') {
+            let flag = match Flag::new(tok) {
+                Ok(f) => f,
+                Err(_) if !tok.starts_with('-') => {
+                    self.notes.error(
+                        "qemu.extra_args",
+                        format!("qemu.extra_args 里的「{tok}」前面缺少选项名"),
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    self.notes
+                        .error("qemu.extra_args", format!("qemu.extra_args 里：{e}"));
+                    continue;
+                }
+            };
+            // Paths are the user's to write; what takes control of QEMU
+            // away from kilnd is not, wherever it is written.
+            let locked = crate::plugin::FORBIDDEN_FLAGS
+                .iter()
+                .find(|(f, _)| flag == *f);
+            let value = match it.next_if(|v| !v.starts_with('-')).map(|v| Opts::parse(v)) {
+                Some(Err(e)) => {
+                    self.notes.error(
+                        "qemu.extra_args",
+                        format!("qemu.extra_args 里 {tok} 的值：{e}"),
+                    );
+                    continue;
+                }
+                Some(Ok(o)) => Some(o),
+                None => None,
+            };
+            if let Some((_, why)) = locked {
                 self.notes.error(
-                    "qemu.extra_args",
-                    format!("qemu.extra_args 里的「{tok}」前面缺少选项名"),
+                    "qemu.arg_locked",
+                    format!("qemu.extra_args 里不能写 {flag}：{why}"),
                 );
                 continue;
             }
-            let value = it.next_if(|v| !v.starts_with('-')).map(|v| Opts::parse(v));
-            let mut a = Arg::new(format!("extra:{n}"), tok, value);
+            let mut a = Arg::with_flag(format!("extra:{n}"), flag, value);
             a.source = "config".into();
             self.tail.push(a);
             n += 1;

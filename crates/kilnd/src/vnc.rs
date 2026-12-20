@@ -15,17 +15,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// The protocol name in `Upgrade:` for a piped VNC connection.
 pub const UPGRADE: &str = "kiln-vnc";
 
-/// The VNC socket of a running VM, when its plan has one.
-pub fn socket(plan: &kiln_plan::Plan) -> Option<std::path::PathBuf> {
-    let arg = plan.qemu.args.iter().find(|a| a.id == "vnc")?;
-    let head = arg.value.as_ref()?.0.first()?;
-    head.key
-        .is_none()
-        .then(|| head.value.strip_prefix("unix:"))
-        .flatten()
-        .map(std::path::PathBuf::from)
-}
-
 /// Pipes `viewer` and QEMU's VNC socket until either side closes.
 pub async fn pipe<V>(viewer: V, qemu: tokio::net::UnixStream, control: bool) -> io::Result<Filtered>
 where

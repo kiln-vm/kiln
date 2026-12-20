@@ -2,29 +2,86 @@
 
 use super::*;
 
-/// The record of a running VM, in its run directory.
+/// The record of a running VM, in its instance directory.
 pub(super) const RECORD: &str = "runtime.json";
 
 /// Version of the record's format.
-pub(super) const RECORD_VERSION: u32 = 1;
+pub(super) const RECORD_VERSION: u32 = 2;
 
-/// What a running VM leaves in its run directory for a restarted kilnd.
+/// How often kilnd tries again to reach a lost VM.
+const LOST_RETRY: Duration = Duration::from_secs(10);
+
+/// What a running VM leaves in its instance directory for a restarted
+/// kilnd. Its own fields only grow: a kilnd keeps the fields it does not
+/// know when it rewrites the record. The plan and configuration are kept
+/// as they were written, so a plan this kilnd cannot read still leaves the
+/// process facts readable.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Record {
     pub(super) version: u32,
+    pub(super) vm: String,
+    pub(super) vm_id: VmId,
     pub(super) qemu: RecordedProc,
     pub(super) helpers: Vec<RecordedProc>,
-    pub(super) plan: Plan,
+    /// QEMU's command line as started, resources delivered.
+    pub(super) argv: Vec<String>,
+    pub(super) sockets: Sockets,
+    pub(super) plan: serde_json::Value,
     /// The configuration the plan was made from, for adjusting the VM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) spec: Option<VmSpec>,
+    pub(super) spec: Option<serde_json::Value>,
     /// Device files handed to the QEMU user, to give back when it stops.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) grants: Vec<Grant>,
+    /// QEMU's log of this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) qemu_log: Option<PathBuf>,
+    /// Fields of a newer kilnd, kept as they are.
+    #[serde(flatten)]
+    pub(super) rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The record kilnd 0.7 left in `<run>/vms/<name>/`, read as it was
+/// written, to take over the VMs it started.
+#[derive(Debug, Deserialize)]
+struct RecordV1 {
+    qemu: RecordedProc,
+    helpers: Vec<RecordedProc>,
+    plan: serde_json::Value,
+    #[serde(default)]
+    grants: Vec<Grant>,
+}
+
+/// A run found after a restart, from either kind of record.
+struct Found {
+    vm: String,
+    /// Its storage directory, when the record names the VM's ID.
+    storage: Option<PathBuf>,
+    qemu_log: Option<PathBuf>,
+    qemu: RecordedProc,
+    helpers: Vec<RecordedProc>,
+    sockets: Sockets,
+    /// The plan, or why this kilnd cannot use it.
+    plan: Result<Plan, String>,
+    /// Where its CPUs are, read on its own from a plan that is not usable.
+    placement: Option<Placement>,
+    spec: Option<VmSpec>,
+    grants: Vec<Grant>,
+}
+
+/// What became of a record found after a restart.
+pub(super) enum Adopted {
+    /// Taken over; it runs in this state, with this plan when it is not
+    /// degraded.
+    Up(State, Option<Box<Plan>>),
+    /// QEMU has exited; the record and what was left are cleaned up.
+    Gone,
+    /// It may still run, but kilnd cannot manage it.
+    Lost(Box<Lost>, Option<Box<Plan>>),
 }
 
 /// A process, identified beyond its PID by when it started.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct RecordedProc {
     pub(super) name: String,
     pub(super) pid: i32,
@@ -47,51 +104,186 @@ impl RecordedProc {
     }
 }
 
+/// The Unix socket path a kilnd 0.7 plan gave argument `id`
+/// (`unix:<path>,…`).
+fn v1_socket(plan: &serde_json::Value, id: &str) -> Option<PathBuf> {
+    let value = plan
+        .get("qemu")?
+        .get("args")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("id").and_then(|i| i.as_str()) == Some(id))?
+        .get("value")?
+        .as_str()?;
+    let head = value.split(',').next()?;
+    head.strip_prefix("unix:").map(PathBuf::from)
+}
+
+/// Reads the record at `path`; `fallback` names the VM when the record
+/// cannot. Fails with why it cannot be used at all.
+fn read_record(layout: &Layout, path: &Path, fallback: &str) -> Result<Found, String> {
+    trusted(path)?;
+    let text = fs::read_to_string(path).map_err(|e| format!("记录读不了：{e}"))?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("记录无法解析：{e}"))?;
+    let placement_of = |plan: &serde_json::Value| {
+        plan.get("placement")
+            .and_then(|p| serde_json::from_value::<Placement>(p.clone()).ok())
+    };
+    match raw.get("version").and_then(|v| v.as_u64()) {
+        Some(2) => {
+            let r: Record =
+                serde_json::from_value(raw).map_err(|e| format!("记录无法解析：{e}"))?;
+            let plan = serde_json::from_value::<Plan>(r.plan.clone())
+                .map_err(|e| format!("记录里的计划这个 kilnd 读不懂：{e}"));
+            Ok(Found {
+                vm: r.vm,
+                storage: Some(layout.vm_state(&r.vm_id)),
+                qemu_log: r.qemu_log,
+                placement: placement_of(&r.plan),
+                plan,
+                spec: r.spec.and_then(|s| serde_json::from_value(s).ok()),
+                qemu: r.qemu,
+                helpers: r.helpers,
+                sockets: r.sockets,
+                grants: r.grants,
+            })
+        }
+        Some(1) => {
+            let r: RecordV1 =
+                serde_json::from_value(raw).map_err(|e| format!("0.7 版的记录无法解析：{e}"))?;
+            let qmp = v1_socket(&r.plan, "qmp").ok_or("0.7 版的记录里找不到 QMP 控制通道")?;
+            let vm = r
+                .plan
+                .get("vm")
+                .and_then(|v| v.as_str())
+                .filter(|n| kiln_spec::valid_name(n))
+                .unwrap_or(fallback)
+                .to_string();
+            Ok(Found {
+                vm,
+                storage: None,
+                qemu_log: None,
+                qemu: r.qemu,
+                helpers: r.helpers,
+                sockets: Sockets {
+                    qmp,
+                    vnc: v1_socket(&r.plan, "vnc"),
+                },
+                plan: Err("这台虚拟机由 kilnd 0.7 启动，计划格式已经不同".into()),
+                placement: placement_of(&r.plan),
+                spec: None,
+                grants: r.grants,
+            })
+        }
+        Some(v) => Err(format!(
+            "记录的格式版本是 {v}，这个 kilnd 只认 1 和 {RECORD_VERSION}"
+        )),
+        None => Err("记录里没有格式版本".into()),
+    }
+}
+
+/// Whom a runtime record belongs to.
+#[derive(Debug, Clone)]
+pub(super) struct Who {
+    /// Its slot: the VM's ID, or a made-up one for a record of kilnd 0.7
+    /// whose configuration is gone.
+    pub(super) id: VmId,
+    /// Its name, until the record says.
+    pub(super) name: String,
+    /// Under what its host changes are journaled: the ID, or the name for
+    /// a VM kilnd 0.7 started.
+    pub(super) journal: String,
+}
+
 impl Machines {
-    /// Takes over the VMs a previous kilnd left running: every record
-    /// under `<run_root>/vms/`. Records of VMs that have exited are
-    /// removed, with any helper left behind. Returns each VM found and
-    /// whether it was taken over.
+    /// Takes over the VMs a previous kilnd left running: every record in
+    /// the layout's instance directories, and those kilnd 0.7 left by
+    /// name. `names` gives the VM of each ID, for records that cannot say.
+    /// Records of VMs that have exited are removed, with any helper left
+    /// behind. Returns each VM found and its state.
     pub async fn recover(
         self: &Arc<Self>,
-        run_root: &Path,
+        names: &BTreeMap<VmId, String>,
     ) -> Vec<(String, Result<State, String>)> {
+        let mut found: Vec<(Who, PathBuf)> = Vec::new();
+        for (dir, by_id) in [
+            (self.layout.instances(), true),
+            (self.layout.legacy_runs(), false),
+        ] {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let path = e.path().join(RECORD);
+                if fs::symlink_metadata(&path).is_err() {
+                    continue;
+                }
+                let key = e.file_name().to_string_lossy().into_owned();
+                let made_up = || crate::vms::new_id().expect("the kernel gives random bytes");
+                let who = if by_id {
+                    let id = key.parse::<VmId>().unwrap_or_else(|_| made_up());
+                    Who {
+                        name: names.get(&id).cloned().unwrap_or(key),
+                        journal: id.to_string(),
+                        id,
+                    }
+                } else {
+                    Who {
+                        id: names
+                            .iter()
+                            .find(|(_, n)| **n == key)
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or_else(made_up),
+                        journal: key.clone(),
+                        name: key,
+                    }
+                };
+                found.push((who, path));
+            }
+        }
+        found.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        // Plans whose host changes stay; VMs whose changes are unknown and
+        // must stay as they are.
+        let (mut plans, mut unknown) = (Vec::new(), Vec::new());
         let mut out = Vec::new();
-        let Ok(dirs) = fs::read_dir(run_root.join("vms")) else {
-            return out;
-        };
-        let mut records: Vec<PathBuf> = dirs
-            .flatten()
-            .map(|d| d.path().join(RECORD))
-            .filter(|p| p.exists())
-            .collect();
-        records.sort();
-        let mut plans = Vec::new();
-        for path in records {
-            let vm = path
-                .parent()
-                .and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let result = self.adopt(&path).await;
-            let result = match result {
-                Ok((state, plan)) => {
+        for (who, path) in found {
+            let (who, adopted) = self.adopt(&who, &path).await;
+            let vm = who.name.clone();
+            let result = match adopted {
+                Adopted::Up(state, plan) => {
                     tracing::info!(vm = %vm, ?state, "took over running VM");
-                    self.log.info(Some(&vm), "kilnd 重启后接管了这台虚拟机");
-                    plans.push(plan);
+                    match plan {
+                        Some(p) => {
+                            self.log.info(Some(&vm), "kilnd 重启后接管了这台虚拟机");
+                            plans.push(*p);
+                        }
+                        None => unknown.push((who.journal.clone(), vm.clone())),
+                    }
                     Ok(state)
                 }
-                Err(e) => {
-                    tracing::warn!(vm = %vm, error = %e, "did not take over VM");
-                    self.log.warn(Some(&vm), format!("没有接管：{e}"));
-                    Err(e)
+                Adopted::Gone => {
+                    tracing::info!(vm = %vm, "VM exited while kilnd was away");
+                    self.log
+                        .info(Some(&vm), "kilnd 不在时 QEMU 已经退出，记录已清理");
+                    Err("QEMU 已经退出，记录已清理".to_string())
+                }
+                Adopted::Lost(lost, plan) => {
+                    match plan {
+                        Some(p) => plans.push(*p),
+                        None => unknown.push((who.journal.clone(), vm.clone())),
+                    }
+                    if lost.retry {
+                        tokio::spawn(self.clone().retry_lost(who.clone(), path.clone()));
+                    }
+                    Ok(State::Lost)
                 }
             };
             out.push((vm, result));
         }
-        // Host changes: keep those of running VMs, undo the rest.
+        // Host changes: keep those of running and lost VMs, undo the rest.
         let hc = self.host_changes.clone();
-        let warnings = tokio::task::spawn_blocking(move || hc.take_over(&plans))
+        let warnings = tokio::task::spawn_blocking(move || hc.take_over(&plans, &unknown))
             .await
             .unwrap_or_else(|e| vec![e.to_string()]);
         for w in warnings {
@@ -103,79 +295,172 @@ impl Machines {
         out
     }
 
-    pub(super) async fn adopt(self: &Arc<Self>, path: &Path) -> Result<(State, Plan), String> {
-        trusted(path)?;
-        let text =
-            fs::read_to_string(path).map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
-        let record: Record = match serde_json::from_str(&text) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = fs::remove_file(path);
-                return Err(format!("记录无法解析，已删除：{e}"));
+    /// Takes over the VM whose record is at `path`; `who` names it when
+    /// the record cannot. Returns whom it belongs to and what became of it.
+    pub(super) async fn adopt(self: &Arc<Self>, who: &Who, path: &Path) -> (Who, Adopted) {
+        let found = match read_record(&self.layout, path, &who.name) {
+            Ok(f) => f,
+            Err(why) => {
+                let lost = Lost {
+                    name: who.name.clone(),
+                    journal: who.journal.clone(),
+                    why,
+                    held: None,
+                    record: path.to_owned(),
+                    procs: None,
+                    grants: Vec::new(),
+                    retry: false,
+                };
+                self.mark_lost(&who.id, lost.clone());
+                return (who.clone(), Adopted::Lost(Box::new(lost), None));
             }
         };
-        if record.version != RECORD_VERSION {
-            return Err(format!(
-                "记录的格式版本是 {}，这个 kilnd 只认 {RECORD_VERSION}",
-                record.version
-            ));
+        let who = Who {
+            name: found.vm.clone(),
+            ..who.clone()
+        };
+        let adopted = self.adopt_found(&who, found, path).await;
+        if let Adopted::Lost(lost, _) = &adopted {
+            self.mark_lost(&who.id, (**lost).clone());
         }
-        if !record.qemu.alive() {
+        (who, adopted)
+    }
+
+    fn mark_lost(&self, id: &VmId, lost: Lost) {
+        let vm = lost.name.clone();
+        let vm = vm.as_str();
+        tracing::warn!(vm = %vm, why = %lost.why, "VM is lost");
+        self.log.warn(
+            Some(vm),
+            format!("失联：{}。它可能还在运行，查明之前不能启动", lost.why),
+        );
+        let was_lost = matches!(
+            self.slots
+                .lock()
+                .unwrap()
+                .insert(id.clone(), Slot::Lost(lost)),
+            Some(Slot::Lost(_))
+        );
+        if !was_lost {
+            self.announce(vm, State::Lost);
+        }
+    }
+
+    async fn adopt_found(self: &Arc<Self>, who: &Who, f: Found, path: &Path) -> Adopted {
+        let vm = f.vm.clone();
+        if !f.qemu.alive() {
             // QEMU is gone; end what is left of the VM.
-            for h in record.helpers.iter().filter(|h| h.alive()) {
+            for h in f.helpers.iter().filter(|h| h.alive()) {
                 let _ = killpg(Pid::from_raw(h.pid), Signal::SIGKILL);
             }
-            let _ = fs::remove_file(path);
-            return Err("QEMU 已经退出，记录已清理".into());
-        }
-        let vm = record.plan.vm.clone();
-        if self.slots.lock().unwrap().contains_key(&vm) {
-            return Err(format!("虚拟机 {vm} 已经由这个 kilnd 管理"));
-        }
-        let qmp_path = qmp_socket(&record.plan).ok_or("记录里的计划没有 QMP 控制通道")?;
-        let (qmp, events) = match timeout(Duration::from_secs(5), Qmp::connect(&qmp_path)).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => return Err(format!("无法连上 QMP：{e}")),
-            Err(_) => {
-                return Err("QMP 没有响应：可能还有别的程序连着它".into());
+            for w in restore_all(&f.grants) {
+                self.log.warn(Some(&vm), w);
             }
+            let _ = fs::remove_file(path);
+            return Adopted::Gone;
+        }
+        let placement = match &f.plan {
+            Ok(p) => Some(p.placement.clone()),
+            Err(_) => f.placement.clone(),
         };
-        let qemu = Process::adopt(&record.qemu).map_err(|e| format!("无法接管 QEMU：{e}"))?;
-        let helpers: Vec<Process> = record
+        let usable = f.plan.as_ref().ok().cloned().map(Box::new);
+        let lost = |why: String| {
+            Adopted::Lost(
+                Box::new(Lost {
+                    name: vm.clone(),
+                    journal: who.journal.clone(),
+                    why,
+                    held: placement.as_ref().and_then(|p| p.held.clone()),
+                    record: path.to_owned(),
+                    procs: Some((f.qemu.clone(), f.helpers.clone())),
+                    grants: f.grants.clone(),
+                    retry: true,
+                }),
+                usable.clone(),
+            )
+        };
+        let (qmp, events) =
+            match timeout(Duration::from_secs(5), Qmp::connect(&f.sockets.qmp)).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => return lost(format!("连不上 QMP：{e}")),
+                Err(_) => return lost("QMP 没有响应：可能还有别的程序连着它".into()),
+            };
+        let qemu = match Process::adopt(&f.qemu) {
+            Ok(q) => q,
+            Err(e) => return lost(format!("无法接管 QEMU：{e}")),
+        };
+        let helpers: Vec<Process> = f
             .helpers
             .iter()
             .filter(|h| h.alive())
             .filter_map(|h| Process::adopt(h).ok())
             .collect();
-        let state = match qmp.query_status().await {
-            Ok(s) if s.running => State::Running,
-            Ok(_) => State::Paused,
-            Err(e) => return Err(format!("无法查询运行状态：{e}")),
+        let status = match qmp.query_status().await {
+            Ok(s) => s,
+            Err(e) => return lost(format!("无法查询运行状态：{e}")),
+        };
+        // QEMU pauses instead of exiting when the guest powers off or
+        // panics (`-action`), so why it ended is still there to read even
+        // when it happened while no kilnd was watching.
+        let ended = match status.status.as_str() {
+            "shutdown" => Some(ExitReason::GuestShutdown),
+            "guest-panicked" => Some(ExitReason::GuestCrashed),
+            _ => None,
+        };
+        let state = if ended.is_some() {
+            State::Stopping
+        } else if status.running {
+            State::Running
+        } else {
+            State::Paused
+        };
+        let running = match f.plan {
+            Ok(plan) => Running::Plan(Box::new(plan)),
+            Err(why) => {
+                self.log.warn(
+                    Some(&vm),
+                    format!(
+                        "降级管理：{why}。能看状态、关机、强制停止，停止后正常释放资源；运行中不能调整"
+                    ),
+                );
+                Running::Degraded {
+                    why,
+                    placement: f.placement.unwrap_or_default(),
+                }
+            }
         };
         let machine = Arc::new(Machine {
             name: vm.clone(),
-            plan: Mutex::new(record.plan.clone()),
-            spec: Mutex::new(record.spec.clone()),
+            id: who.id.clone(),
+            journal: who.journal.clone(),
+            plan: Mutex::new(running),
+            spec: Mutex::new(f.spec),
             helpers: helpers
                 .iter()
                 .filter_map(|h| h.pid().map(Pid::as_raw))
                 .collect(),
+            sockets: f.sockets,
             record: path.to_owned(),
+            storage: f.storage,
+            qemu_log: f.qemu_log,
+            ending: Mutex::new(None),
+            seen: Mutex::new(ended),
+            exits: self.exits.clone(),
             adjusting: tokio::sync::Mutex::new(()),
-            pid: record.qemu.pid,
+            pid: f.qemu.pid,
             qmp,
             state: watch::channel(state).0,
             changes: self.changes.clone(),
             log: self.log.clone(),
             supervisor: Mutex::new(None),
             deleted: broadcast::channel(16).0,
-            grants: Mutex::new(record.grants.clone()),
+            grants: Mutex::new(f.grants),
             run_as: self.run_as.clone(),
         });
         self.slots
             .lock()
             .unwrap()
-            .insert(vm.clone(), Slot::Up(machine.clone()));
+            .insert(who.id.clone(), Slot::Up(machine.clone()));
         self.announce(&vm, state);
         let task = tokio::spawn(supervise(
             self.clone(),
@@ -186,7 +471,86 @@ impl Machines {
             path.to_owned(),
         ));
         *machine.supervisor.lock().unwrap() = Some(task);
-        Ok((state, record.plan))
+        if ended.is_some() {
+            machine.quit_after_end();
+        }
+        Adopted::Up(state, usable)
+    }
+
+    /// Tries again to take over lost VM `vm`, until it is taken over, has
+    /// exited, or is no longer lost.
+    async fn retry_lost(self: Arc<Self>, who: Who, path: PathBuf) {
+        let vm = who.name.clone();
+        loop {
+            sleep(LOST_RETRY).await;
+            if *self.closing.borrow() {
+                return;
+            }
+            let still_lost = matches!(self.slots.lock().unwrap().get(&who.id), Some(Slot::Lost(_)));
+            if !still_lost {
+                return;
+            }
+            let (_, adopted) = self.adopt(&who, &path).await;
+            match adopted {
+                Adopted::Up(state, _) => {
+                    self.log
+                        .info(Some(&vm), format!("重新连上了，恢复正常管理（{state:?}）"));
+                    self.rebalance();
+                    return;
+                }
+                Adopted::Gone => {
+                    self.forget_lost(&who.id).await;
+                    return;
+                }
+                Adopted::Lost(..) => {}
+            }
+        }
+    }
+
+    /// Ends lost VM `vm` by its process identity, as a forced stop: only
+    /// when the record says which process it is, and only that process.
+    /// What it held is given back once it is confirmed dead.
+    pub async fn force_stop_lost(&self, id: &VmId) -> Result<Stopped, MachineError> {
+        let lost = match self.slots.lock().unwrap().get(id) {
+            Some(Slot::Lost(l)) => l.clone(),
+            _ => return Err(MachineError::NotLost(id.to_string())),
+        };
+        let vm = lost.name.as_str();
+        let Some((qemu, helpers)) = &lost.procs else {
+            return Err(MachineError::Unidentified(lost.why.clone()));
+        };
+        self.log.warn(Some(vm), "强制结束失联的虚拟机");
+        for p in std::iter::once(qemu).chain(helpers) {
+            if p.alive() {
+                let _ = killpg(Pid::from_raw(p.pid), Signal::SIGKILL);
+            }
+        }
+        let deadline = Instant::now() + QUIT_GRACE * 2;
+        while qemu.alive() || helpers.iter().any(RecordedProc::alive) {
+            if Instant::now() > deadline {
+                return Err(MachineError::Unkillable(qemu.pid));
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        for w in restore_all(&lost.grants) {
+            self.log.warn(Some(vm), w);
+        }
+        let _ = fs::remove_file(&lost.record);
+        self.forget_lost(id).await;
+        Ok(Stopped::Forced)
+    }
+
+    /// A lost VM has exited: gives back its host changes and marks it
+    /// stopped.
+    async fn forget_lost(&self, id: &VmId) {
+        let lost = match self.slots.lock().unwrap().get(id) {
+            Some(Slot::Lost(l)) => l.clone(),
+            _ => return,
+        };
+        self.release_host(&lost.name, &lost.journal).await;
+        self.slots.lock().unwrap().remove(id);
+        self.announce(&lost.name, State::Stopped);
+        self.rebalance();
     }
 
     /// Lets go of every VM without stopping it, as when kilnd exits: their
@@ -199,7 +563,7 @@ impl Machines {
             .drain()
             .filter_map(|(_, s)| match s {
                 Slot::Up(m) => Some(m),
-                Slot::Starting(_) => None,
+                Slot::Starting { .. } | Slot::Lost(_) => None,
             })
             .collect();
         for m in machines {
@@ -212,7 +576,10 @@ impl Machines {
 
     /// Shuts every VM down at once, as when the host shuts down: presses
     /// each power button and stops what is still running after `grace`.
-    pub async fn shutdown_all(&self, grace: Duration) -> Vec<(String, Result<Stopped, String>)> {
+    pub async fn shutdown_all(
+        &self,
+        grace: Duration,
+    ) -> Vec<(String, Result<Stopped, MachineError>)> {
         let machines: Vec<Arc<Machine>> = self
             .slots
             .lock()
@@ -220,7 +587,7 @@ impl Machines {
             .values()
             .filter_map(|s| match s {
                 Slot::Up(m) => Some(m.clone()),
-                Slot::Starting(_) => None,
+                Slot::Starting { .. } | Slot::Lost(_) => None,
             })
             .collect();
         let mut tasks = tokio::task::JoinSet::new();
@@ -236,11 +603,6 @@ impl Machines {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
-}
-
-/// Where a VM's record goes: next to its QMP socket.
-pub(super) fn record_path(plan: &Plan) -> PathBuf {
-    run_dir_of(&qmp_socket(plan).expect("checked by startable")).join(RECORD)
 }
 
 /// A record is only trusted when kilnd's own user owns it and its
@@ -262,14 +624,20 @@ fn trusted(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn write_record(
-    path: &Path,
-    plan: &Plan,
-    spec: Option<&VmSpec>,
-    qemu: &Proc,
-    helpers: &[Proc],
-    grants: &[Grant],
-) -> Result<(), String> {
+/// What a start leaves to record.
+pub(super) struct Started<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) vm_id: &'a VmId,
+    pub(super) spec: Option<&'a VmSpec>,
+    pub(super) qemu: &'a Proc,
+    pub(super) helpers: &'a [Proc],
+    pub(super) argv: Vec<String>,
+    pub(super) sockets: Sockets,
+    pub(super) grants: &'a [Grant],
+    pub(super) qemu_log: &'a Path,
+}
+
+pub(super) fn write_record(path: &Path, s: Started<'_>) -> Result<(), String> {
     let proc_of = |p: &Proc| {
         p.pid()
             .and_then(|pid| RecordedProc::of(&p.name, pid))
@@ -277,11 +645,21 @@ pub(super) fn write_record(
     };
     let record = Record {
         version: RECORD_VERSION,
-        qemu: proc_of(qemu)?,
-        helpers: helpers.iter().map(proc_of).collect::<Result<_, _>>()?,
-        plan: plan.clone(),
-        spec: spec.cloned(),
-        grants: grants.to_vec(),
+        vm: s.plan.vm.clone(),
+        vm_id: s.vm_id.clone(),
+        qemu: proc_of(s.qemu)?,
+        helpers: s.helpers.iter().map(proc_of).collect::<Result<_, _>>()?,
+        argv: s.argv,
+        sockets: s.sockets,
+        plan: serde_json::to_value(s.plan).map_err(|e| e.to_string())?,
+        spec: s
+            .spec
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| e.to_string())?,
+        grants: s.grants.to_vec(),
+        qemu_log: Some(s.qemu_log.to_owned()),
+        rest: serde_json::Map::new(),
     };
     store_record(path, &record)
 }
@@ -291,8 +669,11 @@ pub(super) fn update_record(path: &Path, plan: &Plan, spec: Option<&VmSpec>) -> 
     let text = fs::read(path).map_err(|e| format!("{}：{e}", path.display()))?;
     let mut record: Record =
         serde_json::from_slice(&text).map_err(|e| format!("{}：{e}", path.display()))?;
-    record.plan = plan.clone();
-    record.spec = spec.cloned();
+    record.plan = serde_json::to_value(plan).map_err(|e| e.to_string())?;
+    record.spec = spec
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     store_record(path, &record)
 }
 

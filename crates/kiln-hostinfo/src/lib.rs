@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 mod firmware;
+mod image;
 mod pci_ids;
 mod status;
 
 pub use firmware::{FirmwareDescriptor, FirmwareInterface};
+pub use image::{Backing, DiskImage, ImageProblem, MAX_LAYERS, probe_images, read_image};
 pub use status::{HostStatus, probe_status};
 
 /// What Kiln knows about the host.
@@ -46,6 +48,10 @@ pub struct HostInfo {
     /// The host's bridge interfaces, by name.
     #[serde(default)]
     pub bridges: Vec<HostBridge>,
+    /// The disk images a plan is about, with the layers below them; only
+    /// filled in when planning ([`probe_images`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<DiskImage>,
     /// Pieces that could not be read, for diagnostics.
     pub problems: Vec<String>,
 }
@@ -64,6 +70,11 @@ pub struct HostBridge {
 }
 
 impl HostInfo {
+    /// The probed image at `path`.
+    pub fn image(&self, path: &str) -> Option<&DiskImage> {
+        self.images.iter().find(|i| i.path == path)
+    }
+
     /// Whether `/etc/qemu/bridge.conf` lets `qemu-bridge-helper` attach to
     /// `bridge`: some `allow` matches and no `deny` does, as the helper
     /// decides.
@@ -87,6 +98,15 @@ pub fn bridge_acl(root: &Path) -> (Vec<String>, Vec<String>, Vec<String>) {
     };
     let (allow, deny) = p.bridge_acl();
     (allow, deny, p.problems)
+}
+
+/// The USB devices plugged in now (under `root`).
+pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
+    Prober {
+        root: root.to_path_buf(),
+        problems: Vec::new(),
+    }
+    .usb()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -336,6 +356,7 @@ pub fn probe(root: &Path) -> HostInfo {
         bridge_allow: Vec::new(),
         bridge_deny: Vec::new(),
         bridges: p.bridges(),
+        images: Vec::new(),
         problems: Vec::new(),
     };
     let (allow, deny) = p.bridge_acl();
@@ -359,6 +380,17 @@ pub fn probe(root: &Path) -> HostInfo {
 }
 
 /// Parses the kernel's CPU list notation, `0-3,8`.
+/// Whether the host knows time zone `tz` (a tz database name such as
+/// `Asia/Shanghai`): `<root>/usr/share/zoneinfo/<tz>` is a file. Names that
+/// could leave the directory are never found.
+pub fn has_timezone(root: &Path, tz: &str) -> bool {
+    let safe = !tz.is_empty()
+        && Path::new(tz)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    safe && root.join("usr/share/zoneinfo").join(tz).is_file()
+}
+
 pub fn parse_cpulist(s: &str) -> Option<Vec<u32>> {
     let mut out = Vec::new();
     for part in s.trim().split(',').filter(|p| !p.is_empty()) {

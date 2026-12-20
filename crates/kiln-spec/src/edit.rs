@@ -69,6 +69,19 @@ pub fn ensure_seed(text: &str, seed: Seed) -> Result<Option<String>, SpecError> 
     Ok(Some(doc.to_string()))
 }
 
+/// Writes `id` into a file that has none, with the other top-level keys,
+/// comments and layout kept; `None` when it has one already.
+pub fn ensure_id(text: &str, id: &crate::VmId) -> Result<Option<String>, SpecError> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| SpecError::one("", e.to_string().trim_end()))?;
+    if doc.contains_key("id") {
+        return Ok(None);
+    }
+    doc.insert("id", toml_edit::value(id.to_string()));
+    Ok(Some(doc.to_string()))
+}
+
 /// One step in a path through a configuration file: a key, or a position
 /// in an array (`[[disk]]` sections included).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]

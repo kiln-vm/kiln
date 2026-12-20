@@ -78,13 +78,13 @@ mod tests {
     #[test]
     fn parses_and_checks() {
         let m = Manifest::parse(
-            "name = \"asset-tag\"\nversion = \"1.0.0\"\nplan_version = 1\nentry = \"asset-tag\"\n",
+            "name = \"asset-tag\"\nversion = \"1.0.0\"\nplan_version = 2\nentry = \"asset-tag\"\n",
         )
         .unwrap();
         assert_eq!(m.timeout_ms, DEFAULT_TIMEOUT_MS);
         for (text, expect) in [
             (
-                "name = \"A\"\nversion = \"1\"\nplan_version = 1\nentry = \"x\"",
+                "name = \"A\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"",
                 "插件名",
             ),
             (
@@ -92,19 +92,19 @@ mod tests {
                 "v9",
             ),
             (
-                "name = \"a\"\nversion = \"1\"\nplan_version = 1\nentry = \"../x\"",
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"../x\"",
                 "相对路径",
             ),
             (
-                "name = \"a\"\nversion = \"1\"\nplan_version = 1\nentry = \"/bin/sh\"",
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"/bin/sh\"",
                 "相对路径",
             ),
             (
-                "name = \"a\"\nversion = \"1\"\nplan_version = 1\nentry = \"x\"\ntimeout_ms = 0",
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"\ntimeout_ms = 0",
                 "timeout_ms",
             ),
             (
-                "name = \"a\"\nversion = \"1\"\nplan_version = 1\nentry = \"x\"\nnet = true",
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"\nnet = true",
                 "格式错误",
             ),
         ] {

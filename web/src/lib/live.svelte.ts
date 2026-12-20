@@ -146,4 +146,5 @@ export const STATE_LABEL: Record<VmState, string> = {
   paused: '已暂停',
   shutting_down: '关机中',
   stopping: '停止中',
+  lost: '失联',
 };

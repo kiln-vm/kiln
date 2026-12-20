@@ -9,31 +9,59 @@ use kiln_api::{CreatedDisk, DiskStorage, NewDisk};
 use kiln_spec::MemSize;
 
 use crate::daemon::Daemon;
+use crate::tool::ToolError;
 
 /// The largest image Kiln makes: 64 TiB.
 const MAX_MIB: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug)]
+/// Why a disk image was not made.
+#[derive(Debug, thiserror::Error)]
 pub enum DiskError {
-    /// The request does not describe an image Kiln makes.
-    Bad(String),
+    #[error("路径要写完整，从 / 开始")]
+    NotAbsolute,
+    #[error("路径里不能有 ..")]
+    ParentDir,
+    #[error("文件名要以 .qcow2 结尾")]
+    NotQcow2,
+    #[error("磁盘大小写错了：{0}")]
+    BadSize(kiln_spec::SizeError),
+    #[error("磁盘大小要在 1M 到 64T 之间")]
+    SizeOutOfRange,
     /// Something is at that path already.
-    Exists(String),
-    /// qemu-img or the file system failed.
-    Failed(String),
+    #[error("{} 已经存在，Kiln 不会覆盖它", .0.display())]
+    Exists(PathBuf),
+    /// A directory other than the default one that does not exist.
+    #[error("目录 {} 不存在；Kiln 只会自动建默认目录", .0.display())]
+    NoDirectory(PathBuf),
+    #[error("建不了目录 {}：{error}", .dir.display())]
+    MakeDirectory { dir: PathBuf, error: std::io::Error },
+    #[error(transparent)]
+    QemuImg(#[from] ToolError),
+    #[error("改不了权限：{0}")]
+    Permissions(std::io::Error),
 }
 
-impl std::fmt::Display for DiskError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl DiskError {
+    /// Whether the request itself is wrong, rather than the host.
+    pub fn is_bad_request(&self) -> bool {
         match self {
-            DiskError::Bad(m) | DiskError::Exists(m) | DiskError::Failed(m) => f.write_str(m),
+            DiskError::NotAbsolute
+            | DiskError::ParentDir
+            | DiskError::NotQcow2
+            | DiskError::BadSize(_)
+            | DiskError::SizeOutOfRange
+            | DiskError::NoDirectory(_) => true,
+            DiskError::Exists(_)
+            | DiskError::MakeDirectory { .. }
+            | DiskError::QemuImg(_)
+            | DiskError::Permissions(_) => false,
         }
     }
 }
 
 /// `<state_dir>/disks`.
 pub fn default_dir(d: &Daemon) -> PathBuf {
-    PathBuf::from(&d.plan.state_dir).join("disks")
+    d.state_dir().join("disks")
 }
 
 /// The default directory and the free space where it is (or would be).
@@ -61,39 +89,31 @@ pub fn storage(d: &Daemon) -> DiskStorage {
 fn check(d: &Daemon, req: &NewDisk) -> Result<(PathBuf, u64), DiskError> {
     let path = PathBuf::from(req.path.trim());
     if !path.is_absolute() {
-        return Err(DiskError::Bad("路径要写完整，从 / 开始".into()));
+        return Err(DiskError::NotAbsolute);
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(DiskError::Bad("路径里不能有 ..".into()));
+        return Err(DiskError::ParentDir);
     }
     if path.extension().and_then(|e| e.to_str()) != Some("qcow2") {
-        return Err(DiskError::Bad("文件名要以 .qcow2 结尾".into()));
+        return Err(DiskError::NotQcow2);
     }
-    let size: MemSize = req
-        .size
-        .parse()
-        .map_err(|e: String| DiskError::Bad(e.replace("内存大小", "磁盘大小")))?;
+    let size: MemSize = req.size.parse().map_err(DiskError::BadSize)?;
     let mib = size.mib();
     if mib == 0 || mib > MAX_MIB {
-        return Err(DiskError::Bad("磁盘大小要在 1M 到 64T 之间".into()));
+        return Err(DiskError::SizeOutOfRange);
     }
     if std::fs::symlink_metadata(&path).is_ok() {
-        return Err(DiskError::Exists(format!(
-            "{} 已经存在，Kiln 不会覆盖它",
-            path.display()
-        )));
+        return Err(DiskError::Exists(path));
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| DiskError::Bad("路径不对".into()))?;
+    // An absolute path that ends in a file name has a parent.
+    let parent = path.parent().unwrap_or(Path::new("/"));
     if parent == default_dir(d) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| DiskError::Failed(format!("建不了目录 {}：{e}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|error| DiskError::MakeDirectory {
+            dir: parent.to_path_buf(),
+            error,
+        })?;
     } else if !parent.is_dir() {
-        return Err(DiskError::Bad(format!(
-            "目录 {} 不存在；Kiln 只会自动建默认目录",
-            parent.display()
-        )));
+        return Err(DiskError::NoDirectory(parent.to_path_buf()));
     }
     Ok((path, mib))
 }
@@ -102,35 +122,25 @@ fn check(d: &Daemon, req: &NewDisk) -> Result<(PathBuf, u64), DiskError> {
 /// owner only, since it will hold the guest's data.
 pub async fn create(d: &Daemon, req: &NewDisk) -> Result<CreatedDisk, DiskError> {
     let (path, mib) = check(d, req)?;
-    let out = tokio::process::Command::new(&d.qemu_img)
-        .args(["create", "-q", "-f", "qcow2"])
-        .arg(&path)
-        .arg(format!("{mib}M"))
-        .kill_on_drop(true)
-        .output();
-    let failed = |m: String| {
-        // Leave nothing half-made behind.
-        let _ = std::fs::remove_file(&path);
-        DiskError::Failed(m)
-    };
-    match tokio::time::timeout(Duration::from_secs(60), out).await {
-        Ok(Ok(o)) if o.status.success() => {}
-        Ok(Ok(o)) => {
-            return Err(failed(format!(
-                "qemu-img 失败：{}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            )));
+    let size = format!("{mib}M");
+    let args: [&std::ffi::OsStr; 6] = [
+        "create".as_ref(),
+        "-q".as_ref(),
+        "-f".as_ref(),
+        "qcow2".as_ref(),
+        path.as_os_str(),
+        size.as_ref(),
+    ];
+    if let Err(e) = crate::tool::run(&d.qemu_img, args, Duration::from_secs(60)).await {
+        // Leave nothing half-made behind; qemu-img that never ran made
+        // nothing.
+        if !matches!(e, ToolError::Unrunnable { .. }) {
+            let _ = std::fs::remove_file(&path);
         }
-        Ok(Err(e)) => {
-            return Err(DiskError::Failed(format!(
-                "运行不了 {}：{e}",
-                d.qemu_img.display()
-            )));
-        }
-        Err(_) => return Err(failed("qemu-img 60 秒内没有完成".into())),
+        return Err(e.into());
     }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| DiskError::Failed(format!("改不了权限：{e}")))?;
+        .map_err(DiskError::Permissions)?;
     Ok(CreatedDisk {
         path: path.display().to_string(),
         size_mib: mib,

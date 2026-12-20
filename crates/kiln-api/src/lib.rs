@@ -10,6 +10,9 @@ pub use kiln_plan::{HostAdvice, Level, Plan};
 pub use kiln_spec::{Issue, KeyPart, TextEdit, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
+mod error;
+pub use error::{ApiError, ErrorCode};
+
 /// Version segment of every daemon route (`/v1/...`).
 pub const API_VERSION: &str = "v1";
 
@@ -63,33 +66,6 @@ pub enum AuthReason {
     Group,
 }
 
-/// Body of every error response, from the daemon and the gateway alike.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ApiError {
-    /// Stable, machine-readable code such as `forbidden` or `not_found`.
-    pub code: String,
-    /// Human-readable explanation.
-    pub message: String,
-    /// Problems in a submitted configuration, field by field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub issues: Vec<Issue>,
-}
-
-impl ApiError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            issues: Vec::new(),
-        }
-    }
-
-    pub fn with_issues(mut self, issues: Vec<Issue>) -> Self {
-        self.issues = issues;
-        self
-    }
-}
-
 /// One VM configuration file, as listed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VmSummary {
@@ -121,6 +97,10 @@ pub enum VmState {
     ShuttingDown,
     /// QEMU is exiting.
     Stopping,
+    /// kilnd found a record of it running but cannot manage it (the record
+    /// is unreadable, or QEMU does not answer). It may still run: it does
+    /// not start, and what it holds stays held.
+    Lost,
 }
 
 /// A change of state; also what `GET /v1/events` sends.
@@ -199,6 +179,60 @@ pub struct VmStatus {
     /// How long QEMU has been running, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uptime_secs: Option<u64>,
+    /// How its last run ended, when it has ended since the VM got its
+    /// storage directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_exit: Option<ExitInfo>,
+}
+
+/// How a run of a VM ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExitInfo {
+    /// When kilnd saw it end, in milliseconds since the epoch.
+    pub time: u64,
+    pub reason: ExitReason,
+    /// QEMU's exit status, when kilnd started it itself (`exit status: 1`,
+    /// `signal: 9 (SIGKILL)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The last lines of QEMU's log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_tail: Vec<String>,
+}
+
+/// Why a run ended, from QEMU's `SHUTDOWN` and `GUEST_PANICKED` events,
+/// what was asked of kilnd, and QEMU's exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    /// The guest powered off by itself.
+    GuestShutdown,
+    /// Shut down on request (`shutdown`, the power button, host shutdown).
+    UserShutdown,
+    /// Stopped on request without the guest (`stop`).
+    Forced,
+    /// The guest reported a panic (needs a `pvpanic` device and its
+    /// driver in the guest).
+    GuestCrashed,
+    /// QEMU exited by itself with an error or a signal.
+    QemuFailed,
+    /// Something outside Kiln ended QEMU with a signal it handles
+    /// (SIGTERM, SIGINT, SIGHUP): QEMU said so (`SHUTDOWN` with
+    /// `host-signal`). Meant, so not a crash.
+    ExternalStop,
+    /// Nothing said why: a QEMU taken over from an earlier kilnd that
+    /// exited without an event.
+    Unknown,
+}
+
+impl ExitReason {
+    /// Whether nobody meant it to end: what `on_crash` is for.
+    pub fn is_crash(self) -> bool {
+        matches!(
+            self,
+            ExitReason::GuestCrashed | ExitReason::QemuFailed | ExitReason::Unknown
+        )
+    }
 }
 
 /// Changes to a running VM (`POST /v1/vms/{name}/adjust`).
@@ -280,6 +314,26 @@ pub struct VmDocument {
     /// Why it is not valid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<Issue>,
+}
+
+/// One run of a VM whose process logs are kept (the newest ten).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LogRun {
+    /// When the run started, in milliseconds since the Unix epoch; names
+    /// the run in `GET /v1/vms/{name}/logs/{run}/{process}`.
+    pub run: u64,
+    /// The processes that logged: `qemu`, `swtpm`, …
+    pub processes: Vec<String>,
+}
+
+/// The end of one process log of a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LogText {
+    pub run: u64,
+    pub process: String,
+    pub text: String,
+    /// Whether the log is longer than what is given (its last 256 KiB).
+    pub truncated: bool,
 }
 
 /// An earlier version of a VM's configuration, kept when a save replaced

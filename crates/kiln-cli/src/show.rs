@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use kiln_hostinfo::HostInfo;
-use kiln_plan::{HostChange, Level, Plan, Prepare};
+use kiln_plan::{HostChange, Level, Plan, Resource};
 
 /// Quotes one shell word when needed.
 fn quote(s: &str) -> String {
@@ -190,7 +190,7 @@ pub fn plan(p: &Plan) -> String {
     let _ = writeln!(o, "plan for {}: {state}\n", p.vm);
 
     let _ = writeln!(o, "qemu");
-    let _ = writeln!(o, "  {}\n", command_line(&p.qemu.argv, " \\\n    "));
+    let _ = writeln!(o, "  {}\n", command_line(&p.command_line(), " \\\n    "));
     let from_plugins: Vec<_> = p
         .qemu
         .args
@@ -269,28 +269,19 @@ pub fn plan(p: &Plan) -> String {
         }
     }
 
-    if !p.prepare.is_empty() || !p.helpers.is_empty() {
-        let _ = writeln!(o, "\nbefore start");
-        for s in &p.prepare {
-            let line = match s {
-                Prepare::Dir { path, mode, qemu } => {
-                    format!(
-                        "create {path} ({mode}{})",
-                        if *qemu {
-                            ", owned by the QEMU user"
-                        } else {
-                            ""
-                        }
-                    )
-                }
-                Prepare::CopyIfMissing { from, to } => {
-                    format!("copy {from} → {to} unless it exists")
-                }
-            };
-            let _ = writeln!(o, "  {line}");
+    if !p.resources.is_empty() {
+        let _ = writeln!(o, "\nresources (@{{id}} above)");
+        for r in &p.resources {
+            let _ = writeln!(o, "  {:<24} {}", r.id(), resource(r));
         }
+    }
+    if !p.helpers.is_empty() {
+        let _ = writeln!(o, "\nbefore QEMU");
         for h in &p.helpers {
-            let _ = writeln!(o, "  run {}: {}", h.name, command_line(&h.argv, " "));
+            let argv: Vec<String> = std::iter::once(h.binary.clone())
+                .chain(h.args.iter().map(ToString::to_string))
+                .collect();
+            let _ = writeln!(o, "  run {}: {}", h.name, command_line(&argv, " "));
         }
     }
 
@@ -420,6 +411,44 @@ pub fn bench(r: &kiln_api::BenchResult) -> String {
         out.push('\n');
     }
     out
+}
+
+/// What kilnd delivers for a resource, in a line.
+fn resource(r: &Resource) -> String {
+    match r {
+        Resource::Image {
+            path,
+            format,
+            writable,
+            backing,
+            ..
+        } => format!(
+            "image {path} ({}, {}){}",
+            format.driver(),
+            if *writable { "read-write" } else { "read-only" },
+            backing
+                .as_deref()
+                .map(|b| format!(" on {b}"))
+                .unwrap_or_default()
+        ),
+        Resource::File { path, .. } => format!("file {path} (copied for QEMU)"),
+        Resource::Tap {
+            bridge: Some(b), ..
+        } => format!("new tap on bridge {b}"),
+        Resource::Tap { ifname, .. } => {
+            format!("tap {}", ifname.as_deref().unwrap_or_default())
+        }
+        Resource::VfioGroup { group, .. } => format!("/dev/vfio/{group}"),
+        Resource::UsbDevice {
+            vendor, product, ..
+        } => format!("USB device {vendor}:{product}"),
+        Resource::Socket { .. } => "socket in the VM's run directory".into(),
+        Resource::StateFile { name, template, .. } => match template {
+            Some(t) => format!("state file {name} (from {t} the first time)"),
+            None => format!("state file {name}"),
+        },
+        Resource::StateDir { name, .. } => format!("state directory {name}/ (QEMU's user)"),
+    }
 }
 
 #[cfg(test)]

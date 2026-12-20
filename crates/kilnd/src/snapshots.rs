@@ -1,42 +1,54 @@
 //! Snapshots of stopped VMs. A snapshot is a qcow2 internal snapshot,
-//! named `kiln-<id>`, on every writable disk, plus a copy of the VM's
-//! firmware state directory (UEFI variables, TPM). Its record lives in
-//! `<state_dir>/snapshots/<vm>/<id>/`. The VM is kept from starting while
+//! named `kiln-<id>`, on every writable disk, plus a copy of the guest's
+//! state (UEFI variables, TPM). Its record lives in the VM's storage
+//! directory, under `snapshots/<id>/`. The VM is kept from starting while
 //! a snapshot is taken, rolled back or deleted.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kiln_api::Snapshot;
+use kiln_plan::GUEST_STATE;
 use kiln_spec::{DiskFormat, DiskMedia, VmSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::Daemon;
+use crate::tool::ToolError;
 
 /// qemu-img may rewrite a large image's tables.
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// Labels longer than this are cut.
 const MAX_LABEL: usize = 80;
 
-#[derive(Debug)]
+/// Why a snapshot operation failed.
+#[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
+    #[error("没有这个快照")]
     NotFound,
-    /// The VM is running, starting, or held by another snapshot operation.
+    /// The VM runs, starts, or another snapshot operation holds it.
+    #[error("虚拟机 {0} 没有停止，或者正在做别的快照操作；快照只能在关机时拍、回滚和删除")]
     Busy(String),
-    /// A disk Kiln cannot snapshot (raw image, block device).
-    Unsupported(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for SnapshotError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SnapshotError::NotFound => f.write_str("没有这个快照"),
-            SnapshotError::Busy(m) | SnapshotError::Unsupported(m) | SnapshotError::Failed(m) => {
-                f.write_str(m)
-            }
-        }
-    }
+    /// Writable disks that are not qcow2 images.
+    #[error("只有 qcow2 镜像能拍快照，这些磁盘不是：{}", .0.join("、"))]
+    NotQcow2(Vec<String>),
+    #[error("这台虚拟机没有可写的磁盘，没什么可拍")]
+    NoWritableDisk,
+    #[error(transparent)]
+    QemuImg(#[from] ToolError),
+    #[error("读不懂 qemu-img 的输出：{0}")]
+    QemuImgOutput(serde_json::Error),
+    #[error("保存固件状态失败：{0}")]
+    SaveState(std::io::Error),
+    /// The image lost the snapshot; nothing was rolled back.
+    #[error("{0} 里已经没有这个快照，没有回滚任何东西")]
+    MissingIn(String),
+    #[error("磁盘已回滚，但固件状态没能恢复（保留了原来的）：{0}")]
+    RestoreState(std::io::Error),
+    #[error("删不掉记录：{0}")]
+    RemoveRecord(std::io::Error),
+    /// The VM's configuration could not give its ID.
+    #[error(transparent)]
+    Config(crate::vms::StoreError),
 }
 
 /// What is kept in `meta.json`.
@@ -49,12 +61,79 @@ struct Meta {
     disks: Vec<String>,
 }
 
-fn root(d: &Daemon, vm: &str) -> PathBuf {
-    PathBuf::from(&d.plan.state_dir).join("snapshots").join(vm)
+/// VM `vm`'s storage directory.
+fn vm_dir(d: &Daemon, vm: &str) -> Result<PathBuf, SnapshotError> {
+    let id = crate::vms::id_of(d, vm).map_err(SnapshotError::Config)?;
+    Ok(d.machines.layout().vm_state(&id))
 }
 
-fn vm_state(d: &Daemon, vm: &str) -> PathBuf {
-    PathBuf::from(&d.plan.state_dir).join("vms").join(vm)
+fn root(d: &Daemon, vm: &str) -> Result<PathBuf, SnapshotError> {
+    Ok(vm_dir(d, vm)?.join("snapshots"))
+}
+
+/// Copies the guest's state (UEFI variables, TPM) from storage directory
+/// `vm` into `to`.
+fn save_state(vm: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for name in GUEST_STATE {
+        let from = vm.join(name);
+        match std::fs::symlink_metadata(&from) {
+            Ok(m) if m.is_dir() => copy_dir(&from, &to.join(name))?,
+            Ok(m) if m.is_file() => {
+                std::fs::copy(&from, to.join(name))?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Puts the guest's state saved in `from` back into storage directory
+/// `vm`: all of it, or, on an error, none of it.
+fn restore_state(from: &Path, vm: &Path) -> std::io::Result<()> {
+    let aside = |name: &str| vm.join(format!("{name}.before-revert"));
+    let remove = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        Ok(_) => std::fs::remove_file(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    let mut moved = Vec::new();
+    let result = (|| {
+        for name in GUEST_STATE {
+            remove(&aside(name))?;
+            if std::fs::symlink_metadata(vm.join(name)).is_ok() {
+                std::fs::rename(vm.join(name), aside(name))?;
+                moved.push(name);
+            }
+            let saved = from.join(name);
+            if saved.is_dir() {
+                copy_dir(&saved, &vm.join(name))?;
+            } else if saved.is_file() {
+                std::fs::copy(&saved, vm.join(name))?;
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            for name in moved {
+                let _ = remove(&aside(name));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            for name in GUEST_STATE {
+                let _ = remove(&vm.join(name));
+            }
+            for name in moved {
+                let _ = std::fs::rename(aside(name), vm.join(name));
+            }
+            Err(e)
+        }
+    }
 }
 
 fn tag(id: &str) -> String {
@@ -78,43 +157,23 @@ fn disks(spec: &VmSpec) -> Result<Vec<String>, SnapshotError> {
         }
     }
     if !other.is_empty() {
-        return Err(SnapshotError::Unsupported(format!(
-            "只有 qcow2 镜像能拍快照，这些磁盘不是：{}",
-            other.join("、")
-        )));
+        return Err(SnapshotError::NotQcow2(other));
     }
     if out.is_empty() {
-        return Err(SnapshotError::Unsupported(
-            "这台虚拟机没有可写的磁盘，没什么可拍".into(),
-        ));
+        return Err(SnapshotError::NoWritableDisk);
     }
     Ok(out)
 }
 
 async fn qemu_img(d: &Daemon, args: &[&str]) -> Result<String, SnapshotError> {
-    let out = tokio::process::Command::new(&d.qemu_img)
-        .args(args)
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(TIMEOUT, out).await {
-        Ok(Ok(o)) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-        Ok(Ok(o)) => Err(SnapshotError::Failed(format!(
-            "qemu-img 失败：{}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))),
-        Ok(Err(e)) => Err(SnapshotError::Failed(format!(
-            "运行不了 {}：{e}",
-            d.qemu_img.display()
-        ))),
-        Err(_) => Err(SnapshotError::Failed("qemu-img 10 分钟内没有完成".into())),
-    }
+    let out = crate::tool::run(&d.qemu_img, args, TIMEOUT).await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The internal snapshot names in an image.
 async fn tags_in(d: &Daemon, image: &str) -> Result<Vec<String>, SnapshotError> {
     let json = qemu_img(d, &["info", "--output=json", image]).await?;
-    let v: serde_json::Value = serde_json::from_str(&json)
-        .map_err(|e| SnapshotError::Failed(format!("读不懂 qemu-img 的输出：{e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(SnapshotError::QemuImgOutput)?;
     Ok(v["snapshots"]
         .as_array()
         .map(|a| {
@@ -130,11 +189,10 @@ fn read_meta(dir: &Path) -> Option<Meta> {
 }
 
 fn hold<'a>(d: &'a Daemon, vm: &str) -> Result<crate::machines::HeldOff<'a>, SnapshotError> {
-    d.machines.hold_stopped(vm).ok_or_else(|| {
-        SnapshotError::Busy(format!(
-            "虚拟机 {vm} 没有停止，或者正在做别的快照操作；快照只能在关机时拍、回滚和删除"
-        ))
-    })
+    let id = crate::vms::id_of(d, vm).map_err(SnapshotError::Config)?;
+    d.machines
+        .hold_stopped(&id)
+        .ok_or_else(|| SnapshotError::Busy(vm.to_string()))
 }
 
 /// Copies directory `from` into `to` (which must not exist), files only.
@@ -168,7 +226,7 @@ fn to_api(meta: Meta, missing: Vec<String>) -> Snapshot {
 
 /// The VM's snapshots, newest first.
 pub async fn list(d: &Daemon, vm: &str) -> Result<Vec<Snapshot>, SnapshotError> {
-    let mut metas: Vec<Meta> = match std::fs::read_dir(root(d, vm)) {
+    let mut metas: Vec<Meta> = match std::fs::read_dir(root(d, vm)?) {
         Ok(rd) => rd.filter_map(|e| read_meta(&e.ok()?.path())).collect(),
         Err(_) => Vec::new(),
     };
@@ -201,7 +259,8 @@ pub async fn take(
     let images = disks(spec)?;
     let _held = hold(d, vm)?;
     let mut created = crate::vms::now_ms();
-    let base = root(d, vm);
+    let vm_dir = vm_dir(d, vm)?;
+    let base = vm_dir.join("snapshots");
     while base.join(created.to_string()).exists() {
         created += 1;
     }
@@ -228,7 +287,7 @@ pub async fn take(
         }
         done.push(image);
     }
-    let kept = copy_dir(&vm_state(d, vm), &dir.join("state")).and_then(|()| {
+    let kept = save_state(&vm_dir, &dir.join("state")).and_then(|()| {
         let meta = Meta {
             id: id.clone(),
             label: label.clone(),
@@ -242,7 +301,7 @@ pub async fn take(
     if let Err(e) = kept {
         undo(&done).await;
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(SnapshotError::Failed(format!("保存固件状态失败：{e}")));
+        return Err(SnapshotError::SaveState(e));
     }
     Ok(Snapshot {
         id,
@@ -256,47 +315,26 @@ pub async fn take(
 /// Puts the disks and firmware state back as they were in snapshot `id`.
 /// Everything written since is lost; the snapshot itself stays.
 pub async fn revert(d: &Daemon, vm: &str, id: &str) -> Result<Snapshot, SnapshotError> {
-    let dir = root(d, vm).join(id);
+    let vm_dir = vm_dir(d, vm)?;
+    let dir = vm_dir.join("snapshots").join(id);
     let meta = read_meta(&dir).ok_or(SnapshotError::NotFound)?;
     let _held = hold(d, vm)?;
     // Check every image first, so a rollback is not left half done.
     for image in &meta.disks {
         if !tags_in(d, image).await?.contains(&tag(id)) {
-            return Err(SnapshotError::Failed(format!(
-                "{image} 里已经没有这个快照，没有回滚任何东西"
-            )));
+            return Err(SnapshotError::MissingIn(image.clone()));
         }
     }
     for image in &meta.disks {
         qemu_img(d, &["snapshot", "-a", &tag(id), image]).await?;
     }
-    let state = vm_state(d, vm);
-    let old = state.with_extension("before-revert");
-    let _ = std::fs::remove_dir_all(&old);
-    let swapped = (|| {
-        if state.exists() {
-            std::fs::rename(&state, &old)?;
-        }
-        copy_dir(&dir.join("state"), &state)
-    })();
-    match swapped {
-        Ok(()) => {
-            let _ = std::fs::remove_dir_all(&old);
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&state);
-            let _ = std::fs::rename(&old, &state);
-            return Err(SnapshotError::Failed(format!(
-                "磁盘已回滚，但固件状态没能恢复（保留了原来的）：{e}"
-            )));
-        }
-    }
+    restore_state(&dir.join("state"), &vm_dir).map_err(SnapshotError::RestoreState)?;
     Ok(to_api(meta, Vec::new()))
 }
 
 /// Deletes snapshot `id` from the images and its record.
 pub async fn delete(d: &Daemon, vm: &str, id: &str) -> Result<(), SnapshotError> {
-    let dir = root(d, vm).join(id);
+    let dir = root(d, vm)?.join(id);
     let meta = read_meta(&dir).ok_or(SnapshotError::NotFound)?;
     let _held = hold(d, vm)?;
     for image in &meta.disks {
@@ -307,7 +345,7 @@ pub async fn delete(d: &Daemon, vm: &str, id: &str) -> Result<(), SnapshotError>
             qemu_img(d, &["snapshot", "-d", &tag(id), image]).await?;
         }
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| SnapshotError::Failed(format!("删不掉记录：{e}")))
+    std::fs::remove_dir_all(&dir).map_err(SnapshotError::RemoveRecord)
 }
 
 #[cfg(test)]
@@ -331,15 +369,18 @@ mod tests {
         assert!(disks(&s).unwrap_err().to_string().contains("/v/b.raw"));
         assert!(matches!(
             disks(&spec("")),
-            Err(SnapshotError::Unsupported(_))
+            Err(SnapshotError::NoWritableDisk)
         ));
     }
 
     #[tokio::test]
     async fn take_revert_and_delete() {
         let dir = tempfile::tempdir().unwrap();
-        let mut d = Daemon::with_config_dir(dir.path().join("etc"));
-        d.plan.state_dir = dir.path().join("state").display().to_string();
+        let d =
+            Daemon::with_config_dir(dir.path().join("etc")).with_layout(crate::machines::Layout {
+                state: dir.path().join("state"),
+                run: dir.path().join("run"),
+            });
         if !d.qemu_img.exists() {
             eprintln!("skipped: no qemu-img here");
             return;
@@ -349,10 +390,12 @@ mod tests {
         qemu_img(&d, &["create", "-q", "-f", "qcow2", &image_s, "16M"])
             .await
             .unwrap();
-        let state = vm_state(&d, "s");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("OVMF_VARS.fd"), "before").unwrap();
         let s = spec(&format!("[[disk]]\npath = \"{image_s}\"\n"));
+        crate::vms::write(&d, "s", &kiln_spec::to_toml(&s)).unwrap();
+        let state = vm_dir(&d, "s").unwrap();
+        let nvram = state.join(kiln_plan::NVRAM_FILE);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(&nvram, "before").unwrap();
 
         let snap = take(&d, "s", &s, Some("  装好系统  ".into()))
             .await
@@ -387,20 +430,27 @@ mod tests {
             assert!(pattern(true));
             assert!(pattern(false), "the pattern is there before the rollback");
         }
-        std::fs::write(state.join("OVMF_VARS.fd"), "after").unwrap();
-        std::fs::write(state.join("new"), "x").unwrap();
+        std::fs::write(&nvram, "after").unwrap();
+        std::fs::create_dir_all(state.join("logs")).unwrap();
+        std::fs::write(state.join("logs/kept"), "x").unwrap();
+        std::fs::create_dir_all(state.join("tpm")).unwrap();
+        std::fs::write(state.join("tpm/new"), "x").unwrap();
         revert(&d, "s", &snap.id).await.unwrap();
         if have_io {
             assert!(!pattern(false), "the rollback removed what was written");
         }
-        assert_eq!(
-            std::fs::read_to_string(state.join("OVMF_VARS.fd")).unwrap(),
-            "before"
+        assert_eq!(std::fs::read_to_string(&nvram).unwrap(), "before");
+        assert!(!state.join("tpm").exists(), "the TPM was not there then");
+        assert!(
+            state.join("logs/kept").exists(),
+            "only the guest state is put back"
         );
-        assert!(!state.join("new").exists());
 
         // Held off: a second operation at the same time is refused.
-        let held = d.machines.hold_stopped("s").unwrap();
+        let held = d
+            .machines
+            .hold_stopped(&crate::vms::id_of(&d, "s").unwrap())
+            .unwrap();
         assert!(matches!(
             delete(&d, "s", &snap.id).await,
             Err(SnapshotError::Busy(_))

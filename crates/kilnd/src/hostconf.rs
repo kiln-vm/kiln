@@ -2,15 +2,12 @@
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
 
 use kiln_api::HostConfigDocument;
 use kiln_spec::Issue;
 
 use crate::daemon::Daemon;
 use crate::vms::{StoreError, revision};
-
-static WRITES: Mutex<()> = Mutex::new(());
 
 /// What a new host.toml starts as.
 const EMPTY: &str = "schema = 1\n";
@@ -43,7 +40,7 @@ pub fn parse(text: &str) -> (Option<kiln_spec::HostConfig>, Vec<Issue>) {
 /// edit started from.
 pub fn write(d: &Daemon, text: &str, want: Option<&str>) -> Result<HostConfigDocument, StoreError> {
     kiln_spec::parse_host(text).map_err(|e| StoreError::Invalid(e.issues))?;
-    let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = d.config_writes.lock().unwrap_or_else(|e| e.into_inner());
     let path = d.host_config_path();
     let current = match std::fs::read_to_string(&path) {
         Ok(t) => t,

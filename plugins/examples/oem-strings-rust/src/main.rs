@@ -33,7 +33,7 @@ fn run() -> Result<(), String> {
         serde_json::from_str(&text).map_err(|e| format!("输入不是 JSON：{e}"))?;
 
     // 2. 只处理自己认识的计划格式版本。
-    if input["plan_version"] != 1 {
+    if input["plan_version"] != 2 {
         return Err(format!("不支持的计划格式版本：{}", input["plan_version"]));
     }
 

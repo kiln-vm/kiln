@@ -113,7 +113,7 @@ fn plugins_must_be_deterministic() {
     std::fs::create_dir_all(root.join("tests/one")).unwrap();
     std::fs::write(
         root.join("plugin.toml"),
-        "name = \"moody\"\nversion = \"1\"\nplan_version = 1\nentry = \"run\"\n",
+        "name = \"moody\"\nversion = \"1\"\nplan_version = 2\nentry = \"run\"\n",
     )
     .unwrap();
     // Echoes the plan back with a warning that differs on every run.
@@ -167,8 +167,7 @@ fn installed_plugins_run_like_kilnd_runs_them() {
     let arg = plan.arg("smbios-type3").unwrap();
     assert_eq!(arg.source, "kiln+plugin:asset-tag");
     assert!(
-        plan.qemu
-            .argv
+        plan.command_line()
             .iter()
             .any(|a| a.ends_with("asset=LINE3,,PLC-07")),
         "{:?}",
@@ -205,7 +204,7 @@ fn assets_must_stay_inside_the_plugin() {
     std::fs::create_dir_all(root.join("assets/sub")).unwrap();
     std::fs::write(
         root.join("plugin.toml"),
-        "name = \"demo\"\nversion = \"1\"\nplan_version = 1\nentry = \"run\"\n",
+        "name = \"demo\"\nversion = \"1\"\nplan_version = 2\nentry = \"run\"\n",
     )
     .unwrap();
     std::fs::write(root.join("run"), "#!/bin/sh\n").unwrap();

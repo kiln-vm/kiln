@@ -79,10 +79,17 @@ impl Builder<'_> {
                 requires_smm: d.has_feature("requires-smm"),
             }
         };
-        let vars = format!("{}/OVMF_VARS.fd", self.state);
-        self.prepare.push(Prepare::CopyIfMissing {
-            from: chosen.vars.clone(),
-            to: vars.clone(),
+        let code = self.resource(Resource::Image {
+            id: ResourceId::kiln("image:fw-code"),
+            path: chosen.code.clone(),
+            format: ImageFormat::Raw,
+            writable: false,
+            backing: None,
+        });
+        let vars = self.resource(Resource::StateFile {
+            id: ResourceId::kiln("state:fw-vars"),
+            name: crate::NVRAM_FILE.into(),
+            template: Some(chosen.vars.clone()),
         });
         self.arg(
             "blockdev:kiln-fw-code",
@@ -90,7 +97,7 @@ impl Builder<'_> {
             Opts::empty()
                 .kv("driver", "file")
                 .kv("node-name", "kiln-fw-code")
-                .kv("filename", &chosen.code)
+                .kv_ref("filename", code)
                 .kv("read-only", "on"),
         );
         self.arg(
@@ -99,7 +106,7 @@ impl Builder<'_> {
             Opts::empty()
                 .kv("driver", "file")
                 .kv("node-name", "kiln-fw-vars")
-                .kv("filename", vars),
+                .kv_ref("filename", vars),
         );
         if chosen.secure {
             self.arg(
@@ -118,31 +125,37 @@ impl Builder<'_> {
         if !self.spec.tpm.enable.resolve(self.windows) {
             return;
         }
-        let dir = format!("{}/tpm", self.state);
-        let sock = format!("{}/swtpm.sock", self.run);
-        self.prepare.push(Prepare::Dir {
-            path: dir.clone(),
-            mode: "0700".into(),
-            qemu: true,
+        let dir = self.resource(Resource::StateDir {
+            id: ResourceId::kiln("state:tpm"),
+            name: crate::TPM_DIR.into(),
+        });
+        let sock = self.resource(Resource::Socket {
+            id: ResourceId::kiln("socket:swtpm"),
+            uri: false,
         });
         self.helpers.push(Helper {
             name: "swtpm".into(),
-            argv: vec![
-                self.ctx.swtpm_binary.clone(),
-                "socket".into(),
-                "--tpm2".into(),
-                "--tpmstate".into(),
-                format!("dir={dir},mode=0600"),
-                "--ctrl".into(),
-                format!("type=unixio,path={sock},mode=0600"),
-                "--terminate".into(),
+            binary: self.ctx.swtpm_binary.clone(),
+            args: vec![
+                Opts::head("socket"),
+                Opts::head("--tpm2"),
+                Opts::head("--tpmstate"),
+                Opts::empty().kv_ref("dir", dir).kv("mode", "0600"),
+                Opts::head("--ctrl"),
+                Opts::empty()
+                    .kv("type", "unixio")
+                    .kv_ref("path", sock.clone())
+                    .kv("mode", "0600"),
+                Opts::head("--terminate"),
             ],
-            socket: Some(sock.clone()),
+            ready: Some(sock.clone()),
         });
         self.device_kind(
             "chardev",
             "kiln-tpm",
-            Opts::head("socket").kv("id", "kiln-tpm").kv("path", sock),
+            Opts::head("socket")
+                .kv("id", "kiln-tpm")
+                .kv_ref("path", sock),
         );
         self.device_kind(
             "tpmdev",

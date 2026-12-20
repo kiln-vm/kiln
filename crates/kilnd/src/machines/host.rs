@@ -1,8 +1,8 @@
 //! Host changes of running VMs, made through `kiln-exec` with its undo
 //! journal.
 //!
-//! A VM's own changes (its VFIO devices) are journaled under its name and
-//! undone when it stops. The others are merged across the VMs that want
+//! A VM's own changes (its VFIO devices) are journaled under its ID (a VM
+//! kilnd 0.7 started: its name) and undone when it stops. The others are merged across the VMs that want
 //! them and journaled under an owner of their own:
 //! - `_isolate`: host units may use only the CPUs no isolating VM holds;
 //! - `_irqs`: the same for host interrupts;
@@ -48,6 +48,8 @@ impl std::fmt::Debug for HostChanges {
 
 #[derive(Default)]
 struct State {
+    /// The name of each VM, by its key ([`key`]), for what people read.
+    names: BTreeMap<String, String>,
     /// Each VM's own changes.
     own: HashMap<String, Applied>,
     /// Shared owner → VM → the change it asked for.
@@ -55,6 +57,22 @@ struct State {
     /// Shared owner → the merged change in effect (`None`: taken over from
     /// a journal, contents unknown) and its journal.
     applied: BTreeMap<String, (Option<HostChange>, Applied)>,
+    /// Running VMs whose plan is not known (taken over degraded, or lost):
+    /// they may rely on any shared change in effect, so while there are
+    /// any, shared changes are only added, never changed or undone.
+    unknown: BTreeSet<String>,
+}
+
+/// What a VM is known by here: its ID; its name for a plan without one.
+fn key(plan: &Plan) -> String {
+    plan.vm_id
+        .as_ref()
+        .map_or_else(|| plan.vm.clone(), |id| id.to_string())
+}
+
+/// The name of VM `key`, for messages.
+fn name_of<'a>(st: &'a State, key: &'a str) -> &'a str {
+    st.names.get(key).map_or(key, String::as_str)
 }
 
 /// The shared owner of a change; `None` for a VM's own changes.
@@ -71,6 +89,7 @@ fn shared_owner(change: &HostChange) -> Option<String> {
 /// Refuses a plan that wants another value for a KVM parameter than a
 /// running VM set.
 fn clashes(st: &State, plan: &Plan) -> Result<(), AcquireError> {
+    let me = key(plan);
     for entry in &plan.host_changes {
         if let HostChange::KvmParam { name, to, .. } = &entry.change
             && let Some(others) = st.wants.get(&format!("_kvm-{name}"))
@@ -78,8 +97,9 @@ fn clashes(st: &State, plan: &Plan) -> Result<(), AcquireError> {
             for (other, c) in others {
                 if let HostChange::KvmParam { to: theirs, .. } = c
                     && theirs != to
-                    && *other != plan.vm
+                    && *other != me
                 {
+                    let other = name_of(st, other);
                     return Err(AcquireError::Clash(format!(
                         "KVM 参数 {name}：正在运行的虚拟机 {other} 设的是 {theirs}，这台要 {to}；同时运行的虚拟机必须一致"
                     )));
@@ -189,7 +209,7 @@ impl HostChanges {
             .host_changes
             .iter()
             .any(|h| matches!(h.change, HostChange::IsolateHost { .. }));
-        let name = format!("kiln-{}.scope", plan.vm);
+        let name = format!("kiln-{}.scope", key(plan));
         // Already in it (a VM adjusted while it runs).
         if let Some(pid) = pids.first()
             && std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
@@ -214,8 +234,9 @@ impl HostChanges {
     /// Blocking.
     pub fn acquire(&self, plan: &Plan) -> Result<Vec<String>, AcquireError> {
         let mut st = self.state.lock().unwrap();
-        let vm = &plan.vm;
+        let vm = &key(plan);
         clashes(&st, plan)?;
+        st.names.insert(vm.clone(), plan.vm.clone());
         let mut notes = Vec::new();
         let own: Vec<HostChangeEntry> = plan
             .host_changes
@@ -260,7 +281,7 @@ impl HostChanges {
     pub fn update(&self, old: &Plan, new: &Plan) -> Result<Vec<String>, AcquireError> {
         let mut st = self.state.lock().unwrap();
         clashes(&st, new)?;
-        let vm = &new.vm;
+        let vm = &key(new);
         let shared = |p: &Plan| -> BTreeMap<String, HostChange> {
             p.host_changes
                 .iter()
@@ -324,8 +345,8 @@ impl HostChanges {
         let mut out: Vec<kiln_api::HostChangeGroup> = own
             .into_iter()
             .map(|(vm, applied)| kiln_api::HostChangeGroup {
-                owner: vm.clone(),
-                vms: vec![vm.clone()],
+                owner: name_of(&st, vm).to_string(),
+                vms: vec![name_of(&st, vm).to_string()],
                 steps: applied.journal().steps().iter().map(step_view).collect(),
             })
             .collect();
@@ -335,7 +356,7 @@ impl HostChanges {
                 vms: st
                     .wants
                     .get(owner)
-                    .map(|w| w.keys().cloned().collect())
+                    .map(|w| w.keys().map(|k| name_of(&st, k).to_string()).collect())
                     .unwrap_or_default(),
                 steps: applied.journal().steps().iter().map(step_view).collect(),
             });
@@ -343,10 +364,13 @@ impl HostChanges {
         out
     }
 
-    /// Undoes what `vm` needed; returns warnings. Blocking.
+    /// Undoes what the VM journaled under `vm` (its ID, or its name for a
+    /// VM kilnd 0.7 started) needed; returns warnings. Blocking.
     pub fn release(&self, vm: &str) -> Vec<String> {
         let mut st = self.state.lock().unwrap();
-        self.release_locked(&mut st, vm)
+        let warnings = self.release_locked(&mut st, vm);
+        st.names.remove(vm);
+        warnings
     }
 
     fn release_locked(&self, st: &mut State, vm: &str) -> Vec<String> {
@@ -368,16 +392,42 @@ impl HostChanges {
         if let Some(applied) = st.own.remove(vm) {
             warnings.extend(applied.rollback(&self.host).warnings);
         }
+        // The last VM of unknown needs is gone: shared changes follow the
+        // known ones again.
+        if st.unknown.remove(vm) && st.unknown.is_empty() {
+            warnings.extend(self.settle_all(st));
+        }
         warnings
+    }
+
+    fn settle_all(&self, st: &mut State) -> Vec<String> {
+        let owners: BTreeSet<String> = st.applied.keys().chain(st.wants.keys()).cloned().collect();
+        owners
+            .into_iter()
+            .filter_map(|owner| self.settle(st, &owner).err())
+            .collect()
     }
 
     /// Brings the shared change of `owner` in line with who wants it.
     fn settle(&self, st: &mut State, owner: &str) -> Result<Vec<String>, String> {
         let desired = merge(st.wants.get(owner));
-        if let Some((Some(current), _)) = st.applied.get(owner)
-            && Some(current) == desired.as_ref()
-        {
-            return Ok(Vec::new());
+        if let Some((current, _)) = st.applied.get(owner) {
+            if current.is_some() && *current == desired {
+                return Ok(Vec::new());
+            }
+            if !st.unknown.is_empty() {
+                if desired.is_none() {
+                    return Ok(Vec::new());
+                }
+                return Err(format!(
+                    "共享的宿主机设置 {owner} 可能正被状态不明的虚拟机（{}）依赖，现在不能改；它们停止后再试",
+                    st.unknown
+                        .iter()
+                        .map(|k| name_of(st, k))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
         }
         if let Some((_, applied)) = st.applied.remove(owner) {
             for w in applied.rollback(&self.host).warnings {
@@ -402,25 +452,43 @@ impl HostChanges {
 
     /// After a kilnd restart: keeps the changes of the VMs that still run
     /// (`plans`), undoes those of VMs that stopped meanwhile, and makes the
-    /// shared changes match the running VMs again. Blocking.
-    pub fn take_over(&self, plans: &[Plan]) -> Vec<String> {
+    /// shared changes match the running VMs again. The changes of the VMs
+    /// in `unknown` (lost, plan unreadable) are left as they are, and so
+    /// are the shared ones while there are such VMs: what they need is not
+    /// known. Blocking.
+    pub fn take_over(&self, plans: &[Plan], unknown: &[(String, String)]) -> Vec<String> {
         let mut st = self.state.lock().unwrap();
         let mut warnings = Vec::new();
-        let running: BTreeSet<&str> = plans.iter().map(|p| p.vm.as_str()).collect();
-        for plan in plans {
-            match kiln_exec::adopt(&self.host, &self.dir, &plan.vm) {
+        for p in plans {
+            st.names.insert(key(p), p.vm.clone());
+        }
+        for (k, name) in unknown {
+            st.names.insert(k.clone(), name.clone());
+        }
+        let keys: Vec<String> = plans
+            .iter()
+            .map(key)
+            .chain(unknown.iter().map(|(k, _)| k.clone()))
+            .collect();
+        let running: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        // Each VM's own journal, so stopping it undoes what it changed,
+        // also when its plan is not known.
+        for vm in &running {
+            match kiln_exec::adopt(&self.host, &self.dir, vm) {
                 Ok(Some(a)) => {
-                    st.own.insert(plan.vm.clone(), a);
+                    st.own.insert(vm.to_string(), a);
                 }
                 Ok(None) => {}
                 Err(e) => warnings.push(e.to_string()),
             }
+        }
+        for plan in plans {
             for entry in &plan.host_changes {
                 if let Some(owner) = shared_owner(&entry.change) {
                     st.wants
                         .entry(owner)
                         .or_default()
-                        .insert(plan.vm.clone(), entry.change.clone());
+                        .insert(key(plan), entry.change.clone());
                 }
             }
         }
@@ -454,12 +522,18 @@ impl HostChanges {
                 Err(e) => warnings.push(format!("{owner}：{e}")),
             }
         }
-        let owners: BTreeSet<String> = st.applied.keys().chain(st.wants.keys()).cloned().collect();
-        for owner in owners {
-            if let Err(e) = self.settle(&mut st, &owner) {
-                warnings.push(e);
-            }
+        st.unknown = unknown.iter().map(|(k, _)| k.clone()).collect();
+        if !unknown.is_empty() {
+            warnings.push(format!(
+                "这些虚拟机的计划不得而知（{}），共享的宿主机改动在它们停止前只加不减",
+                unknown
+                    .iter()
+                    .map(|(_, n)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
         }
+        warnings.extend(self.settle_all(&mut st));
         warnings
     }
 }

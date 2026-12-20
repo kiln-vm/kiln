@@ -36,8 +36,7 @@ export type Adjusted = {
 
 /** Body of every error response, from the daemon and the gateway alike. */
 export type ApiError = {
-  /** Stable, machine-readable code such as `forbidden` or `not_found`. */
-  code: string;
+  code: ErrorCode;
   /** Problems in a submitted configuration, field by field. */
   issues?: Issue[];
   /** Human-readable explanation. */
@@ -46,7 +45,7 @@ export type ApiError = {
 
 /** One `-flag [value]` pair. */
 export type Arg = {
-  /** `-device`, `-machine`, … */
+  /** `-device`, `-machine`, …; `--device` is read as `-device`. */
   flag: string;
   /**
    * Unique within the plan; what plugins refer to. QEMU device IDs are
@@ -73,7 +72,7 @@ export type Arg = {
  */
 export type ArgEdit = {
   /** Adds a new argument with this flag, e.g. `-device`. */
-  flag?: string | null;
+  flag?: Flag | null;
   id?: string | null;
   remove?: boolean;
   set?: Record<string, string>;
@@ -118,6 +117,19 @@ export type AuditEntry = {
 
 /** Why the daemon accepted a caller. */
 export type AuthReason = 'root' | 'daemon_user' | 'allowed_user' | 'group';
+
+/** The image below a qcow2 image. */
+export type Backing = {
+  /** `qcow2` or `raw` when the header names the format. */
+  format?: string | null;
+  /** As written in the header. */
+  name: string;
+  /**
+   * The file it names, absolute; `None` when it is not a plain path
+   * (`json:…`, a URL).
+   */
+  path?: string | null;
+};
 
 /** Body of `POST /v1/host/bench`: measure how late timers fire on host CPUs. */
 export type BenchRequest = {
@@ -392,6 +404,17 @@ export type DiskCache = 'none' | 'writeback' | 'unsafe';
 
 export type DiskFormat = 'qcow2' | 'raw';
 
+/** One image file as found on the host. */
+export type DiskImage = {
+  backing?: Backing | null;
+  /** As the configuration (or the image above) names it. */
+  path: string;
+  /** Why it could not be read; `missing` when there is no such file. */
+  problem?: ImageProblem | null;
+  /** The header says qcow2. */
+  qcow2: boolean;
+};
+
 export type DiskMedia = 'disk' | 'cdrom';
 
 /** Where new disk images go by default. */
@@ -442,6 +465,27 @@ export type EditedText = {
 
 export type EntryKind = 'dir' | 'file' | 'block' | 'broken' | 'other';
 
+/**
+ * What went wrong, machine-readable. Every code has one HTTP status
+ * ([`ErrorCode::status`]); clients branch on the code, never on the
+ * message.
+ */
+export type ErrorCode = 'bad_request' | 'unsupported_media_type' | 'invalid_body' | 'body_too_large' | 'method_not_allowed' | 'not_found' | 'forbidden' | 'internal' | 'vm_not_found' | 'invalid_config' | 'vm_exists' | 'config_changed' | 'vm_running' | 'io_error' | 'host_config_invalid' | 'save_failed' | 'snapshot_not_found' | 'vm_busy' | 'snapshot_unsupported' | 'snapshot_failed' | 'not_a_directory' | 'unreadable' | 'bad_disk' | 'disk_exists' | 'disk_create_failed' | 'invalid_start_options' | 'already_running' | 'cpu_clash' | 'not_startable' | 'plan_stale' | 'vm_lost' | 'vm_degraded' | 'host_change_clash' | 'start_failed' | 'vm_not_running' | 'qmp_error' | 'restart_needed' | 'adjust_failed' | 'stop_failed' | 'bad_usb_request' | 'usb_not_found' | 'usb_ambiguous' | 'usb_attached' | 'no_usb_controller' | 'usb_failed' | 'upgrade_required' | 'no_display' | 'input_disabled' | 'vnc_unavailable' | 'invalid_bench' | 'bench_running' | 'audit_unreadable' | 'unauthorized' | 'invalid_token' | 'host_missing' | 'host_not_allowed' | 'cross_site' | 'origin_not_allowed' | 'bad_path' | 'bad_name' | 'daemon_unavailable' | 'unknown';
+
+/** How a run of a VM ended. */
+export type ExitInfo = {
+  /** The last lines of QEMU's log. */
+  log_tail?: string[];
+  reason: ExitReason;
+  /**
+   * QEMU's exit status, when kilnd started it itself (`exit status: 1`,
+   * `signal: 9 (SIGKILL)`).
+   */
+  status?: string | null;
+  /** When kilnd saw it end, in milliseconds since the epoch. */
+  time: number;
+};
+
 /** VM exits per second, by reason (KVM's counters). */
 export type ExitRates = {
   /** The guest went idle (HLT). */
@@ -454,6 +498,12 @@ export type ExitRates = {
   mmio: number;
   total: number;
 };
+
+/**
+ * Why a run ended, from QEMU's `SHUTDOWN` and `GUEST_PANICKED` events,
+ * what was asked of kilnd, and QEMU's exit status.
+ */
+export type ExitReason = 'guest_shutdown' | 'user_shutdown' | 'forced' | 'guest_crashed' | 'qemu_failed' | 'external_stop' | 'unknown';
 
 export type Firmware = {
   /** UEFI code image; normally chosen from the host's firmware descriptors. */
@@ -487,6 +537,13 @@ export type FirmwareInterface = 'uefi' | 'bios' | 'other';
 
 export type FirmwareKind = 'uefi' | 'bios';
 
+/**
+ * A QEMU option such as `-device`. QEMU reads `--device` as `-device`,
+ * so both are taken and kept as `-device`: every rule about options sees
+ * what QEMU will.
+ */
+export type Flag = string;
+
 export type Guest = {
   /** Picks defaults that suit the guest: clock, Hyper-V, device models. */
   os?: GuestOs;
@@ -502,13 +559,15 @@ export type Health = {
 export type HealthStatus = 'ok';
 
 export type Helper = {
-  argv: string[];
+  /** Each argument; may refer to resources like QEMU's. */
+  args: string[];
+  binary: string;
   name: string;
   /**
-   * Unix socket the helper creates once it is ready; QEMU starts after
-   * it appears.
+   * The socket resource the helper creates once it is ready; QEMU
+   * starts after it appears.
    */
-  socket?: string | null;
+  ready?: ResourceId | null;
 };
 
 /** Kernel and BIOS settings checked against what VMs need. */
@@ -676,6 +735,11 @@ export type HostInfo = {
    * priority order.
    */
   firmware: FirmwareDescriptor[];
+  /**
+   * The disk images a plan is about, with the layers below them; only
+   * filled in when planning ([`probe_images`]).
+   */
+  images?: DiskImage[];
   iommu: IommuInfo;
   kernel: KernelInfo;
   kvm: KvmInfo;
@@ -779,6 +843,19 @@ export type Identity = {
   uuid?: string | null;
 };
 
+export type ImageFormat = 'raw' | 'qcow2';
+
+export type ImageProblem = {
+  kind: 'missing';
+} | {
+  detail: string;
+  kind: 'unreadable';
+} | {
+  /** The header is qcow2 but not one Kiln can follow. */
+  detail: string;
+  kind: 'bad_header';
+};
+
 export type IommuInfo = {
   /** The kernel has IOMMU groups, so VFIO passthrough is possible. */
   enabled: boolean;
@@ -845,6 +922,26 @@ export type KvmInfo = {
 
 export type Level = 'info' | 'warn' | 'error';
 
+/** What kilnd does with the VM over time. */
+export type Lifecycle = {
+  /** Start it when the host has booted. */
+  autostart?: boolean;
+  /**
+   * After starting it, how long to wait before the next VM, e.g.
+   * `"30s"`.
+   */
+  autostart_delay?: string;
+  /** Lower starts first. */
+  autostart_order?: number;
+  /** What to do when QEMU exits by itself or the guest crashes. */
+  on_crash?: OnCrash;
+  /**
+   * At most this many restarts within the window, e.g. `"3/10m"`; past
+   * it the VM stays stopped and the event log says why.
+   */
+  restart_limit?: string;
+};
+
 /** One locked argument or flag, with why. */
 export type Locked = {
   /** The argument ID (`qmp`) or the flag (`-monitor`). */
@@ -865,6 +962,26 @@ export type LogEntry = {
   time: number;
   /** The VM it is about; none for the host or kilnd itself. */
   vm?: string | null;
+};
+
+/** One run of a VM whose process logs are kept (the newest ten). */
+export type LogRun = {
+  /** The processes that logged: `qemu`, `swtpm`, … */
+  processes: string[];
+  /**
+   * When the run started, in milliseconds since the Unix epoch; names
+   * the run in `GET /v1/vms/{name}/logs/{run}/{process}`.
+   */
+  run: number;
+};
+
+/** The end of one process log of a run. */
+export type LogText = {
+  process: string;
+  run: number;
+  text: string;
+  /** Whether the log is longer than what is given (its last 256 KiB). */
+  truncated: boolean;
 };
 
 export type LogicalCpu = {
@@ -940,6 +1057,9 @@ export type Note = {
   /** `kiln` or `plugin:<name>`. */
   source: string;
 };
+
+/** What to do when QEMU exits without being asked or the guest crashes. */
+export type OnCrash = 'stop' | 'restart';
 
 export type PciDevice = {
   /** `0000:01:00.0` */
@@ -1028,10 +1148,18 @@ export type Plan = {
   plan_version: number;
   /** Plugins still to run, in order. */
   plugins: string[];
-  /** Directories and files to create before starting. */
-  prepare: Prepare[];
   qemu: QemuCommand;
+  /**
+   * What QEMU and the helpers get from the host, by ID; arguments refer
+   * to them as `@{id}`.
+   */
+  resources: Resource[];
   vm: string;
+  /**
+   * The VM's own ID, which names its storage and runs; a configuration
+   * that was never saved has none, and its plan does not start.
+   */
+  vm_id?: VmId | null;
 };
 
 /** A plan plugin to run after Kiln builds the plan. */
@@ -1040,18 +1168,6 @@ export type PluginRef = {
   config?: Record<string, unknown> | null;
   /** Executable name under the plugin directory. */
   name: string;
-};
-
-export type Prepare = {
-  kind: 'dir';
-  mode: string;
-  path: string;
-  /** Owned by the user QEMU and its helpers run as, who write in it. */
-  qemu?: boolean;
-} | {
-  from: string;
-  kind: 'copy_if_missing';
-  to: string;
 };
 
 /** Whether a path runs as QEMU. */
@@ -1065,14 +1181,22 @@ export type QemuCheck = {
 
 export type QemuCommand = {
   args: Arg[];
-  /** `binary` and `args` rendered, ready for exec. */
-  argv: string[];
   binary: string;
+  /** The environment QEMU runs with. */
+  env?: QemuEnv;
+  /** The socket resource of the QMP control channel. */
+  qmp: ResourceId;
+  /** The socket resource of the VNC screen, when there is one. */
+  vnc?: ResourceId | null;
+};
+
+/** QEMU's environment: only what a plan may set. */
+export type QemuEnv = {
   /**
-   * Time zone QEMU runs in (its `TZ`), which a real-time clock that
-   * starts from local time follows; without it, the host's.
+   * Time zone QEMU runs in, which a real-time clock that starts from
+   * local time follows; without it, the host's.
    */
-  timezone?: string | null;
+  TZ?: string | null;
 };
 
 /**
@@ -1115,6 +1239,61 @@ export type ResolvedIdentity = {
   temporary: boolean;
   uuid: string;
 };
+
+export type Resource = {
+  /**
+   * The image below this one (a qcow2 backing file), as probed when
+   * planning; the executor refuses to start when it changed.
+   */
+  backing?: ResourceId | null;
+  format: ImageFormat;
+  id: ResourceId;
+  kind: 'image';
+  path: string;
+  writable: boolean;
+} | {
+  id: ResourceId;
+  kind: 'file';
+  path: string;
+} | {
+  bridge?: string | null;
+  id: ResourceId;
+  ifname?: string | null;
+  kind: 'tap';
+} | {
+  group: number;
+  id: ResourceId;
+  kind: 'vfio_group';
+} | {
+  id: ResourceId;
+  kind: 'usb_device';
+  product: string;
+  vendor: string;
+} | {
+  id: ResourceId;
+  kind: 'socket';
+  /** Written `unix:<path>`, as `-qmp` and `-vnc` take it. */
+  uri?: boolean;
+} | {
+  id: ResourceId;
+  kind: 'state_file';
+  /** File name in the VM's state directory. */
+  name: string;
+  /** Copied when the file does not exist yet. */
+  template?: string | null;
+} | {
+  id: ResourceId;
+  kind: 'state_dir';
+  /** Directory name in the VM's state directory. */
+  name: string;
+};
+
+/**
+ * The ID of a resource: letters, digits and `.`, `_`, `-`, `:`, not
+ * starting with `.`, at most [`ResourceId::MAX_LEN`] bytes. That makes it
+ * one plain file name, which the executor uses as it is.
+ */
+export type ResourceId = string;
 
 export type RtcBase = 'auto' | 'utc' | 'localtime';
 
@@ -1345,6 +1524,13 @@ export type VmDocument = {
   text: string;
 };
 
+/**
+ * Kiln's own ID of a VM: a UUID in lower case. It names the VM's storage
+ * and runs, and stays when the VM is renamed. It has nothing to do with
+ * `identity.uuid`, which the guest sees.
+ */
+export type VmId = string;
+
 export type VmSample = {
   /** VM exits per second, all vCPUs together; none when QEMU cannot say. */
   exits?: ExitRates | null;
@@ -1368,8 +1554,11 @@ export type VmSpec = {
   firmware?: Firmware;
   guest?: Guest;
   hyperv?: HyperV;
+  /** Kiln's own ID of the VM, written in when the file is first saved. */
+  id?: VmId | null;
   identity?: Identity;
   kvm?: Kvm;
+  lifecycle?: Lifecycle;
   memory: Memory;
   /** Name, also the file name: lower-case letters, digits, `-` and `_`. */
   name: string;
@@ -1384,10 +1573,15 @@ export type VmSpec = {
 };
 
 /** A VM's run state as kilnd sees it. */
-export type VmState = 'stopped' | 'starting' | 'running' | 'paused' | 'shutting_down' | 'stopping';
+export type VmState = 'stopped' | 'starting' | 'running' | 'paused' | 'shutting_down' | 'stopping' | 'lost';
 
 /** Answer of `GET /v1/vms/{name}/status` and the power operations. */
 export type VmStatus = {
+  /**
+   * How its last run ended, when it has ended since the VM got its
+   * storage directory.
+   */
+  last_exit?: ExitInfo | null;
   /** QEMU's process ID while it runs. */
   pid?: number | null;
   /** Where its threads run, while it runs. */
@@ -1441,6 +1635,8 @@ export const operations = {
   adjust_vm: { method: 'POST', path: '/v1/vms/{name}/adjust', body: 'application/json' },
   vm_history: { method: 'GET', path: '/v1/vms/{name}/history' },
   vm_history_version: { method: 'GET', path: '/v1/vms/{name}/history/{id}' },
+  list_logs: { method: 'GET', path: '/v1/vms/{name}/logs' },
+  read_log: { method: 'GET', path: '/v1/vms/{name}/logs/{run}/{process}' },
   pause_vm: { method: 'POST', path: '/v1/vms/{name}/pause' },
   vm_plan: { method: 'GET', path: '/v1/vms/{name}/plan' },
   preview_start: { method: 'POST', path: '/v1/vms/{name}/plan', body: 'application/json' },
@@ -1747,6 +1943,23 @@ export interface Operations {
     query: never;
     body: never;
     ok: ConfigVersionText;
+  };
+  /**
+   * The process logs of the VM's recent runs (the newest ten), newest
+   * first.
+   */
+  list_logs: {
+    path: { name: string; };
+    query: never;
+    body: never;
+    ok: LogRun[];
+  };
+  /** The end of one process's log of one run (its last 256 KiB). */
+  read_log: {
+    path: { name: string; run: number; process: string; };
+    query: never;
+    body: never;
+    ok: LogText;
   };
   /** Pauses the guest; its memory stays, it does not run. */
   pause_vm: {

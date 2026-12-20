@@ -1,6 +1,6 @@
 name = "oem-strings-jq"
-version = "1.0.0"
-plan_version = 1
+version = "1.1.0"
+plan_version = 2
 entry = "oem-strings.sh"
 timeout_ms = 2000
 description = "Writes SMBIOS OEM strings (type 11) from the VM config (shell + jq example)"

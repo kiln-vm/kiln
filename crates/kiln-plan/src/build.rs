@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_hostinfo::{CpuVendor, FirmwareDescriptor, FirmwareInterface, HostInfo, PciDevice};
+use kiln_hostinfo::{
+    CpuVendor, DiskImage, FirmwareDescriptor, FirmwareInterface, HostInfo, PciDevice,
+};
 use kiln_spec::*;
 
 use crate::clock::{self, ClockPlan, Source};
@@ -24,6 +26,9 @@ mod machine;
 mod network;
 
 const SPARE_ROOT_PORTS: usize = 2;
+/// The socket resources of the control channel and the screen.
+const QMP: &str = "socket:qmp";
+const VNC: &str = "socket:vnc";
 /// SATA ports on the q35 built-in AHCI controller.
 const SATA_PORTS: usize = 6;
 /// Units kept off the vCPUs' CPUs by `cpu.isolate_host`.
@@ -37,14 +42,12 @@ struct Builder<'a> {
     clock: ClockPlan,
     /// IO threads created for disks.
     iothreads: usize,
-    state: String,
-    run: String,
     notes: Notes,
+    resources: Vec<Resource>,
     head: Vec<Arg>,
     ports: Vec<Arg>,
     devices: Vec<Arg>,
     tail: Vec<Arg>,
-    prepare: Vec<Prepare>,
     helpers: Vec<Helper>,
     host_changes: Vec<HostChangeEntry>,
 }
@@ -57,41 +60,15 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         windows: spec.guest.os == GuestOs::Windows,
         clock: ClockPlan::default(),
         iothreads: 0,
-        state: format!("{}/vms/{}", ctx.state_dir.trim_end_matches('/'), spec.name),
-        run: format!(
-            "{}/vms/{}/qemu",
-            ctx.run_dir.trim_end_matches('/'),
-            spec.name
-        ),
         notes: Notes::default(),
+        resources: Vec::new(),
         head: Vec::new(),
         ports: Vec::new(),
         devices: Vec::new(),
         tail: Vec::new(),
-        prepare: Vec::new(),
         helpers: Vec::new(),
         host_changes: Vec::new(),
     };
-    // QEMU may pass through the state directory to its own `tpm/` but not
-    // look inside; kilnd opens the other files there for it.
-    b.prepare.push(Prepare::Dir {
-        path: b.state.clone(),
-        mode: "0711".into(),
-        qemu: false,
-    });
-    // kilnd keeps its own files (logs, the runtime record) in the VM's run
-    // directory; QEMU creates its sockets in `qemu/` inside, the only place
-    // there it may write.
-    b.prepare.push(Prepare::Dir {
-        path: b.run.trim_end_matches("/qemu").to_string(),
-        mode: "0711".into(),
-        qemu: false,
-    });
-    b.prepare.push(Prepare::Dir {
-        path: b.run.clone(),
-        mode: "0700".into(),
-        qemu: true,
-    });
 
     b.check_host();
     b.check_ids();
@@ -130,15 +107,19 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
     let mut plan = Plan {
         plan_version: PLAN_VERSION,
         vm: spec.name.clone(),
+        vm_id: spec.id.clone(),
         ok: true,
+        resources: b.resources,
         qemu: QemuCommand {
             binary,
             args,
-            timezone: b.clock.timezone.clone(),
-            argv: Vec::new(),
+            env: QemuEnv {
+                tz: b.clock.timezone.clone(),
+            },
+            qmp: ResourceId::kiln(QMP),
+            vnc: (spec.display.kind == DisplayKind::Vnc).then(|| ResourceId::kiln(VNC)),
         },
         helpers: b.helpers,
-        prepare: b.prepare,
         host_changes: b.host_changes,
         placement,
         identity,

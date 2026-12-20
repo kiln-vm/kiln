@@ -389,6 +389,29 @@ impl Client {
         .await
     }
 
+    /// The runs whose process logs a VM keeps, newest first.
+    pub async fn logs(&self, name: &str) -> Result<Vec<kiln_api::LogRun>, Error> {
+        self.get_json(&format!("/v1/vms/{}/logs", checked(name)?))
+            .await
+    }
+
+    /// The end of one process's log of one run.
+    pub async fn process_log(
+        &self,
+        name: &str,
+        run: u64,
+        process: &str,
+    ) -> Result<kiln_api::LogText, Error> {
+        if !process
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+        {
+            return Err(Error::InvalidName(process.to_string()));
+        }
+        self.get_json(&format!("/v1/vms/{}/logs/{run}/{process}", checked(name)?))
+            .await
+    }
+
     /// A VM's snapshots, newest first.
     pub async fn snapshots(&self, name: &str) -> Result<Vec<kiln_api::Snapshot>, Error> {
         self.get_json(&format!("/v1/vms/{}/snapshots", checked(name)?))

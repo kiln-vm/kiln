@@ -1,7 +1,12 @@
 //! The plan engine: a VM configuration plus host facts become a plan — the
-//! QEMU command line, helper processes, files to prepare, host changes with
-//! their current values, and vCPU placement — together with notes on
-//! anything wrong or worth knowing.
+//! host resources QEMU needs, the QEMU command line that refers to them,
+//! helper processes, host changes with their current values, and vCPU
+//! placement — together with notes on anything wrong or worth knowing.
+//!
+//! A plan holds no path of kilnd's own: where the VM's sockets and state
+//! live is the executor's business. The command line names resources
+//! (`@{id}`, see [`qemu`]); the executor delivers each one and renders the
+//! final argv.
 //!
 //! [`plan`] is a pure function: no I/O, no clock, no randomness, no root.
 //! The same inputs always give the same plan, which is what the snapshot
@@ -27,14 +32,25 @@ pub use advice::{HostAdvice, advise};
 pub use edits::{SOURCE_CONFIG, SOURCE_ONCE, apply_arg_edits, skip_plugins};
 pub use placement::{PinMode, Placement, host_reserved};
 pub use plugin::{
-    FORBIDDEN_FLAGS, PATH_FLAGS, PATH_KEYS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput,
-    SchemaSide, merge_plugin_output, plugin_json_schema,
+    FORBIDDEN_FLAGS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput, SchemaSide,
+    merge_plugin_output, plugin_json_schema,
 };
+pub use resources::{ImageFormat, InvalidResourceId, Resource, ResourceId};
+
+mod resources;
 
 /// Version of the plan format. Changes within a version only add optional
-/// fields; anything incompatible becomes version 2.
-pub const PLAN_VERSION: u32 = 1;
-pub use qemu::{Arg, Opts};
+/// fields; anything incompatible becomes the next version.
+pub const PLAN_VERSION: u32 = 2;
+pub use qemu::{Arg, BadReference, OptValue, Opts, RenderError};
+
+/// The UEFI variables in a VM's storage directory.
+pub const NVRAM_FILE: &str = "nvram.fd";
+/// The TPM state in a VM's storage directory.
+pub const TPM_DIR: &str = "tpm";
+/// What the guest keeps in its VM's storage directory besides its disks;
+/// a snapshot copies these.
+pub const GUEST_STATE: [&str; 2] = [NVRAM_FILE, TPM_DIR];
 
 /// Daemon-side settings the plan depends on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -42,10 +58,6 @@ pub struct PlanContext {
     /// Default QEMU executable.
     pub qemu_binary: String,
     pub swtpm_binary: String,
-    /// Persistent state root; each VM gets `<state_dir>/vms/<name>`.
-    pub state_dir: String,
-    /// Runtime root for sockets; each VM gets `<run_dir>/vms/<name>`.
-    pub run_dir: String,
     /// Host-wide settings from `host.toml`.
     #[serde(default)]
     #[schema(value_type = Object)]
@@ -66,8 +78,6 @@ impl Default for PlanContext {
         PlanContext {
             qemu_binary: "/usr/bin/qemu-system-x86_64".into(),
             swtpm_binary: "/usr/bin/swtpm".into(),
-            state_dir: "/var/lib/kiln".into(),
-            run_dir: "/run/kiln".into(),
             host_config: kiln_spec::HostConfig::default(),
             held: BTreeMap::new(),
             current: None,
@@ -82,13 +92,18 @@ pub struct Plan {
     /// Format version, see [`PLAN_VERSION`].
     pub plan_version: u32,
     pub vm: String,
+    /// The VM's own ID, which names its storage and runs; a configuration
+    /// that was never saved has none, and its plan does not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_id: Option<kiln_spec::VmId>,
     /// No error notes: the plan can be applied.
     pub ok: bool,
+    /// What QEMU and the helpers get from the host, by ID; arguments refer
+    /// to them as `@{id}`.
+    pub resources: Vec<Resource>,
     pub qemu: QemuCommand,
     /// Helper processes started before QEMU, e.g. swtpm.
     pub helpers: Vec<Helper>,
-    /// Directories and files to create before starting.
-    pub prepare: Vec<Prepare>,
     /// Host changes, each undone in reverse order when the VM stops.
     pub host_changes: Vec<HostChangeEntry>,
     pub placement: Placement,
@@ -103,39 +118,53 @@ pub struct Plan {
 pub struct QemuCommand {
     pub binary: String,
     pub args: Vec<Arg>,
-    /// Time zone QEMU runs in (its `TZ`), which a real-time clock that
-    /// starts from local time follows; without it, the host's.
+    /// The environment QEMU runs with.
+    #[serde(default, skip_serializing_if = "QemuEnv::is_empty")]
+    pub env: QemuEnv,
+    /// The socket resource of the QMP control channel.
+    pub qmp: ResourceId,
+    /// The socket resource of the VNC screen, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timezone: Option<String>,
-    /// `binary` and `args` rendered, ready for exec.
-    pub argv: Vec<String>,
+    pub vnc: Option<ResourceId>,
+}
+
+/// QEMU's environment: only what a plan may set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QemuEnv {
+    /// Time zone QEMU runs in, which a real-time clock that starts from
+    /// local time follows; without it, the host's.
+    #[serde(rename = "TZ", default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<String>,
+}
+
+impl QemuEnv {
+    pub fn is_empty(&self) -> bool {
+        self.tz.is_none()
+    }
+
+    /// As name–value pairs for exec.
+    pub fn vars(&self) -> Vec<(&'static str, &str)> {
+        self.tz
+            .as_deref()
+            .map(|tz| ("TZ", tz))
+            .into_iter()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Helper {
     pub name: String,
-    pub argv: Vec<String>,
-    /// Unix socket the helper creates once it is ready; QEMU starts after
-    /// it appears.
+    pub binary: String,
+    /// Each argument; may refer to resources like QEMU's.
+    #[schema(value_type = Vec<String>)]
+    pub args: Vec<Opts>,
+    /// The socket resource the helper creates once it is ready; QEMU
+    /// starts after it appears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub socket: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Prepare {
-    /// Create the directory (and parents) with this mode if missing.
-    Dir {
-        path: String,
-        mode: String,
-        /// Owned by the user QEMU and its helpers run as, who write in it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        qemu: bool,
-    },
-    /// Copy `from` to `to` unless `to` already exists, e.g. a UEFI
-    /// variable store from its template.
-    CopyIfMissing { from: String, to: String },
+    pub ready: Option<ResourceId>,
 }
 
 /// One host change with its identity in the plan.
@@ -256,10 +285,43 @@ pub fn plan(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
 }
 
 impl Plan {
-    /// Recomputes `ok` and `qemu.argv` after the args or notes changed.
+    /// Rechecks the resources and recomputes `ok` after the args, resources
+    /// or notes changed.
     pub(crate) fn refresh(&mut self) {
+        self.notes.retain(|n| n.code != "plan.resource");
+        for message in resources::problems(self) {
+            self.notes.push(Note {
+                level: Level::Error,
+                code: "plan.resource".into(),
+                message,
+                source: "kiln".into(),
+            });
+        }
         self.ok = !self.notes.iter().any(|n| n.level == Level::Error);
-        self.qemu.argv = qemu::render(&self.qemu.binary, &self.qemu.args);
+    }
+
+    /// The QEMU command line as planned, references written `@{id}`; for
+    /// showing. The executor renders the real one.
+    pub fn command_line(&self) -> Vec<String> {
+        let mut argv = vec![self.qemu.binary.clone()];
+        for a in &self.qemu.args {
+            argv.push(a.flag.to_string());
+            if let Some(v) = &a.value {
+                argv.push(v.to_string());
+            }
+        }
+        argv
+    }
+
+    pub fn resource(&self, id: &str) -> Option<&Resource> {
+        self.resources.iter().find(|r| r.id() == id)
+    }
+
+    /// What is wrong with the plan's resources and references: IDs that
+    /// are not unique or not valid, references to nothing, control sockets
+    /// that are not sockets, backing images that do not exist.
+    pub fn resource_problems(&self) -> Vec<String> {
+        resources::problems(self)
     }
 
     /// Adds an error note, so the plan cannot be started.

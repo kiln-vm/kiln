@@ -2,12 +2,12 @@
 //! `/api/v1/vms/{name}/vnc`, carried to kilnd's raw VNC stream. kilnd
 //! decides what passes; this end only moves bytes.
 
+use kiln_api::ErrorCode;
 use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -21,7 +21,7 @@ pub async fn vnc(
     ws: WebSocketUpgrade,
 ) -> Response {
     if !kiln_api::valid_vm_name(&name) {
-        return json_error(StatusCode::BAD_REQUEST, "bad_name", "not a VM name");
+        return json_error(ErrorCode::BadName, "not a VM name");
     }
     let control = query
         .get("control")
@@ -42,7 +42,7 @@ pub async fn vnc(
             return (status, Json(body)).into_response();
         }
         Err(e) => {
-            return json_error(StatusCode::BAD_GATEWAY, "daemon_unavailable", e.to_string());
+            return json_error(ErrorCode::DaemonUnavailable, e.to_string());
         }
     };
     ws.protocols(["binary"])

@@ -37,7 +37,7 @@ def main():
     data = json.load(sys.stdin)
 
     # 2. 只处理自己认识的计划格式版本。
-    if data["plan_version"] != 1:
+    if data["plan_version"] != 2:
         fail(f"不支持的计划格式版本：{data['plan_version']}")
 
     # 3. 读取并检查配置。没写 config 时它是 null，这里当作空表。

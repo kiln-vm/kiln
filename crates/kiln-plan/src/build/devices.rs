@@ -83,6 +83,12 @@ impl Builder<'_> {
                         if let Some(g) = dev.iommu_group
                             && checked_groups.insert(g)
                         {
+                            // One resource per group: its device file is
+                            // what QEMU's user gets.
+                            self.resource(Resource::VfioGroup {
+                                id: ResourceId::kiln(format!("vfio:group{g}")),
+                                group: g,
+                            });
                             let missing: Vec<&str> = self
                                 .host
                                 .pci
@@ -123,7 +129,14 @@ impl Builder<'_> {
                 if multi && guest_fn == 0 {
                     o = o.kv("multifunction", "on");
                 }
-                self.device(&id, o.kv_opt("romfile", rom.clone()));
+                if let Some(rom) = rom {
+                    let file = self.resource(Resource::File {
+                        id: ResourceId::kiln(format!("file:rom-{addr}")),
+                        path: rom.clone(),
+                    });
+                    o = o.kv_ref("romfile", file);
+                }
+                self.device(&id, o);
             }
         }
     }
@@ -188,6 +201,11 @@ impl Builder<'_> {
                     format!("{id} 和 {other} 都指定了端口 {port}"),
                 );
             }
+            self.resource(Resource::UsbDevice {
+                id: ResourceId::kiln(format!("usb:{id}")),
+                vendor: vendor.clone(),
+                product: product.clone(),
+            });
             let o = Opts::head("usb-host")
                 .kv("id", &id)
                 .kv("bus", "kiln-xhci.0")
@@ -237,8 +255,11 @@ impl Builder<'_> {
             o = o.kv("xres", w).kv("yres", h);
         }
         self.device("kiln-vga", o.kv("bus", "pcie.0").kv("addr", "0x1"));
-        let sock = format!("unix:{}/vnc.sock", self.run);
+        let sock = self.resource(Resource::Socket {
+            id: ResourceId::kiln(VNC),
+            uri: true,
+        });
         self.tail
-            .push(Arg::new("vnc", "-vnc", Some(Opts::head(sock))));
+            .push(Arg::new("vnc", "-vnc", Some(Opts::head_ref(sock))));
     }
 }

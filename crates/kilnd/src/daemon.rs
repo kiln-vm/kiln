@@ -1,7 +1,9 @@
 //! Daemon settings shared by the request handlers.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use kiln_plan::PlanContext;
 use kiln_plugin::{DEFAULT_PLUGINS_DIR, Runner, Sandbox};
@@ -30,6 +32,53 @@ pub struct Daemon {
     pub audit: Arc<crate::audit::Audit>,
     /// Held while `kiln bench` measures, so only one runs at a time.
     pub bench: Arc<tokio::sync::Mutex<()>>,
+    /// `host.toml` as last read.
+    pub host_config_cache: HostConfigCache,
+    /// Held while a configuration file (a VM's, `host.toml`) is written.
+    pub config_writes: Arc<Mutex<()>>,
+    /// First line of `<qemu> --version`, per binary and its modification
+    /// time; only answers that came.
+    pub qemu_versions: Arc<Mutex<HashMap<(PathBuf, SystemTime), String>>>,
+}
+
+type HostConfigResult = Result<kiln_spec::HostConfig, HostConfigError>;
+
+/// `host.toml` as last read, with the file's identity then; shared by every
+/// copy of the settings.
+#[derive(Debug, Clone, Default)]
+pub struct HostConfigCache(Arc<Mutex<Option<(FileStamp, HostConfigResult)>>>);
+
+/// Why `host.toml` gives no settings.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum HostConfigError {
+    #[error("无法读取 {}：{error}", .path.display())]
+    Unreadable { path: PathBuf, error: String },
+    #[error("host.toml 有错误：{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("；"))]
+    Invalid(Vec<kiln_spec::Issue>),
+}
+
+/// What tells two versions of a file apart without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    /// `None` when there is no file.
+    fn of(path: &Path) -> std::io::Result<Option<FileStamp>> {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(path) {
+            Ok(m) => Ok(Some(FileStamp {
+                modified: m.modified().ok(),
+                len: m.len(),
+                inode: m.ino(),
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Default for Daemon {
@@ -45,6 +94,9 @@ impl Default for Daemon {
             stats: Arc::default(),
             audit: Arc::default(),
             bench: Arc::default(),
+            host_config_cache: HostConfigCache::default(),
+            config_writes: Arc::default(),
+            qemu_versions: Arc::default(),
         }
     }
 }
@@ -52,15 +104,35 @@ impl Default for Daemon {
 impl Daemon {
     /// Settings rooted in `config_dir`, otherwise defaults.
     /// The state directory (history, UEFI variables) is `state/` inside
-    /// it; tests that start VMs set their own.
+    /// it; tests that start VMs set their own layout.
     pub fn with_config_dir(config_dir: impl Into<PathBuf>) -> Self {
         let config_dir: PathBuf = config_dir.into();
-        let mut d = Daemon {
+        Daemon {
             config_dir: config_dir.clone(),
             ..Daemon::default()
-        };
-        d.plan.state_dir = config_dir.join("state").display().to_string();
-        d
+        }
+        .with_layout(crate::machines::Layout {
+            state: config_dir.join("state"),
+            ..Default::default()
+        })
+    }
+
+    /// Keeps VMs' files in `layout`, with a fresh set of machines whose
+    /// host changes are journaled there.
+    pub fn with_layout(mut self, layout: crate::machines::Layout) -> Self {
+        self.machines = Arc::new(
+            Machines::with_host_changes(crate::machines::HostChanges::new(
+                kiln_exec::Host::system(),
+                layout.state.join("journal"),
+            ))
+            .with_layout(layout),
+        );
+        self
+    }
+
+    /// Where VMs' files are kept across reboots.
+    pub fn state_dir(&self) -> &Path {
+        &self.machines.layout().state
     }
 
     pub fn vms_dir(&self) -> PathBuf {
@@ -77,8 +149,28 @@ impl Daemon {
     }
 
     /// `host.toml` in the config directory; defaults when it is missing.
-    pub fn host_config(&self) -> Result<kiln_spec::HostConfig, String> {
-        read_host_config(&self.config_dir)
+    /// Read again only when the file changed.
+    pub fn host_config(&self) -> Result<kiln_spec::HostConfig, HostConfigError> {
+        let path = self.host_config_path();
+        let stamp = match FileStamp::of(&path) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(kiln_spec::HostConfig::default()),
+            Err(e) => {
+                return Err(HostConfigError::Unreadable {
+                    path,
+                    error: e.to_string(),
+                });
+            }
+        };
+        let mut cache = self.host_config_cache.0.lock().unwrap();
+        if let Some((s, r)) = cache.as_ref()
+            && *s == stamp
+        {
+            return r.clone();
+        }
+        let read = read_host_config(&self.config_dir);
+        *cache = Some((stamp, read.clone()));
+        read
     }
 
     /// The QEMU a VM runs when its configuration names none: host.toml's,
@@ -104,11 +196,14 @@ impl Daemon {
 }
 
 /// `host.toml` in `config_dir`; defaults when it is missing.
-pub fn read_host_config(config_dir: &Path) -> Result<kiln_spec::HostConfig, String> {
+pub fn read_host_config(config_dir: &Path) -> Result<kiln_spec::HostConfig, HostConfigError> {
     let path = config_dir.join("host.toml");
     match std::fs::read_to_string(&path) {
-        Ok(text) => kiln_spec::parse_host(&text).map_err(|e| e.to_string()),
+        Ok(text) => kiln_spec::parse_host(&text).map_err(|e| HostConfigError::Invalid(e.issues)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(kiln_spec::HostConfig::default()),
-        Err(e) => Err(format!("无法读取 {}：{e}", path.display())),
+        Err(e) => Err(HostConfigError::Unreadable {
+            path,
+            error: e.to_string(),
+        }),
     }
 }

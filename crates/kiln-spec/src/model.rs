@@ -23,6 +23,9 @@ pub struct VmSpec {
     pub schema: u32,
     /// Name, also the file name: lower-case letters, digits, `-` and `_`.
     pub name: String,
+    /// Kiln's own ID of the VM, written in when the file is first saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::VmId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default)]
@@ -55,6 +58,8 @@ pub struct VmSpec {
     pub kvm: Kvm,
     #[serde(default)]
     pub identity: Identity,
+    #[serde(default)]
+    pub lifecycle: crate::Lifecycle,
     #[serde(default, rename = "plugin", skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginRef>,
     #[serde(default)]
@@ -755,7 +760,7 @@ pub struct ArgEdit {
     pub id: Option<String>,
     /// Adds a new argument with this flag, e.g. `-device`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flag: Option<String>,
+    pub flag: Option<crate::Flag>,
     /// The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,

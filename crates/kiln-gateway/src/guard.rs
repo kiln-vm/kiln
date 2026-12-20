@@ -5,10 +5,11 @@
 //! - State-changing requests that rely on the cookie must carry an `Origin`
 //!   naming the gateway, which stops cross-site request forgery.
 
+use kiln_api::ErrorCode;
 use std::net::SocketAddr;
 
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{Method, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -71,16 +72,11 @@ pub async fn check(State(state): State<AppState>, req: Request, next: Next) -> R
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     match host {
         None => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "host_missing",
-                "the Host header is required",
-            );
+            return json_error(ErrorCode::HostMissing, "the Host header is required");
         }
         Some(h) if !state.hosts.allows_host(h) => {
             return json_error(
-                StatusCode::FORBIDDEN,
-                "host_not_allowed",
+                ErrorCode::HostNotAllowed,
                 format!(
                     "this gateway does not answer to `{h}`; add it with --allow-host if that is intended"
                 ),
@@ -95,11 +91,7 @@ pub async fn check(State(state): State<AppState>, req: Request, next: Next) -> R
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"));
     if api_path && cross_site {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "cross_site",
-            "cross-site requests are not allowed",
-        );
+        return json_error(ErrorCode::CrossSite, "cross-site requests are not allowed");
     }
 
     let unsafe_method = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -112,8 +104,7 @@ pub async fn check(State(state): State<AppState>, req: Request, next: Next) -> R
         let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
         if !origin.is_some_and(|o| state.hosts.allows_origin(o)) {
             return json_error(
-                StatusCode::FORBIDDEN,
-                "origin_not_allowed",
+                ErrorCode::OriginNotAllowed,
                 "missing or foreign Origin header",
             );
         }

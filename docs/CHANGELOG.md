@@ -8,6 +8,48 @@
 
 ---
 
+## [v0.8.0] - 2026-12-20（后端重构：REDESIGN 第 2–4 步，待验收）
+
+后端重构（[REDESIGN.md](REDESIGN.md) 第 2–4 步）：错误改成固定的错误码；计划 v2 用资源描述 QEMU 要的宿主机上的东西，kilnd 不再从参数里猜路径；每台虚拟机有自己的 ID，存储按 ID 存放；kilnd 接管时读不懂的进入降级或失联而不是丢掉；记下每次运行怎么结束的，能开机自启、崩溃后按规则重启；每次运行的日志单独保存。前端只做了能编译所需的最小改动。
+
+### 新增
+- 错误码（第 2 步）：所有错误都是 `{"code","message"}`，`code` 是 kiln-api 里的固定枚举 `ErrorCode`（进 OpenAPI），每个码对应一个固定的 HTTP 状态；网关的错误也一样。客户端只看 `code`，说明文字只给人看。
+- 计划 v2（第 3 步）：`resources` 列出 QEMU 和辅助进程要的宿主机上的东西（`image`、`file`、`tap`、`vfio_group`、`usb_device`、`socket`、`state_file`、`state_dir`），参数里写 `@{资源ID}` 引用；kilnd 按种类交付、渲染出命令行，失败时按相反顺序释放。资源 ID 是字母、数字和 `.` `_` `-` `:`，最长 48 字节。以 `@{` 开头而不是完整引用的值是错误，`@@{` 表示文字 `@{`。
+- qcow2 的底层盘链在生成计划时由宿主机探测读出（`host.images`），每层一个 `image` 资源；启动时链变了返回 409 `plan_stale`。
+- 插件协议 v2（`plan_version = 2`，schema 文件 `api/plugin-input.v2.schema.json`、`api/plugin-output.v2.schema.json`）：插件只能添加 `file` 资源（路径在自己的 `assets/` 里），参数里不能写路径。
+- 虚拟机 ID：配置里的 `id`（UUID），第一次保存或 kilnd 启动时自动写入；不能改，重复时拒绝。
+- `[lifecycle]`：`autostart`、`autostart_order`、`autostart_delay`、`on_crash = "stop" | "restart"`、`restart_limit = "3/10m"`。每台虚拟机的期望状态存在 `desired.json`，用开机 ID 区分宿主机是否重启过：新开机只启动 `autostart` 的；同一次开机里 kilnd 不在时停掉的按崩溃处理。
+- 退出原因：`VmStatus.last_exit`（`ExitInfo`：时间、原因 `guest_shutdown` / `user_shutdown` / `forced` / `external_stop` / `guest_crashed` / `qemu_failed` / `unknown`、QEMU 退出状态、QEMU 日志最后 10 行），存在 `last-exit.json`；`kiln vm status` 显示。
+- 计划固定带 `-action shutdown=pause,panic=pause`：客户机关机或崩溃时 QEMU 只暂停，kilnd 读出原因后再让它退出，kilnd 不在时发生的也能在接管时读出。
+- 每次运行的日志：QEMU 和 swtpm 的日志存在虚拟机存储目录的 `logs/<启动时间>-<进程>.log`，保留最近 10 次。`GET /v1/vms/{name}/logs`、`GET /v1/vms/{name}/logs/{run}/{process}`；命令 `kiln vm logs <名称> [<运行>|latest] [--process qemu]`。
+- 事件日志同时写进 journal（target `kiln::event`）和虚拟机存储目录的 `events.jsonl`（1 MiB 轮转）。
+- 失联（状态 `lost`，409 `vm_lost`）：QEMU 还在而 kilnd 管不了时，占用的核、宿主机改动、交出去的设备都保留，每 10 秒重试 QMP；`stop` 按进程号加启动时间结束它，确认结束后才释放。
+- 降级管理（409 `vm_degraded`）：运行记录里的计划读不懂时，能看状态、关机、停止，不能运行中调整。
+- 外部命令统一带超时（`qemu-img`、`qemu --version`）。
+
+### 修改
+- 存储按 ID：`/var/lib/kiln/vms/<ID>/` 下放 `nvram.fd`（原 `OVMF_VARS.fd`）、`tpm/`、`history/`、`snapshots/`、`logs/`、`events.jsonl`、`desired.json`、`last-exit.json`；运行目录 `/run/kiln/instances/<ID>/`，socket 是 `qemu/<资源 ID>.sock`。kilnd 启动时把旧布局搬过去（运行中的虚拟机等下次启动前再搬）；删除后同名重建不再继承任何东西。
+- 运行记录 `runtime.json` 改为 v2：外层（进程身份、argv、socket、交出去的设备、QEMU 日志位置）只增加字段，计划按原样存。0.7 的 v1 记录照样接管（降级管理）。
+- 内部按虚拟机 ID 区分虚拟机（运行中的虚拟机、占用的核、回滚日志 `journal/<ID>.json`、scope `kiln-<ID>.scope`），名称只在 API 和命令行上翻译。
+- 有降级或失联的虚拟机时，共用的宿主机改动只增加、不改不撤，最后一台停下后再重新计算。
+- 直通设备按 IOMMU 组交给 QEMU：每组一个 `vfio_group` 资源。
+- 禁止的选项（`-qmp`、`-daemonize`、`-action` 等）不论写在插件输出、`[[qemu.arg]]` 还是 `[qemu] extra_args` 都是错误（`qemu.arg_locked`）。QEMU 选项统一成一种写法：`--qmp` 按 `-qmp` 处理，不是选项的写法在读入时就报错。
+- `kilnd.service`：`Restart=on-failure`，在 `network-online.target` 之后启动；安装说明改为 `systemctl enable --now kilnd.service`（开机自启需要它）。
+- `api.rs` 按资源拆成 `api/` 下的模块；host.toml 按修改时间缓存；阻塞的文件操作移出 async。
+
+### 删除
+- 计划里的 `prepare`、`qemu.argv`、`qemu.timezone`（改为 `qemu.env.TZ`）；kilnd 执行时改写参数的 `access.rs`。
+- 插件协议 v1：声明 `plan_version = 1` 的插件不再运行，迁移见 PLUGINS.md §5；`api/plugin-input.v1.schema.json`、`api/plugin-output.v1.schema.json` 换成 v2。
+
+### 修复
+- 接管失败时还原了仍在运行的虚拟机的宿主机改动：现在 QEMU 还在就一律保留，确认进程结束后才释放。
+- 删除后同名重建的虚拟机继承了旧的 UEFI 变量、TPM 状态和快照。
+- 计划显示的命令和 kilnd 实际执行的不一样（执行时改写参数）：现在计划就是要执行的，实际 argv 写进运行记录。
+- kilnd 分不清客户机关机、强制停止和崩溃。
+- `--qmp` 这类两个横杠的写法能绕过禁止选项的检查（QEMU 把它当成 `-qmp`）。
+
+---
+
 ## [v0.7.0] - 2026-12-20（M5 安全加固；M4 第 10–13 步：前端返工、改 QEMU 参数、启动前确认）
 
 QEMU 不再以 root 运行，开了 seccomp 沙箱，kilnd 在 systemd 沙箱里运行，会改东西的请求都记进审计日志；能测宿主机的定时器延迟。网页改用 Carbon，虚拟机页按分组左栏重排；能在启动前确认并直接改 QEMU 命令，只用一次或保存进配置。客户机可以用和宿主机不同的时区。M5 已在 root 下验收；M4 还剩路径选择和第 14 步验收。

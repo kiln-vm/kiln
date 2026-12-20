@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use kiln_hostinfo::{CpuInfo, CpuVendor, HostInfo, KvmInfo, LogicalCpu, MemoryInfo};
 use kiln_plan::{
-    HostChange, HostChangeEntry, Level, Plan, PlanContext, PluginOutput, merge_plugin_output, plan,
+    HostChange, HostChangeEntry, ImageFormat, Level, Plan, PlanContext, PluginOutput, Resource,
+    merge_plugin_output, plan,
 };
 
 fn fixture(rel: &str) -> String {
@@ -89,8 +90,14 @@ fn acpi_tables_are_passed_in_order() {
     }
     let p = plan(&s, &ryzen(), &PlanContext::default());
     assert!(errors(&p).is_empty(), "{:?}", p.notes);
-    assert_eq!(arg(&p, "acpitable0"), "file=/vm/battery.aml");
-    assert_eq!(arg(&p, "acpitable1"), "file=/vm/other.aml");
+    assert_eq!(arg(&p, "acpitable0"), "file=@{file:acpitable0}");
+    assert_eq!(arg(&p, "acpitable1"), "file=@{file:acpitable1}");
+    let path = |id: &str| match p.resource(id) {
+        Some(Resource::File { path, .. }) => path.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(path("file:acpitable0"), "/vm/battery.aml");
+    assert_eq!(path("file:acpitable1"), "/vm/other.aml");
     assert_eq!(p.arg("acpitable0").unwrap().flag, "-acpitable");
 }
 
@@ -240,10 +247,17 @@ fn win11_matches_old_vm_studio() {
     assert!(!cpu.contains("kvm=off") && !cpu.contains("hypervisor=off"));
 
     // Same firmware image, secure boot on, SMM required by that image.
-    assert!(
-        arg(&p, "blockdev:kiln-fw-code")
-            .contains("filename=/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd")
-    );
+    assert!(arg(&p, "blockdev:kiln-fw-code").contains("filename=@{image:fw-code}"));
+    assert!(matches!(
+        p.resource("image:fw-code"),
+        Some(Resource::Image { path, writable: false, .. })
+            if path == "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd"
+    ));
+    assert!(matches!(
+        p.resource("state:fw-vars"),
+        Some(Resource::StateFile { template: Some(t), .. })
+            if t == "/usr/share/edk2/x64/OVMF_VARS.4m.fd"
+    ));
     assert!(p.arg("global:cfi.pflash01.secure").is_some());
     assert!(arg(&p, "machine").starts_with("q35,accel=kvm,smm=on,vmport=off,hpet=off"));
 
@@ -271,10 +285,20 @@ fn win11_matches_old_vm_studio() {
         "cache.direct=on",
         "aio=native",
         "discard=unmap",
-        "filename=/var/lib/libvirt/images/win11/win11.qcow2",
+        "filename=@{image:disk0}",
     ] {
         assert!(file.contains(want), "{want} missing in {file}");
     }
+    assert_eq!(
+        p.resource("image:disk0"),
+        Some(&Resource::Image {
+            id: kiln_plan::ResourceId::new("image:disk0").unwrap(),
+            path: "/var/lib/libvirt/images/win11/win11.qcow2".into(),
+            format: ImageFormat::Qcow2,
+            writable: true,
+            backing: None,
+        })
+    );
     assert!(arg(&p, "disk0").starts_with("nvme,id=disk0,drive=disk0-fmt,serial="));
     assert!(arg(&p, "disk0").ends_with("bootindex=1"));
 
@@ -387,8 +411,9 @@ fn plugin_results_are_diffed_and_tagged() {
         );
         args(v).insert(
             at,
-            serde_json::json!({"id": "table", "flag": "-acpitable", "value": "file=/assets/demo/t.aml", "source": "kiln"}),
+            serde_json::json!({"id": "table", "flag": "-acpitable", "value": "file=@{demo:t}", "source": "kiln"}),
         );
+        v["resources"].as_array_mut().unwrap().push(serde_json::json!({"kind": "file", "id": "demo:t", "path": "/assets/demo/t.aml"}));
         args(v).retain(|a| a["id"] != "kiln-tablet");
         v["host_changes"].as_array_mut().unwrap().push(serde_json::json!({
             "id": "kvm:halt_poll_ns", "source": "kiln",
@@ -405,7 +430,9 @@ fn plugin_results_are_diffed_and_tagged() {
     assert_eq!(out.arg("table").unwrap().source, "plugin:demo");
     let pos = |id: &str| out.qemu.args.iter().position(|a| a.id == id).unwrap();
     assert_eq!(pos("table"), pos("net0") + 1);
-    assert!(out.qemu.argv.contains(&"type=3,asset=A-1".to_string()));
+    assert!(out.command_line().contains(&"type=3,asset=A-1".to_string()));
+    assert_eq!(arg(&out, "table"), "file=@{demo:t}");
+    assert!(matches!(out.resources.last(), Some(Resource::File { id, .. }) if id == "demo:t"));
     assert!(out.arg("kiln-tablet").is_none());
     assert_eq!(out.host_changes.last().unwrap().source, "plugin:demo");
     assert!(
@@ -453,6 +480,19 @@ fn plugin_results_outside_the_rules_are_rejected() {
                 args(v).push(serde_json::json!({"id": "mon", "flag": "-monitor", "value": "stdio", "source": ""}))
             }),
         ),
+        // QEMU reads `--qmp` as `-qmp`, and so does Kiln.
+        (
+            "-qmp",
+            Box::new(|v| {
+                args(v).push(serde_json::json!({"id": "q2", "flag": "--qmp", "value": "tcp:0.0.0.0:4444,server=on", "source": ""}))
+            }),
+        ),
+        (
+            "-action",
+            Box::new(|v| {
+                args(v).push(serde_json::json!({"id": "a2", "flag": "--action", "value": "shutdown=poweroff", "source": ""}))
+            }),
+        ),
         (
             "重复",
             Box::new(|v| {
@@ -460,15 +500,70 @@ fn plugin_results_outside_the_rules_are_rejected() {
             }),
         ),
         (
-            "assets",
+            "文件路径",
             Box::new(|v| {
                 args(v).push(serde_json::json!({"id": "t", "flag": "-acpitable", "value": "file=/etc/shadow", "source": ""}))
             }),
         ),
         (
-            "assets",
+            "文件路径",
             Box::new(|v| {
                 find(v, "kiln-vga")["value"] = "virtio-vga,id=kiln-vga,romfile=/tmp/x.rom".into()
+            }),
+        ),
+        // Relative paths too: a path key holds a reference.
+        (
+            "文件路径",
+            Box::new(|v| {
+                args(v).push(serde_json::json!({"id": "t", "flag": "-acpitable", "value": "file=../../etc/shadow", "source": ""}))
+            }),
+        ),
+        // Only file resources may be referred to: not the disk, not QMP.
+        (
+            "只能引用 file 资源",
+            Box::new(|v| {
+                args(v).push(serde_json::json!({"id": "c", "flag": "-chardev", "value": "socket,id=c,path=@{socket:qmp}", "source": ""}))
+            }),
+        ),
+        (
+            "只能引用 file 资源",
+            Box::new(|v| {
+                args(v).push(serde_json::json!({"id": "b", "flag": "-blockdev", "value": "driver=file,node-name=b,filename=@{image:disk0}", "source": ""}))
+            }),
+        ),
+        (
+            "assets",
+            Box::new(|v| {
+                v["resources"].as_array_mut().unwrap().push(
+                    serde_json::json!({"kind": "file", "id": "demo:x", "path": "/etc/shadow"}),
+                )
+            }),
+        ),
+        (
+            "只能添加 file 资源",
+            Box::new(|v| {
+                v["resources"].as_array_mut().unwrap().push(serde_json::json!({"kind": "image", "id": "x", "path": "/etc/shadow", "format": "raw", "writable": true}))
+            }),
+        ),
+        (
+            "不能修改资源 image:disk0",
+            Box::new(|v| {
+                let r = v["resources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|r| r["id"] == "image:disk0")
+                    .unwrap();
+                r["path"] = "/etc/shadow".into();
+            }),
+        ),
+        (
+            "不能删除资源",
+            Box::new(|v| {
+                v["resources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|r| r["id"] != "state:tpm")
             }),
         ),
         (
@@ -484,13 +579,13 @@ fn plugin_results_outside_the_rules_are_rejected() {
             }),
         ),
         (
-            "assets",
+            "文件路径",
             Box::new(|v| {
                 args(v).push(serde_json::json!({"id": "g", "flag": "-netdev", "value": "user,id=g,guestfwd=tcp:10.0.2.100:1-cmd:/bin/sh", "source": ""}))
             }),
         ),
         (
-            "assets",
+            "文件路径",
             Box::new(|v| {
                 args(v).push(serde_json::json!({"id": "k", "flag": "-kernel", "value": "vmlinuz", "source": ""}))
             }),
@@ -501,22 +596,22 @@ fn plugin_results_outside_the_rules_are_rejected() {
             Box::new(|v| v["identity"]["uuid"] = "00000000-0000-4000-8000-000000000000".into()),
         ),
         (
-            "prepare",
-            Box::new(|v| v["prepare"].as_array_mut().unwrap().clear()),
+            "helpers",
+            Box::new(|v| v["helpers"][0]["binary"] = "/bin/sh".into()),
         ),
         (
-            "helpers",
-            Box::new(|v| v["helpers"][0]["argv"][0] = "/bin/sh".into()),
+            "qemu.qmp",
+            Box::new(|v| v["qemu"]["qmp"] = "socket:vnc".into()),
         ),
         (
             "qemu.binary",
             Box::new(|v| v["qemu"]["binary"] = "/tmp/qemu".into()),
         ),
         (
-            "qemu.timezone",
-            Box::new(|v| v["qemu"]["timezone"] = "../../tmp/x".into()),
+            "qemu.env",
+            Box::new(|v| v["qemu"]["env"]["TZ"] = "../../tmp/x".into()),
         ),
-        ("格式", Box::new(|v| v["plan_version"] = 2.into())),
+        ("格式", Box::new(|v| v["plan_version"] = 1.into())),
         // Kinds of host change Kiln does not know fail to parse.
         (
             "unknown variant",
@@ -774,7 +869,7 @@ fn clock_rules() {
         &host,
         &ctx,
     );
-    assert_eq!(p.qemu.timezone.as_deref(), Some("Asia/Shanghai"));
+    assert_eq!(p.qemu.env.tz.as_deref(), Some("Asia/Shanghai"));
     assert_eq!(arg(&p, "rtc"), "base=localtime,driftfix=slew");
     assert!(
         p.notes
@@ -787,10 +882,10 @@ fn clock_rules() {
         &host,
         &ctx,
     );
-    assert_eq!(p.qemu.timezone, None);
+    assert_eq!(p.qemu.env.tz, None);
     assert!(codes(&p).contains(&"clock.timezone_unused".to_string()));
     // No zone: the host's, and nothing in the plan.
-    assert_eq!(plan(&vm(""), &host, &ctx).qemu.timezone, None);
+    assert_eq!(plan(&vm(""), &host, &ctx).qemu.env.tz, None);
 
     // Linux: kvmclock and a UTC RTC, nothing else added.
     let mut linux = vm("");
@@ -1057,7 +1152,7 @@ fn arg_edits_in_the_configuration_change_the_plan() {
         (rng.flag.as_str(), rng.source.as_str()),
         ("-device", "config")
     );
-    assert_eq!(p.qemu.argv.last().unwrap(), "virtio-rng-pci,id=rng0");
+    assert_eq!(p.command_line().last().unwrap(), "virtio-rng-pci,id=rng0");
     // Unused edits warn and do not stop the VM.
     assert_eq!(
         codes(&p, "qemu.arg"),
@@ -1099,7 +1194,6 @@ fn arg_edits_have_one_shape() {
         {"set": {"a": "1"}},
         {"id": "cpu", "remove": true, "unset": ["x"]},
         {"flag": "-device", "remove": true},
-        {"flag": "device"},
         {"id": "cpu", "set": {"a,b": "1"}},
         {"id": "two words", "remove": true},
     ]));
@@ -1112,11 +1206,17 @@ fn arg_edits_have_one_shape() {
             "qemu.arg[1]",
             "qemu.arg[2]",
             "qemu.arg[3]",
-            "qemu.arg[4].flag",
-            "qemu.arg[5]",
-            "qemu.arg[6].id",
+            "qemu.arg[4]",
+            "qemu.arg[5].id",
         ]
     );
+    // Not a flag at all: the edit cannot even be read.
+    let flag: Result<Vec<kiln_spec::ArgEdit>, _> =
+        serde_json::from_value(serde_json::json!([{"flag": "device"}]));
+    assert!(flag.is_err());
+    let flag: Vec<kiln_spec::ArgEdit> =
+        serde_json::from_value(serde_json::json!([{"flag": "--device"}])).unwrap();
+    assert_eq!(flag[0].flag.as_ref().unwrap().as_str(), "-device");
 }
 
 #[test]
@@ -1177,4 +1277,118 @@ fn a_plugin_changing_your_edit_is_reported() {
         ]
     );
     assert_eq!(after.arg("msg").unwrap().source, "kiln+config+plugin:demo");
+}
+
+/// A qcow2 overlay: every layer below is a read-only image resource and a
+/// node of its own, bottom first, so QEMU opens nothing by a header name.
+#[test]
+fn backing_layers_are_resources() {
+    use kiln_hostinfo::{Backing, DiskImage, ImageProblem};
+    let s = spec("linux-minimal");
+    let top = s.disks[0].path.clone();
+    let image = |path: &str, backing: Option<&str>| DiskImage {
+        path: path.into(),
+        qcow2: true,
+        backing: backing.map(|b| Backing {
+            name: b.into(),
+            path: Some(b.into()),
+            format: Some("qcow2".into()),
+        }),
+        problem: None,
+    };
+    let mut host = ryzen();
+    host.images = vec![
+        image(&top, Some("/img/mid.qcow2")),
+        image("/img/mid.qcow2", Some("/img/base.qcow2")),
+        image("/img/base.qcow2", None),
+    ];
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(errors(&p).is_empty(), "{:?}", p.notes);
+    assert!(matches!(
+        p.resource("image:disk0"),
+        Some(Resource::Image { backing: Some(b), writable: true, .. }) if b == "image:disk0.1"
+    ));
+    assert!(matches!(
+        p.resource("image:disk0.1"),
+        Some(Resource::Image { path, backing: Some(b), writable: false, .. })
+            if path == "/img/mid.qcow2" && b == "image:disk0.2"
+    ));
+    assert!(matches!(
+        p.resource("image:disk0.2"),
+        Some(Resource::Image { path, backing: None, .. }) if path == "/img/base.qcow2"
+    ));
+    let ids: Vec<&str> = p.qemu.args.iter().map(|a| a.id.as_str()).collect();
+    let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
+    assert!(at("blockdev:disk0-backing2") < at("blockdev:disk0-backing1"));
+    assert!(at("blockdev:disk0-backing1") < at("blockdev:disk0-fmt"));
+    assert!(arg(&p, "blockdev:disk0-backing1").contains("backing=disk0-backing2"));
+    assert!(!arg(&p, "blockdev:disk0-backing2").contains("backing="));
+    assert!(arg(&p, "blockdev:disk0-fmt").contains("backing=disk0-backing1"));
+    assert!(arg(&p, "blockdev:disk0-backing2-file").contains("filename=@{image:disk0.2}"));
+
+    // A layer that is gone stops the plan.
+    host.images[2].problem = Some(ImageProblem::Missing);
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.code == "disk.backing_unreadable" && n.level == Level::Error)
+    );
+}
+
+/// Devices are handed over, not named: an argument may not refer to one.
+#[test]
+fn device_resources_are_not_values() {
+    let mut p = plan(&spec("win11"), &ryzen(), &PlanContext::default());
+    assert!(
+        p.resource_problems().is_empty(),
+        "{:?}",
+        p.resource_problems()
+    );
+    p.resources.push(Resource::UsbDevice {
+        id: kiln_plan::ResourceId::new("usb:x").unwrap(),
+        vendor: "0x1234".into(),
+        product: "0x5678".into(),
+    });
+    p.qemu.args.push(kiln_plan::Arg::new(
+        "x",
+        "-device",
+        Some(
+            kiln_plan::Opts::head("usb-host")
+                .kv_ref("x", kiln_plan::ResourceId::new("usb:x").unwrap()),
+        ),
+    ));
+    let problems = p.resource_problems();
+    assert!(
+        problems
+            .iter()
+            .any(|e| e.contains("@{usb:x}") && e.contains("设备")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn extra_args_cannot_take_qemu_away_from_kilnd() {
+    let mut s = spec("win11");
+    s.qemu.extra_args = vec![
+        "-action".into(),
+        "shutdown=poweroff".into(),
+        "--qmp".into(),
+        "tcp:0.0.0.0:4444,server=on".into(),
+        "-no-shutdown".into(),
+        "-device".into(),
+        "virtio-rng-pci".into(),
+    ];
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    assert!(!p.ok);
+    assert_eq!(
+        codes(&p, "qemu.arg_locked"),
+        vec![(Level::Error, "qemu.arg_locked".to_string()); 2]
+    );
+    // The rest is kept; kilnd's own `-action` stays as it was.
+    assert!(p.qemu.args.iter().any(|a| a.flag == "-no-shutdown"));
+    assert_eq!(
+        p.arg("action").unwrap().value.as_ref().unwrap().to_string(),
+        "shutdown=pause,panic=pause"
+    );
 }

@@ -161,6 +161,16 @@ enum VmCommand {
     /// Snapshots of a stopped VM's disks and firmware state.
     #[command(subcommand)]
     Snapshot(SnapshotCommand),
+    /// QEMU's and its helpers' logs of the recent runs (the newest ten).
+    /// With no run, lists the runs; `latest` is the newest.
+    Logs {
+        name: String,
+        /// The run: its number from the list, or `latest`.
+        run: Option<String>,
+        /// Which process's log.
+        #[arg(long, default_value = "qemu")]
+        process: String,
+    },
     /// Change a running VM: where its threads run, their priority, host
     /// tuning. Other changes need a restart. Lasts until the VM stops,
     /// unless --save.
@@ -508,6 +518,43 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         },
+        Command::Vm(VmCommand::Logs { name, run, process }) => {
+            let runs = client.logs(name).await?;
+            match run.as_deref() {
+                None if args.json => println!("{}", serde_json::to_string_pretty(&runs)?),
+                None if runs.is_empty() => println!("没有日志"),
+                None => {
+                    for r in &runs {
+                        println!(
+                            "{:<15} {}  {}",
+                            r.run,
+                            local_time(r.run),
+                            r.processes.join(" ")
+                        );
+                    }
+                }
+                Some(which) => {
+                    let run = if which == "latest" {
+                        runs.first()
+                            .map(|r| r.run)
+                            .ok_or_else(|| anyhow::anyhow!("{name} 没有日志"))?
+                    } else {
+                        which.parse().map_err(|_| {
+                            anyhow::anyhow!("运行要写列表里的数字或 latest：{which}")
+                        })?
+                    };
+                    let log = client.process_log(name, run, process).await?;
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&log)?);
+                    } else {
+                        if log.truncated {
+                            eprintln!("（只显示最后 256 KiB）");
+                        }
+                        print!("{}", log.text);
+                    }
+                }
+            }
+        }
         Command::Vm(VmCommand::Status { name: Some(name) }) => {
             print_status(args.json, &client.vm_status(name).await?)?;
         }
@@ -635,7 +682,7 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else if *argv {
-                println!("{}", show::command_line(&plan.qemu.argv, " "));
+                println!("{}", show::command_line(&plan.command_line(), " "));
             } else {
                 print!("{}", show::plan(&plan));
             }
@@ -695,6 +742,7 @@ fn state_name(s: kiln_api::VmState) -> &'static str {
         Paused => "paused",
         ShuttingDown => "shutting down",
         Stopping => "stopping",
+        Lost => "lost",
     }
 }
 
@@ -716,6 +764,26 @@ fn print_status(json: bool, st: &kiln_api::VmStatus) -> anyhow::Result<()> {
         }
         if let Some(e) = &p.emulator {
             println!("{:<10} {e}", "emulator");
+        }
+    }
+    if let Some(e) = &st.last_exit {
+        let why = match e.reason {
+            kiln_api::ExitReason::GuestShutdown => "guest shut down",
+            kiln_api::ExitReason::UserShutdown => "shut down on request",
+            kiln_api::ExitReason::Forced => "stopped on request",
+            kiln_api::ExitReason::GuestCrashed => "guest crashed",
+            kiln_api::ExitReason::QemuFailed => "QEMU failed",
+            kiln_api::ExitReason::ExternalStop => "QEMU ended by a signal from outside",
+            kiln_api::ExitReason::Unknown => "unknown",
+        };
+        let status = e
+            .status
+            .as_deref()
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
+        println!("{:<10} {}  {why}{status}", "last exit", local_time(e.time));
+        for l in &e.log_tail {
+            println!("{:<10} {l}", "");
         }
     }
     Ok(())

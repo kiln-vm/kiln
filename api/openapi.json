@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "paths": {
     "/v1/audit": {
@@ -1644,6 +1644,153 @@
         }
       }
     },
+    "/v1/vms/{name}/logs": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "The process logs of the VM's recent runs (the newest ten), newest\nfirst.",
+        "operationId": "list_logs",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runs with logs; empty when there are none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogRun"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/logs/{run}/{process}": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "The end of one process's log of one run (its last 256 KiB).",
+        "operationId": "read_log",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "run",
+            "in": "path",
+            "description": "The run, as `GET /v1/vms/{name}/logs` gives it",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "process",
+            "in": "path",
+            "description": "`qemu`, `swtpm`, …",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogText"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM, run or process log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/vms/{name}/pause": {
       "post": {
         "tags": [
@@ -2761,7 +2908,7 @@
             }
           },
           "409": {
-            "description": "Not running, already plugged in, or the IDs match several devices",
+            "description": "Not running, already plugged in, the IDs match several devices, or the VM has no USB controller",
             "content": {
               "application/json": {
                 "schema": {
@@ -3049,8 +3196,7 @@
         ],
         "properties": {
           "code": {
-            "type": "string",
-            "description": "Stable, machine-readable code such as `forbidden` or `not_found`."
+            "$ref": "#/components/schemas/ErrorCode"
           },
           "issues": {
             "type": "array",
@@ -3075,7 +3221,7 @@
         "properties": {
           "flag": {
             "type": "string",
-            "description": "`-device`, `-machine`, …"
+            "description": "`-device`, `-machine`, …; `--device` is read as `-device`."
           },
           "id": {
             "type": "string",
@@ -3099,11 +3245,15 @@
         "description": "One edit to the QEMU command line, by argument ID as the plan shows it.\n\n- Change: `id`, then any of `value` (the whole value), `set` (options\n  to set, added when missing) and `unset` (options to drop).\n- Remove: `id` and `remove = true`.\n- Add: `flag`, optionally `value` and `id` (default `user:<n>`).",
         "properties": {
           "flag": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Adds a new argument with this flag, e.g. `-device`."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Flag",
+                "description": "Adds a new argument with this flag, e.g. `-device`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "type": [
@@ -3242,6 +3392,33 @@
           "allowed_user",
           "group"
         ]
+      },
+      "Backing": {
+        "type": "object",
+        "description": "The image below a qcow2 image.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`qcow2` or `raw` when the header names the format."
+          },
+          "name": {
+            "type": "string",
+            "description": "As written in the header."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file it names, absolute; `None` when it is not a plain path\n(`json:…`, a URL)."
+          }
+        }
       },
       "BenchRequest": {
         "type": "object",
@@ -3905,6 +4082,45 @@
           "raw"
         ]
       },
+      "DiskImage": {
+        "type": "object",
+        "description": "One image file as found on the host.",
+        "required": [
+          "path",
+          "qcow2"
+        ],
+        "properties": {
+          "backing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Backing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "As the configuration (or the image above) names it."
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImageProblem",
+                "description": "Why it could not be read; `missing` when there is no such file."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "qcow2": {
+            "type": "boolean",
+            "description": "The header says qcow2."
+          }
+        }
+      },
       "DiskMedia": {
         "type": "string",
         "enum": [
@@ -4036,6 +4252,107 @@
           "other"
         ]
       },
+      "ErrorCode": {
+        "type": "string",
+        "description": "What went wrong, machine-readable. Every code has one HTTP status\n([`ErrorCode::status`]); clients branch on the code, never on the\nmessage.",
+        "enum": [
+          "bad_request",
+          "unsupported_media_type",
+          "invalid_body",
+          "body_too_large",
+          "method_not_allowed",
+          "not_found",
+          "forbidden",
+          "internal",
+          "vm_not_found",
+          "invalid_config",
+          "vm_exists",
+          "config_changed",
+          "vm_running",
+          "io_error",
+          "host_config_invalid",
+          "save_failed",
+          "snapshot_not_found",
+          "vm_busy",
+          "snapshot_unsupported",
+          "snapshot_failed",
+          "not_a_directory",
+          "unreadable",
+          "bad_disk",
+          "disk_exists",
+          "disk_create_failed",
+          "invalid_start_options",
+          "already_running",
+          "cpu_clash",
+          "not_startable",
+          "plan_stale",
+          "vm_lost",
+          "vm_degraded",
+          "host_change_clash",
+          "start_failed",
+          "vm_not_running",
+          "qmp_error",
+          "restart_needed",
+          "adjust_failed",
+          "stop_failed",
+          "bad_usb_request",
+          "usb_not_found",
+          "usb_ambiguous",
+          "usb_attached",
+          "no_usb_controller",
+          "usb_failed",
+          "upgrade_required",
+          "no_display",
+          "input_disabled",
+          "vnc_unavailable",
+          "invalid_bench",
+          "bench_running",
+          "audit_unreadable",
+          "unauthorized",
+          "invalid_token",
+          "host_missing",
+          "host_not_allowed",
+          "cross_site",
+          "origin_not_allowed",
+          "bad_path",
+          "bad_name",
+          "daemon_unavailable",
+          "unknown"
+        ]
+      },
+      "ExitInfo": {
+        "type": "object",
+        "description": "How a run of a VM ended.",
+        "required": [
+          "time",
+          "reason"
+        ],
+        "properties": {
+          "log_tail": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The last lines of QEMU's log."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExitReason"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "QEMU's exit status, when kilnd started it itself (`exit status: 1`,\n`signal: 9 (SIGKILL)`)."
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When kilnd saw it end, in milliseconds since the epoch.",
+            "minimum": 0
+          }
+        }
+      },
       "ExitRates": {
         "type": "object",
         "description": "VM exits per second, by reason (KVM's counters).",
@@ -4072,6 +4389,19 @@
             "format": "double"
           }
         }
+      },
+      "ExitReason": {
+        "type": "string",
+        "description": "Why a run ended, from QEMU's `SHUTDOWN` and `GUEST_PANICKED` events,\nwhat was asked of kilnd, and QEMU's exit status.",
+        "enum": [
+          "guest_shutdown",
+          "user_shutdown",
+          "forced",
+          "guest_crashed",
+          "qemu_failed",
+          "external_stop",
+          "unknown"
+        ]
       },
       "Firmware": {
         "type": "object",
@@ -4171,6 +4501,10 @@
           "bios"
         ]
       },
+      "Flag": {
+        "type": "string",
+        "description": "A QEMU option such as `-device`. QEMU reads `--device` as `-device`,\nso both are taken and kept as `-device`: every rule about options sees\nwhat QEMU will."
+      },
       "Guest": {
         "type": "object",
         "properties": {
@@ -4211,24 +4545,33 @@
         "type": "object",
         "required": [
           "name",
-          "argv"
+          "binary",
+          "args"
         ],
         "properties": {
-          "argv": {
+          "args": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Each argument; may refer to resources like QEMU's."
+          },
+          "binary": {
+            "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "socket": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Unix socket the helper creates once it is ready; QEMU starts after\nit appears."
+          "ready": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId",
+                "description": "The socket resource the helper creates once it is ready; QEMU\nstarts after it appears."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -4670,6 +5013,13 @@
             },
             "description": "UEFI and BIOS images described by QEMU firmware descriptors, in\npriority order."
           },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiskImage"
+            },
+            "description": "The disk images a plan is about, with the layers below them; only\nfilled in when planning ([`probe_images`])."
+          },
           "iommu": {
             "$ref": "#/components/schemas/IommuInfo"
           },
@@ -4966,6 +5316,69 @@
         },
         "additionalProperties": false
       },
+      "ImageFormat": {
+        "type": "string",
+        "enum": [
+          "raw",
+          "qcow2"
+        ]
+      },
+      "ImageProblem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "missing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "detail",
+              "kind"
+            ],
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unreadable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The header is qcow2 but not one Kiln can follow.",
+            "required": [
+              "detail",
+              "kind"
+            ],
+            "properties": {
+              "detail": {
+                "type": "string",
+                "description": "The header is qcow2 but not one Kiln can follow."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bad_header"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "IommuInfo": {
         "type": "object",
         "required": [
@@ -5137,6 +5550,34 @@
           "error"
         ]
       },
+      "Lifecycle": {
+        "type": "object",
+        "description": "What kilnd does with the VM over time.",
+        "properties": {
+          "autostart": {
+            "type": "boolean",
+            "description": "Start it when the host has booted."
+          },
+          "autostart_delay": {
+            "type": "string",
+            "description": "After starting it, how long to wait before the next VM, e.g.\n`\"30s\"`."
+          },
+          "autostart_order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lower starts first."
+          },
+          "on_crash": {
+            "$ref": "#/components/schemas/OnCrash",
+            "description": "What to do when QEMU exits by itself or the guest crashes."
+          },
+          "restart_limit": {
+            "type": "string",
+            "description": "At most this many restarts within the window, e.g. `\"3/10m\"`; past\nit the VM stays stopped and the event log says why."
+          }
+        },
+        "additionalProperties": false
+      },
       "Locked": {
         "type": "object",
         "description": "One locked argument or flag, with why.",
@@ -5188,6 +5629,56 @@
               "null"
             ],
             "description": "The VM it is about; none for the host or kilnd itself."
+          }
+        }
+      },
+      "LogRun": {
+        "type": "object",
+        "description": "One run of a VM whose process logs are kept (the newest ten).",
+        "required": [
+          "run",
+          "processes"
+        ],
+        "properties": {
+          "processes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The processes that logged: `qemu`, `swtpm`, …"
+          },
+          "run": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the run started, in milliseconds since the Unix epoch; names\nthe run in `GET /v1/vms/{name}/logs/{run}/{process}`.",
+            "minimum": 0
+          }
+        }
+      },
+      "LogText": {
+        "type": "object",
+        "description": "The end of one process log of a run.",
+        "required": [
+          "run",
+          "process",
+          "text",
+          "truncated"
+        ],
+        "properties": {
+          "process": {
+            "type": "string"
+          },
+          "run": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether the log is longer than what is given (its last 256 KiB)."
           }
         }
       },
@@ -5440,6 +5931,14 @@
         },
         "additionalProperties": false
       },
+      "OnCrash": {
+        "type": "string",
+        "description": "What to do when QEMU exits without being asked or the guest crashes.",
+        "enum": [
+          "stop",
+          "restart"
+        ]
+      },
       "PciDevice": {
         "type": "object",
         "required": [
@@ -5664,9 +6163,9 @@
           "plan_version",
           "vm",
           "ok",
+          "resources",
           "qemu",
           "helpers",
-          "prepare",
           "host_changes",
           "placement",
           "identity",
@@ -5717,18 +6216,29 @@
             },
             "description": "Plugins still to run, in order."
           },
-          "prepare": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Prepare"
-            },
-            "description": "Directories and files to create before starting."
-          },
           "qemu": {
             "$ref": "#/components/schemas/QemuCommand"
           },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Resource"
+            },
+            "description": "What QEMU and the helpers get from the host, by ID; arguments refer\nto them as `@{id}`."
+          },
           "vm": {
             "type": "string"
+          },
+          "vm_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VmId",
+                "description": "The VM's own ID, which names its storage and runs; a configuration\nthat was never saved has none, and its plan does not start."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -5753,60 +6263,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "Prepare": {
-        "oneOf": [
-          {
-            "type": "object",
-            "description": "Create the directory (and parents) with this mode if missing.",
-            "required": [
-              "path",
-              "mode",
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "dir"
-                ]
-              },
-              "mode": {
-                "type": "string"
-              },
-              "path": {
-                "type": "string"
-              },
-              "qemu": {
-                "type": "boolean",
-                "description": "Owned by the user QEMU and its helpers run as, who write in it."
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Copy `from` to `to` unless `to` already exists, e.g. a UEFI\nvariable store from its template.",
-            "required": [
-              "from",
-              "to",
-              "kind"
-            ],
-            "properties": {
-              "from": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "copy_if_missing"
-                ]
-              },
-              "to": {
-                "type": "string"
-              }
-            }
-          }
-        ]
       },
       "QemuCheck": {
         "type": "object",
@@ -5839,7 +6295,7 @@
         "required": [
           "binary",
           "args",
-          "argv"
+          "qmp"
         ],
         "properties": {
           "args": {
@@ -5848,22 +6304,41 @@
               "$ref": "#/components/schemas/Arg"
             }
           },
-          "argv": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "`binary` and `args` rendered, ready for exec."
-          },
           "binary": {
             "type": "string"
           },
-          "timezone": {
+          "env": {
+            "$ref": "#/components/schemas/QemuEnv",
+            "description": "The environment QEMU runs with."
+          },
+          "qmp": {
+            "$ref": "#/components/schemas/ResourceId",
+            "description": "The socket resource of the QMP control channel."
+          },
+          "vnc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceId",
+                "description": "The socket resource of the VNC screen, when there is one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "QemuEnv": {
+        "type": "object",
+        "description": "QEMU's environment: only what a plan may set.",
+        "properties": {
+          "TZ": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Time zone QEMU runs in (its `TZ`), which a real-time clock that\nstarts from local time follows; without it, the host's."
+            "description": "Time zone QEMU runs in, which a real-time clock that starts from\nlocal time follows; without it, the host's."
           }
         },
         "additionalProperties": false
@@ -5973,6 +6448,240 @@
           }
         },
         "additionalProperties": false
+      },
+      "Resource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A disk image, ISO or firmware file.",
+            "required": [
+              "id",
+              "path",
+              "format",
+              "writable",
+              "kind"
+            ],
+            "properties": {
+              "backing": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ResourceId",
+                    "description": "The image below this one (a qcow2 backing file), as probed when\nplanning; the executor refuses to start when it changed."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "format": {
+                "$ref": "#/components/schemas/ImageFormat"
+              },
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "writable": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A file QEMU reads by name: an option ROM, an ACPI table.",
+            "required": [
+              "id",
+              "path",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A tap network device: a new one attached to `bridge`, or the\nexisting `ifname`.",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "bridge": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "ifname": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tap"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An IOMMU group whose PCI functions are passed through.",
+            "required": [
+              "id",
+              "group",
+              "kind"
+            ],
+            "properties": {
+              "group": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "vfio_group"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A host USB device passed through, by vendor and product ID\n(`0x258a`).",
+            "required": [
+              "id",
+              "vendor",
+              "product",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "usb_device"
+                ]
+              },
+              "product": {
+                "type": "string"
+              },
+              "vendor": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A Unix socket QEMU or a helper listens on.",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "socket"
+                ]
+              },
+              "uri": {
+                "type": "boolean",
+                "description": "Written `unix:<path>`, as `-qmp` and `-vnc` take it."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A file kept with the VM across runs, e.g. its UEFI variables.",
+            "required": [
+              "id",
+              "name",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "state_file"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "description": "File name in the VM's state directory."
+              },
+              "template": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Copied when the file does not exist yet."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A directory kept with the VM across runs, e.g. its TPM state.",
+            "required": [
+              "id",
+              "name",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/ResourceId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "state_dir"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "description": "Directory name in the VM's state directory."
+              }
+            }
+          }
+        ]
+      },
+      "ResourceId": {
+        "type": "string",
+        "description": "The ID of a resource: letters, digits and `.`, `_`, `-`, `:`, not\nstarting with `.`, at most [`ResourceId::MAX_LEN`] bytes. That makes it\none plain file name, which the executor uses as it is."
       },
       "RtcBase": {
         "type": "string",
@@ -6596,6 +7305,10 @@
           }
         }
       },
+      "VmId": {
+        "type": "string",
+        "description": "Kiln's own ID of a VM: a UUID in lower case. It names the VM's storage\nand runs, and stays when the VM is renamed. It has nothing to do with\n`identity.uuid`, which the guest sees."
+      },
       "VmSample": {
         "type": "object",
         "required": [
@@ -6684,11 +7397,25 @@
           "hyperv": {
             "$ref": "#/components/schemas/HyperV"
           },
+          "id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VmId",
+                "description": "Kiln's own ID of the VM, written in when the file is first saved."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "identity": {
             "$ref": "#/components/schemas/Identity"
           },
           "kvm": {
             "$ref": "#/components/schemas/Kvm"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/Lifecycle"
           },
           "memory": {
             "$ref": "#/components/schemas/Memory"
@@ -6745,7 +7472,8 @@
           "running",
           "paused",
           "shutting_down",
-          "stopping"
+          "stopping",
+          "lost"
         ]
       },
       "VmStatus": {
@@ -6756,6 +7484,17 @@
           "state"
         ],
         "properties": {
+          "last_exit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExitInfo",
+                "description": "How its last run ended, when it has ended since the VM got its\nstorage directory."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pid": {
             "type": [
               "integer",

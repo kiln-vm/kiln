@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use kiln_hostinfo::HostInfo;
-use kiln_plan::{HostChange, Level, Plan, PlanContext};
+use kiln_plan::{HostChange, Level, Plan, PlanContext, Resource};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,9 @@ pub struct Report {
     /// Set when the plugin's result was refused; then nothing else is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Files the plugin added, as `id: path`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgDiff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,7 +66,7 @@ impl Report {
             p.arg(id).map(|a| {
                 let s = match &a.value {
                     Some(v) => format!("{} {v}", a.flag),
-                    None => a.flag.clone(),
+                    None => a.flag.to_string(),
                 };
                 match &assets {
                     Some(dir) => s.replace(dir.as_str(), "$ASSETS"),
@@ -112,6 +115,18 @@ impl Report {
             })
             .collect();
 
+        let files = after
+            .resources
+            .iter()
+            .filter(|r| before.resource(r.id()).is_none())
+            .filter_map(|r| match r {
+                Resource::File { id, path } => Some(match &assets {
+                    Some(dir) => format!("{id}: {}", path.replace(dir.as_str(), "$ASSETS")),
+                    None => format!("{id}: {path}"),
+                }),
+                _ => None,
+            })
+            .collect();
         let notes = after
             .notes
             .iter()
@@ -127,6 +142,7 @@ impl Report {
             .collect();
         Report {
             error: None,
+            files,
             args,
             host_changes,
             notes,

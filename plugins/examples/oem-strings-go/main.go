@@ -38,7 +38,7 @@ func run() error {
 	}
 
 	// 2. 只处理自己认识的计划格式版本。
-	if fmt.Sprint(input["plan_version"]) != "1" {
+	if fmt.Sprint(input["plan_version"]) != "2" {
 		return fmt.Errorf("不支持的计划格式版本：%v", input["plan_version"])
 	}
 

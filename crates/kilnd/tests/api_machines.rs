@@ -69,10 +69,12 @@ fn start(dir: &Path) -> (Client, oneshot::Sender<()>) {
         },
     )
     .unwrap();
-    let mut daemon = kilnd::Daemon::with_config_dir(dir.join("etc"));
+    let mut daemon =
+        kilnd::Daemon::with_config_dir(dir.join("etc")).with_layout(kilnd::machines::Layout {
+            state: dir.join("state"),
+            run: dir.join("run"),
+        });
     daemon.plugins_dir = dir.join("plugins");
-    daemon.plan.state_dir = dir.join("state").display().to_string();
-    daemon.plan.run_dir = dir.join("run").display().to_string();
     let (tx, rx) = oneshot::channel::<()>();
     tokio::spawn(kilnd::serve_with(listener, daemon, async {
         let _ = rx.await;
@@ -96,7 +98,7 @@ async fn next(events: &mut EventStream) -> VmState {
 
 fn api_code(e: Error) -> (u16, String) {
     match e {
-        Error::Api { status, body } => (status.as_u16(), body.code),
+        Error::Api { status, body } => (status.as_u16(), body.code.to_string()),
         other => panic!("expected an API error, got {other}"),
     }
 }

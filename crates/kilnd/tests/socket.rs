@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kiln_api::{AuthReason, HealthStatus};
+use kiln_api::{AuthReason, ErrorCode, HealthStatus};
 use kiln_client::{Client, Error};
 use kilnd::listener::{self, PeerListener};
 use kilnd::policy::AccessPolicy;
@@ -64,7 +64,7 @@ async fn unknown_routes_answer_json_404() {
     match client.get_json::<serde_json::Value>("/v1/nope").await {
         Err(Error::Api { status, body }) => {
             assert_eq!(status, 404);
-            assert_eq!(body.code, "not_found");
+            assert_eq!(body.code, ErrorCode::NotFound);
         }
         other => panic!("expected a 404, got {other:?}"),
     }
@@ -88,7 +88,7 @@ async fn unreadable_requests_answer_the_same_json_error_format() {
     {
         Err(Error::Api { status, body }) => {
             assert_eq!(status, 400);
-            assert_eq!(body.code, "bad_request");
+            assert_eq!(body.code, ErrorCode::BadRequest);
             assert!(body.message.contains("limit"), "{}", body.message);
         }
         other => panic!("expected a JSON 400, got {other:?}"),
@@ -113,7 +113,7 @@ async fn peers_outside_the_policy_get_403() {
     match client.health().await {
         Err(Error::Api { status, body }) => {
             assert_eq!(status, 403);
-            assert_eq!(body.code, "forbidden");
+            assert_eq!(body.code, ErrorCode::Forbidden);
         }
         other => panic!("expected a 403, got {other:?}"),
     }
@@ -187,7 +187,7 @@ async fn vm_configurations_round_trip_and_plan() {
     {
         Err(Error::Api { status, body }) => {
             assert_eq!(status, 422);
-            assert_eq!(body.code, "invalid_config");
+            assert_eq!(body.code, ErrorCode::InvalidConfig);
             assert_eq!(body.issues[0].path, "cpu.cores");
         }
         other => panic!("{other:?}"),
@@ -204,7 +204,7 @@ async fn vm_configurations_round_trip_and_plan() {
     let plan = client.plan_vm("demo").await.unwrap();
     assert_eq!(plan.vm, "demo");
     assert!(!plan.identity.temporary);
-    assert!(plan.qemu.argv.iter().any(|a| a == "-nodefaults"));
+    assert!(plan.command_line().iter().any(|a| a == "-nodefaults"));
 
     // An unsaved edit can be planned too; without a seed its identity is temporary.
     let preview = client
@@ -214,8 +214,7 @@ async fn vm_configurations_round_trip_and_plan() {
     assert!(preview.identity.temporary);
     assert!(
         preview
-            .qemu
-            .argv
+            .command_line()
             .iter()
             .any(|a| a.starts_with("2,sockets=1,cores=2"))
     );
@@ -227,7 +226,10 @@ async fn vm_configurations_round_trip_and_plan() {
     }))
     .unwrap();
     let preview = client.preview_start("demo", &once).await.unwrap();
-    assert_eq!(preview.qemu.argv.last().unwrap(), "virtio-rng-pci,id=rng0");
+    assert_eq!(
+        preview.command_line().last().unwrap(),
+        "virtio-rng-pci,id=rng0"
+    );
     assert!(preview.notes.iter().any(|n| n.code == "plugin.skipped"));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("etc/vms/demo.toml")).unwrap(),
@@ -238,7 +240,7 @@ async fn vm_configurations_round_trip_and_plan() {
     match client.preview_start("demo", &bad).await {
         Err(Error::Api { status, body }) => {
             assert_eq!(
-                (status.as_u16(), body.code.as_str()),
+                (status.as_u16(), body.code.to_string().as_str()),
                 (422, "invalid_start_options")
             );
             assert_eq!(body.issues[0].path, "args[0]");
@@ -274,7 +276,7 @@ async fn directories_can_be_listed() {
     {
         Err(Error::Api { status, body }) => {
             assert_eq!(
-                (status.as_u16(), body.code.as_str()),
+                (status.as_u16(), body.code.to_string().as_str()),
                 (422, "not_a_directory")
             )
         }

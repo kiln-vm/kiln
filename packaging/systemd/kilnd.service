@@ -3,9 +3,16 @@ Description=Kiln virtual machine daemon
 Documentation=https://github.com/Renolis-Lyle/kiln
 Requires=kilnd.socket
 After=kilnd.socket
+# Autostarted VMs may need their bridge: start once the network is up.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 ExecStart=/usr/bin/kilnd
+# A crashed kilnd comes back and takes its VMs over; a clean exit (stop,
+# host shutdown) stays down.
+Restart=on-failure
+RestartSec=2s
 ConfigurationDirectory=kiln
 StateDirectory=kiln
 # 0711: QEMU's user may pass through to a VM's tpm/ directory, not list.
@@ -56,6 +63,8 @@ SystemCallArchitectures=native
 SystemCallFilter=~@clock @cpu-emulation @mount @obsolete @reboot @swap
 SystemCallErrorNumber=EPERM
 
+# Enabled, kilnd starts at boot, not only on the first request: VMs with
+# [lifecycle] autostart start then.
 [Install]
 Also=kilnd.socket
 WantedBy=multi-user.target

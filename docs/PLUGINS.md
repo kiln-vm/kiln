@@ -79,7 +79,7 @@ asset-tag/
 ```toml
 name = "asset-tag"          # 必须与目录名相同；小写字母、数字、- 和 _
 version = "1.0.0"           # 插件自己的版本，显示用
-plan_version = 1            # 插件读写的计划格式版本，见 §5
+plan_version = 2            # 插件读写的计划格式版本，见 §5
 entry = "asset-tag.py"      # 入口程序，插件目录内的相对路径
 timeout_ms = 5000           # 超时，100–60000，默认 10000
 description = "…"           # 可选
@@ -96,7 +96,7 @@ description = "…"           # 可选
 
 ```json
 {
-  "plan_version": 1,
+  "plan_version": 2,
   "plugin": { "name": "asset-tag", "version": "1.0.0" },
   "config": { "tag": "LINE3-PLC-07" },
   "host": { … },
@@ -142,7 +142,7 @@ description = "…"           # 可选
 
 ```json
 {
-  "plan_version": 1,
+  "plan_version": 2,
   "plugin": { "name": "asset-tag", "version": "1.0.0" },
   "config": { "tag": "LINE3-HMI-01", "types": [3, 2] },
   "host": { … },
@@ -168,15 +168,24 @@ description = "…"           # 可选
 "iommu": { "enabled": true, "groups": 2 }
 ```
 
-`host` 另外还有 `memory`、`pci`、`usb`、`firmware`、`kernel`、`bridge_allow`、`bridge_deny`、`bridges`、`problems`，字段含义见 schema。
+`host` 另外还有 `memory`、`pci`、`usb`、`firmware`、`kernel`、`clock`、`bridge_allow`、`bridge_deny`、`bridges`、`images`、`problems`，字段含义见 schema。
 
-`plan` 的结构（`qemu.args` 共 40 项，这里列出插件最常碰到的几项）：
+`plan` 的结构（`qemu.args` 共 41 项，这里列出插件最常碰到的几项）：
 
 ```json
 {
-  "plan_version": 1,
+  "plan_version": 2,
   "vm": "line3-hmi",
   "ok": true,
+  "resources": [
+    { "kind": "socket", "id": "socket:qmp", "uri": true },
+    { "kind": "image", "id": "image:fw-code", "path": "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd", "format": "raw", "writable": false },
+    { "kind": "state_file", "id": "state:fw-vars", "name": "nvram.fd", "template": "/usr/share/edk2/x64/OVMF_VARS.4m.fd" },
+    { "kind": "image", "id": "image:disk0", "path": "/var/lib/kiln/images/line3-hmi.qcow2", "format": "qcow2", "writable": true },
+    { "kind": "state_dir", "id": "state:tpm", "name": "tpm" },
+    { "kind": "socket", "id": "socket:swtpm" },
+    { "kind": "socket", "id": "socket:vnc", "uri": true }
+  ],
   "qemu": {
     "binary": "/usr/bin/qemu-system-x86_64",
     "args": [
@@ -187,29 +196,30 @@ description = "…"           # 可选
       { "id": "smbios-type3", "flag": "-smbios", "value": "type=3,serial=NTSDEDLK68J5", "source": "kiln" },
       { "id": "machine", "flag": "-machine", "value": "q35,accel=kvm,smm=on,vmport=off,hpet=off,memory-backend=kiln-ram,pflash0=kiln-fw-code,pflash1=kiln-fw-vars", "source": "kiln" },
       { "id": "smp", "flag": "-smp", "value": "4,sockets=1,cores=2,threads=2", "source": "kiln" },
+      { "id": "blockdev:disk0-file", "flag": "-blockdev", "value": "driver=file,node-name=disk0-file,filename=@{image:disk0},cache.direct=on,cache.no-flush=off,aio=io_uring,discard=unmap,read-only=off", "source": "kiln" },
       { "id": "disk0", "flag": "-device", "value": "nvme,id=disk0,drive=disk0-fmt,serial=9ZSSRY4NMN3HW1FF,bus=kiln-rp1,bootindex=1", "source": "kiln" },
       { "id": "net0", "flag": "-device", "value": "e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2", "source": "kiln" },
       { "id": "kiln-tablet", "flag": "-device", "value": "usb-tablet,id=kiln-tablet,bus=kiln-xhci.0", "source": "kiln" },
-      { "id": "vnc", "flag": "-vnc", "value": "unix:/run/kiln/vms/line3-hmi/vnc.sock", "source": "kiln" }
+      { "id": "vnc", "flag": "-vnc", "value": "@{socket:vnc}", "source": "kiln" }
     ],
-    "argv": ["/usr/bin/qemu-system-x86_64", "-name", "guest=line3-hmi,debug-threads=on", "…"]
+    "qmp": "socket:qmp",
+    "vnc": "socket:vnc"
   },
   "helpers": [ … ],
-  "prepare": [ … ],
   "host_changes": [
     { "id": "isolate-host", "source": "kiln",
-      "change": { "kind": "isolate_host", "allowed_cpus": "2-3,6-7", "units": ["init.scope", "system.slice", "user.slice"] } },
+      "change": { "kind": "isolate_host", "allowed_cpus": "0-1,6-7", "units": ["init.scope", "system.slice", "user.slice"] } },
     { "id": "irq-affinity", "source": "kiln",
-      "change": { "kind": "irq_affinity", "cpus": "2-3,6-7" } },
+      "change": { "kind": "irq_affinity", "cpus": "0-1,6-7" } },
     { "id": "kvm:halt_poll_ns", "source": "kiln",
       "change": { "kind": "kvm_param", "name": "halt_poll_ns", "from": "50000", "to": "200000" } }
   ],
-  "placement": { "vcpus": [0, 1, 4, 5], "emulator": "2-3,6-7", "nice": null, "l3_domains": 1 },
+  "placement": { "mode": "exclusive", "vcpus": [2, 3, 4, 5], "emulator": "0-1", "held": "2-5", "reserved": "0-1", "nice": null, "l3_domains": 1 },
   "identity": { "uuid": "ebe05565-5cb7-4483-b0da-342556956b6a", "serial": "NTSDEDLK68J5", "board_serial": "76KZ25970FKN",
                 "macs": { "net0": "66:bd:ce:5d:0e:3f" }, "disk_serials": { "disk0": "9ZSSRY4NMN3HW1FF" }, "temporary": false },
   "plugins": ["asset-tag"],
   "notes": [
-    { "level": "info", "code": "firmware.chosen", "message": "固件：…", "source": "kiln" }
+    { "level": "info", "code": "placement.exclusive", "message": "独占：分到 2 个空闲的物理核（CPU 2-5），…", "source": "kiln" }
   ]
 }
 ```
@@ -219,7 +229,7 @@ description = "…"           # 可选
 ```json
 {
   "plan": {
-    "plan_version": 1,
+    "plan_version": 2,
     "vm": "line3-hmi",
     "qemu": {
       "args": [
@@ -267,8 +277,8 @@ notes
 
 完整的 JSON Schema（draft 2020-12）由代码生成，与 Kiln 的实现同步：
 
-- [`api/plugin-input.v1.schema.json`](../api/plugin-input.v1.schema.json)：输入
-- [`api/plugin-output.v1.schema.json`](../api/plugin-output.v1.schema.json)：输出
+- [`api/plugin-input.v2.schema.json`](../api/plugin-input.v2.schema.json)：输入
+- [`api/plugin-output.v2.schema.json`](../api/plugin-output.v2.schema.json)：输出
 
 所有对象都不接受未知字段：拼错的字段名会让 kilnd 拒绝插件的结果，不会被悄悄忽略。
 
@@ -278,18 +288,39 @@ notes
 | :--- | :--- | :--- |
 | `plan_version` | 否 | 格式版本 |
 | `vm` | 否 | 虚拟机名称 |
+| `resources` | **只能添加 `file`** | QEMU 从宿主机拿到的东西（镜像、文件、tap、socket……），参数里用 `@{id}` 引用，见下文 |
 | `qemu.args` | **能** | QEMU 参数列表，见下文 |
 | `qemu.binary` | 否 | QEMU 程序路径 |
-| `qemu.timezone` | 否 | QEMU 运行的时区（`clock.rtc_timezone`），没有时不出现 |
-| `qemu.argv` | 无需修改 | 由 `args` 重新渲染，插件写什么都会被覆盖 |
+| `qemu.env` | 否 | QEMU 的环境变量，只有 `TZ`（`clock.rtc_timezone`），没有时不出现 |
+| `qemu.qmp`、`qemu.vnc` | 否 | 控制通道和画面通道的 socket 资源 |
 | `host_changes` | **能** | 宿主机改动，见下文 |
-| `helpers` | 否 | 辅助进程（swtpm） |
-| `prepare` | 否 | 启动前准备的目录和文件 |
+| `helpers` | 否 | 辅助进程（swtpm），参数同样用 `@{id}` 引用资源 |
 | `placement` | 否 | 绑核 |
 | `identity` | 否 | 解析后的硬件身份 |
 | `plugins` | 否 | 这台虚拟机配置的插件列表 |
 | `notes` | 无需修改 | 提示；插件的改动会被忽略，要提示用户请用 `warnings` |
 | `ok` | 无需修改 | 由 `notes` 重新计算 |
+
+### 资源
+
+计划里不写 kilnd 自己的路径。QEMU 要用的宿主机上的东西都列在 `resources` 里，每项有 `kind` 和 `id`；参数里写 `@{id}` 引用它，kilnd 启动时交付资源，把引用换成实际的值：
+
+| `kind` | 是什么 | 交给 QEMU 的是 |
+| :--- | :--- | :--- |
+| `image` | 磁盘镜像、ISO、固件；`backing` 指向下一层镜像资源 | 打开的文件（`/dev/fdset/<n>`） |
+| `file` | QEMU 按名字读的文件：ACPI 表、option ROM | 复制给 QEMU 用户的副本的路径 |
+| `tap` | 网卡：接到 `bridge` 的新 tap，或已有的 `ifname` | 打开的 tap 的 fd 编号 |
+| `vfio_group` | 直通 PCI 设备所在的 IOMMU 组（`group`，组号），每组一项，ID 是 `vfio:group<组号>` | 不能引用；`/dev/vfio/<组号>` 交给 QEMU 用户 |
+| `usb_device` | 直通的 USB 设备 | 不能引用；设备文件交给 QEMU 用户 |
+| `socket` | QEMU 或辅助进程监听的 socket；`uri` 时写成 `unix:<路径>` | 路径 |
+| `state_file` | 跨次运行保留的文件（UEFI 变量），第一次从 `template` 复制 | 打开的文件（`/dev/fdset/<n>`） |
+| `state_dir` | 跨次运行保留的目录（TPM 状态） | 路径 |
+
+- **资源 ID**：字母、数字和 `.` `_` `-` `:`，不能以 `.` 开头，最长 48 个字节（kilnd 拿它当文件名，例如 socket 是 `<id>.sock`）。Kiln 自己的资源带前缀：`image:`、`file:`、`net:`、`socket:`、`state:`、`vfio:`、`usb:`。
+- **引用**：`@{id}` 只能是整个值（`file=@{demo:table}`），不能拼在文字中间。以 `@{` 开头的值必须是一个完整、合法的引用，否则整份结果被拒绝（`@{a}b`、`@{a/b}`、`@{` 都不会被当成文字）。真要写以 `@{` 开头的文字，多写一个 `@`：`@@{` 表示文字 `@{`。
+- 引用的资源必须在 `resources` 里，并且能当值用：`vfio_group`、`usb_device` 不能写进参数。
+
+插件只能**添加** `file` 资源，路径必须在插件自己的 `assets/` 里（§7）；已有的资源原样交回，新资源放在后面。
 
 ### QEMU 参数
 
@@ -329,9 +360,9 @@ Kiln 自己用的 ID：`vfio:<PCI 地址>`、`kvm:halt_poll_ns`、`cpu-governor`
 
 ### 版本规则
 
-- `plan_version` 当前为 1。
+- `plan_version` 当前为 2。v1 → v2 的变化：新增 `resources` 和 `@{id}` 引用；去掉 `prepare`、`qemu.argv`、`qemu.timezone`（改为 `qemu.env.TZ`）；辅助进程改为 `binary` + `args`；插件不能再在参数里写路径，要声明 `file` 资源。
 - 同一版本内只增加可选字段，不改变已有字段的含义。
-- 不兼容的改动会升为 v2，并在更新日志里说明迁移方法。插件在 `plugin.toml` 里声明自己用哪个版本，版本不符的插件不会运行。
+- 不兼容的改动会升为下一个版本（v3），并在更新日志里说明迁移方法。插件在 `plugin.toml` 里声明自己用哪个版本，版本不符的插件不会运行。
 
 ## 6. 来源标注
 
@@ -352,19 +383,20 @@ kilnd 比对插件运行前后的计划，自动标注来源：
 
 ## 7. 资源文件（assets）
 
-有些 QEMU 参数需要文件路径，比如 `-acpitable file=`、`-device …,romfile=`、`-smbios file=`。插件可以把这类文件放在自己的 `assets/` 目录里，随插件一起安装：
+有些 QEMU 参数需要文件，比如 `-acpitable file=`、`-device …,romfile=`、`-fw_cfg file=`。插件把这类文件放在自己的 `assets/` 目录里，随插件一起安装，在计划里声明成 `file` 资源，参数里用 `@{id}` 引用：
 
 ```python
-table = data["assets_dir"] + "/extra.aml"
-args.append({"id": "my-table", "flag": "-acpitable", "value": "file=" + table})
+data["plan"]["resources"].append(
+    {"kind": "file", "id": "demo:table", "path": data["assets_dir"] + "/extra.aml"})
+args.append({"id": "demo:table", "flag": "-acpitable", "value": "file=@{demo:table}"})
 ```
 
-- **只能引用自己的文件**：插件新加或改动的每一个路径，都必须落在**这个插件自己的** `assets/` 里。
-  - kilnd 先规范化路径，解析掉 `..` 和符号链接，再检查是否越界，交给 QEMU 的是规范化之后的路径。
+- **只能声明自己的文件**：`file` 资源的路径必须落在**这个插件自己的** `assets/` 里。
+  - kilnd 先规范化路径，解析掉 `..` 和符号链接，再检查是否越界；资源里记下的是规范化之后的路径。
   - 越界的路径（宿主机上的其他文件、其他插件的资源）会让插件的结果被整体拒绝。
-- **什么算路径**：值以 `/` 开头，或在 `:` 之后以 `/` 开头（如 `file:/x`），或是已知的路径类选项（`file`、`romfile`、`path` 等，以及 `-kernel`、`-bios` 等选项的值）。
-- **相对路径**：一律拒绝。
-- **配置里原有的路径**：比如磁盘镜像不受影响，插件只是保留它们时不做检查。
+- **参数里不写路径**：插件新加或改动的值不能是路径——以 `/` 开头、在 `:` 之后以 `/` 开头（如 `file:/x`、`unix:/x`），或是路径类选项（`file`、`romfile`、`path` 等，以及 `-kernel`、`-bios` 等选项的值，相对路径也算）。这些位置只能写 `@{id}`。
+- **只能引用 file 资源**：插件新写的 `@{id}` 必须指向 `file` 资源，不能借用磁盘、控制通道等 Kiln 的资源。
+- **QEMU 拿到的是副本**：启动时 kilnd 把文件复制到这次运行的目录，交给 QEMU 的用户读。
 - **只读**：安装后的 `assets/` 属于 root，插件运行时不能修改。
 
 ## 8. 安全模型、运行环境与隔离
@@ -390,7 +422,7 @@ args.append({"id": "my-table", "flag": "-acpitable", "value": "file=" + table})
 | 1 可信 | 只有 root 能放进安装目录的、清单有效的插件才会运行 | 拒绝运行，报错见 §18「安装与加载」 |
 | 2 隔离 | 插件以低权限、无网络、空环境运行，有时间和输出上限 | 结束整个进程组，报错见 §18「运行」 |
 | 3 格式 | 输出必须严格符合 schema，多一个字段、拼错一个字段都不行 | 拒绝结果 |
-| 4 审核 | 只采纳 `qemu.args` 和 `host_changes` 的改动，并且要符合 §12 的三条规则 | 拒绝结果，报错见 §18「被规则拒绝」 |
+| 4 审核 | 只采纳 `qemu.args`、`host_changes` 的改动和新加的 `file` 资源，并且要符合 §12 的三条规则 | 拒绝结果，报错见 §18「被规则拒绝」 |
 | 5 来源 | 每一项改动都标出是哪个插件做的，插件自己写的 `source` 不起作用 | 不拒绝：这一关只负责记名 |
 
 **维护索引**：每一关对应的代码。以后排查问题或按 §12「如何修改」放开限制时，从这里找到入口。
@@ -409,11 +441,12 @@ args.append({"id": "my-table", "flag": "-acpitable", "value": "file=" + table})
 | 2 隔离 | 普通用户运行时能否用用户命名空间断网 | `crates/kiln-plugin/src/run.rs` | `userns_available()` |
 | 3 格式 | 解析 stdout；所有计划类型拒绝未知字段 | `crates/kiln-plugin/src/lib.rs` | `Plugin::exec()`、`PluginOutput` |
 | 3 格式 | 计划类型的定义 | `crates/kiln-plan/src/lib.rs` | `deny_unknown_fields`、`HostChange` |
-| 3 格式 | 协议的 JSON Schema，由 `cargo xtask codegen` 生成 | `api/plugin-output.v1.schema.json` | `additionalProperties` |
-| 4 审核 | 入口：`plan_version` 不变，固定部分（`vm`、`placement`、`identity`、`prepare`、`helpers`、`plugins`、`qemu.binary`、`qemu.timezone`）必须原样交回 | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()` |
-| 4 审核 | QEMU 参数：ID、受保护参数、禁止选项、JSON 形式、新路径 | `crates/kiln-plan/src/plugin.rs` | `merge_args()`、`check_flag()`、`check_json()`、`resolve_new_paths()`、`PROTECTED_ARGS`、`FORBIDDEN_FLAGS`、`PATH_KEYS`、`PATH_FLAGS` |
+| 3 格式 | 协议的 JSON Schema，由 `cargo xtask codegen` 生成 | `api/plugin-output.v2.schema.json` | `additionalProperties` |
+| 4 审核 | 入口：`plan_version` 不变，固定部分（`vm`、`placement`、`identity`、`helpers`、`plugins`、`qemu.binary`、`qemu.env`、`qemu.qmp`、`qemu.vnc`）必须原样交回 | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()` |
+| 4 审核 | 资源：已有的原样交回，只能添加 `file` 资源 | `crates/kiln-plan/src/plugin.rs` | `merge_resources()` |
+| 4 审核 | QEMU 参数：ID、受保护参数、禁止选项、JSON 形式、新值里的路径和引用 | `crates/kiln-plan/src/plugin.rs` | `merge_args()`、`check_flag()`、`check_json()`、`check_new_values()`、`PROTECTED_ARGS`、`FORBIDDEN_FLAGS`、`PATH_KEYS`、`PATH_FLAGS` |
 | 4 审核 | 宿主机改动：ID 唯一；`kind` 只能是已知的种类（由格式一关的 `HostChange` 保证） | `crates/kiln-plan/src/plugin.rs` | `merge_host_changes()` |
-| 4 审核 | 路径规范化（解析 `..` 和符号链接）后必须在插件自己的 `assets/` 里 | `crates/kiln-plugin/src/lib.rs` | `Plugin::resolve_asset()` |
+| 4 审核 | `file` 资源的路径规范化（解析 `..` 和符号链接）后必须在插件自己的 `assets/` 里 | `crates/kiln-plugin/src/lib.rs` | `Plugin::resolve_asset()` |
 | 5 来源 | 与插件运行前的计划比对，新增标 `plugin:<名称>`，修改标 `kiln+plugin:<名称>`；删除记为 `plugin.removed` | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()`、`merge_args()`、`merge_host_changes()`、`normalized()`、`tagged()` |
 | — | 按配置顺序逐个运行插件，任何一个失败都使计划出错 | `crates/kiln-plugin/src/lib.rs` | `Runner::apply_all()`、`Plugin::apply()` |
 <!-- code-refs:end -->
@@ -510,7 +543,8 @@ kiln plugin test plugins/asset-tag --bless
 
 ### 适用范围
 
-- **只检查插件的输出**。用户自己在配置的 `[qemu] extra_args` 里写的参数不受这些规则限制。用户对自己的配置负责，而插件是第三方代码。
+- **规则一（禁止的选项）不论来源都适用**：插件的输出、用户在配置里写的 `[[qemu.arg]]` 和 `[qemu] extra_args`、只用一次的参数改动，写了都是计划错误（`qemu.arg_locked`）。这些选项会从 kilnd 手里夺走对 QEMU 的控制。
+- **规则二、三只检查插件的输出**：用户自己写的路径由用户负责（QEMU 以自己的用户打开，打不开就启动失败），而插件是第三方代码。
 - **建议保留这些规则**：它们只拦截会从 kilnd 手里夺走控制权的选项，以及越界的文件访问。CPU、内存、设备、SMBIOS、ACPI 这类硬件参数的定制都不受影响。
 
 ### 规则一：禁止使用的选项（`FORBIDDEN_FLAGS`）
@@ -528,6 +562,7 @@ kiln plugin test plugins/asset-tag --bless
 | `-set` | 能改写任何已有参数 | 可以改写受保护的参数（如 QMP socket 路径），绕过规则二 |
 | `-S`、`-name` | kilnd 的启动流程依赖它们 | 见规则二 |
 | `-incoming` | 会让虚拟机等待迁移数据而不是正常启动 | 虚拟机一直停在等待状态 |
+| `-action` | 会改变客户机关机或崩溃时 QEMU 的反应 | kilnd 分不清运行是怎么结束的，可能把客户机自己关机当成崩溃重启 |
 | JSON 形式的值（以 `{` 开头） | QEMU 也接受 `-device {...}` 这样的 JSON 写法，路径检查无法看到其中的内容 | 可以借 JSON 写法引用任意文件，绕过规则三 |
 
 ### 规则二：受保护的参数（`PROTECTED_ARGS`）
@@ -540,6 +575,7 @@ kiln plugin test plugins/asset-tag --bless
 | `S` | kilnd 要在 vCPU 运行前绑核，必须暂停启动 |
 | `nodefaults` | 去掉 QEMU 默认设备，设备布局才可预测 |
 | `no-user-config` | 不读取宿主机上的 QEMU 默认配置文件 |
+| `action` | `shutdown=pause,panic=pause`：客户机关机或崩溃时 QEMU 只暂停，kilnd 读出原因后再让它退出；kilnd 不在时原因也不会丢 |
 | `qmp` | kilnd 控制虚拟机的唯一通道 |
 | `vnc` | kilnd 和网页控制台使用的画面通道 |
 | `sandbox` | QEMU 的 seccomp 沙箱；要关只能在 `host.toml` 里关（`[qemu] sandbox = false`） |
@@ -548,8 +584,8 @@ kiln plugin test plugins/asset-tag --bless
 
 ### 规则三：路径限制（`PATH_KEYS`、`PATH_FLAGS`）
 
-- **规则**：插件新加或改动的文件路径只能指向它自己的 `assets/`，详见 §7。配置里原有的路径不受影响。
-- **识别方式**：`PATH_KEYS` 列出值为路径的选项名（`file`、`romfile`、`path`……），`PATH_FLAGS` 列出值为路径的选项（`-kernel`、`-bios`、`-cdrom`……）。另外，任何以 `/` 开头，或在 `:` 之后以 `/` 开头的值，都当作路径。
+- **规则**：插件新加或改动的值里不能有文件路径，路径类的位置只能写 `@{id}`，引用插件自己声明的 `file` 资源（在它的 `assets/` 里），详见 §7。配置里原有的值不受影响。
+- **识别方式**：`PATH_KEYS` 列出值为路径的选项名（`file`、`romfile`、`path`……），`PATH_FLAGS` 列出值为路径的选项（`-kernel`、`-bios`、`-cdrom`……），这些位置的新值必须是引用。另外，任何以 `/` 开头，或在 `:` 之后以 `/` 开头的值，都当作路径。
 - **放开的风险**：插件可以让 QEMU 以它自己的权限读取宿主机上的任意文件（比如通过 `-device loader,file=` 把文件内容放进虚拟机内存），或者执行宿主机上的程序（比如 `-netdev user,guestfwd=…-cmd:`）。
 
 ### 如何修改
@@ -713,35 +749,47 @@ if cpu["vendor"] == "amd" and "avx512f" in cpu["flags"]:
 
 ### 14.5 使用 assets 资源文件
 
-`assets_dir` 是插件 `assets/` 目录的绝对路径，路径要用它拼出来，不要写死。
+文件先在 `resources` 里声明成 `file` 资源，参数里用 `@{id}` 引用（§7）。路径用 `assets_dir` 拼出来，不要写死。
+
+```python
+def add_file(plan, id, name):
+    plan["resources"].append({"kind": "file", "id": id, "path": f"{data['assets_dir']}/{name}"})
+    return "@{" + id + "}"
+```
 
 例子一：把一个配置文件交给客户机。
 - **Linux 客户机**：加载 `qemu_fw_cfg` 模块后，从 `/sys/firmware/qemu_fw_cfg/by_name/opt/com.example.line3/station.json/raw` 读取。
 - **Windows 客户机**：需要 virtio-win 里的 fw_cfg 驱动。
 
 ```python
-assets = data["assets_dir"]
+station = add_file(plan, f"{name}:station", "station.json")
 args.append({"id": f"{name}:station", "flag": "-fw_cfg",
-             "value": f"name=opt/com.example.line3/station.json,file={assets}/station.json"})
+             "value": f"name=opt/com.example.line3/station.json,file={station}"})
 ```
 
 例子二：给网卡换一个网络启动用的 option ROM（工厂批量装机）：
 
 ```python
-set_option(find_arg(args, "net0"), "romfile", f"{assets}/ipxe.rom")
+set_option(find_arg(args, "net0"), "romfile", add_file(plan, f"{name}:ipxe", "ipxe.rom"))
 ```
 
 差异报告：
 
 ```json
-{ "id": "net0",
-  "before": "-device e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2",
-  "after":  "-device e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2,romfile=$ASSETS/ipxe.rom" },
-{ "id": "recipes:station",
-  "after": "-fw_cfg name=opt/com.example.line3/station.json,file=$ASSETS/station.json" }
+"files": [
+  "recipes:station: $ASSETS/station.json",
+  "recipes:ipxe: $ASSETS/ipxe.rom"
+],
+"args": [
+  { "id": "net0",
+    "before": "-device e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2",
+    "after":  "-device e1000e,id=net0,netdev=net0,mac=66:bd:ce:5d:0e:3f,bus=kiln-rp2,romfile=@{recipes:ipxe}" },
+  { "id": "recipes:station",
+    "after": "-fw_cfg name=opt/com.example.line3/station.json,file=@{recipes:station}" }
+]
 ```
 
-指向 `assets/` 以外的路径会被拒绝（§7、§18）。
+参数里直接写路径、`file` 资源指向 `assets/` 以外，都会被拒绝（§7、§18）。
 
 ### 14.6 输出警告
 
@@ -826,7 +874,7 @@ config = { strings = ["station=7", "line=3,cell=2"] }
 2. **写清单**：
 
    ```bash
-   printf 'name = "my-plugin"\nversion = "0.1.0"\nplan_version = 1\nentry = "run.py"\n' > my-plugin/plugin.toml
+   printf 'name = "my-plugin"\nversion = "0.1.0"\nplan_version = 2\nentry = "run.py"\n' > my-plugin/plugin.toml
    ```
 
 3. **准备测试用例**：可以从示例开始，把 `[[plugin]]` 的 `name` 改成 `my-plugin`。
@@ -977,7 +1025,7 @@ kiln --json plugin test my-plugin
 | `… 不是普通文件或目录（不允许符号链接）` | 安装目录里有符号链接 | 把链接换成实际文件 |
 | `entry … 不是可执行文件` | 入口没有可执行权限，或者不存在 | `chmod +x`；编译型语言先构建再安装 |
 | `插件目录名必须与 name（x）相同` | 目录名和清单里的 `name` 不一致 | 改成一致 |
-| `插件使用计划格式 v2，这个版本的 Kiln 使用 v1` | 清单的 `plan_version` 与 Kiln 不符 | 见 §17 |
+| `插件使用计划格式 v1，这个版本的 Kiln 使用 v2` | 清单的 `plan_version` 与 Kiln 不符 | 见 §17 |
 | `plugin.toml 格式错误：unknown field …` | 清单里有拼错或不支持的字段 | 对照 §3 |
 | `无法启动 …：No such file or directory` | 脚本的解释器不存在，或不在 `/usr/local/bin:/usr/bin:/bin` 里 | 见 §15.2 |
 | `没有可用的插件用户（kilnd 的 --plugin-user）` | 系统里没有 `kiln-plugin` 用户 | `sudo systemd-sysusers`，安装 `packaging/sysusers.d/kiln.conf` |
@@ -1000,15 +1048,19 @@ kiln --json plugin test my-plugin
 
 | 报错 | 原因 | 处理 |
 | :--- | :--- | :--- |
-| `插件不能修改 placement`（或 `identity`、`prepare`、`helpers`、`plugins`、`vm`、`qemu.binary`、`qemu.timezone`） | 改了不允许插件改的部分 | 这些部分原样交回（§5） |
-| `返回的计划格式是 v2，Kiln 使用 v1` | 改了 `plan_version` | 原样交回 |
+| `插件不能修改 placement`（或 `identity`、`helpers`、`plugins`、`vm`、`qemu.binary`、`qemu.env`、`qemu.qmp`、`qemu.vnc`、`plan_version`） | 改了不允许插件改的部分 | 这些部分原样交回（§5） |
+| `返回的计划格式是 v1，Kiln 使用 v2` | 输出的 `plan_version` 不是 2 | 原样交回 |
+| `插件不能修改资源 image:disk0`、`插件不能删除资源 …` | 动了已有的资源 | 已有资源原样交回 |
+| `插件只能添加 file 资源（自己 assets/ 里的文件），不能添加 …` | 添加了别的种类 | 只声明 `file` |
 | `参数 qmp 由 Kiln 管理，插件不能修改（kilnd 控制虚拟机的唯一通道）` | 改动或删除了受保护参数 | 见 §12 规则二 |
 | `插件不能使用 -monitor（会多开一条控制通道，绕过 kilnd）` | 用了禁止的选项 | 见 §12 规则一 |
 | `参数 x 用了 JSON 形式，插件只能用 key=value 形式` | 值以 `{` 开头 | 改成 `key=value,…` |
-| `-fw_cfg 里的路径 /etc/hostname：不在插件自己的 assets/（…）里` | 新加的路径越界：包括 `..` 或符号链接指到外面 | 把文件放进插件的 `assets/`，用 `assets_dir` 拼路径（§7） |
-| `… 里的路径 …：插件没有 assets 目录，只能引用自己 assets/ 里的文件` | 用了路径，但插件没有 `assets/` | 建 `assets/` 并把文件放进去 |
-| `… 里的路径 …：必须是绝对路径，且在插件自己的 assets/ 里` | 用了相对路径 | 用 `assets_dir` 拼出绝对路径 |
-| `… 里的路径 …：无法访问（No such file or directory …）` | 文件不存在 | 检查文件名；重新安装插件 |
+| `-fw_cfg 里的 file=/etc/hostname：插件不能在参数里写文件路径…` | 参数里直接写了路径（包括相对路径） | 声明 `file` 资源，参数里写 `@{id}`（§7） |
+| `-chardev 里的 path=@{socket:qmp}：插件只能引用 file 资源…` | 引用了 Kiln 的资源 | 只引用自己声明的 `file` 资源 |
+| `资源 x 的路径 /etc/hostname：不在插件自己的 assets/（…）里` | `file` 资源越界：包括 `..` 或符号链接指到外面 | 把文件放进插件的 `assets/`，用 `assets_dir` 拼路径（§7） |
+| `资源 x 的路径 …：插件没有 assets 目录，只能引用自己 assets/ 里的文件` | 声明了文件，但插件没有 `assets/` | 建 `assets/` 并把文件放进去 |
+| `资源 x 的路径 …：必须是绝对路径，且在插件自己的 assets/ 里` | 用了相对路径 | 用 `assets_dir` 拼出绝对路径 |
+| `资源 x 的路径 …：无法访问（No such file or directory …）` | 文件不存在 | 检查文件名；重新安装插件 |
 | `参数 ID「x」为空或重复` | 新加的参数和已有参数 ID 相同 | 按 §17 起名 |
 | `「x」不是 QEMU 选项` | `flag` 没有以 `-` 开头，或包含空格 | 写成 `-smbios` 这样的形式 |
 
@@ -1031,8 +1083,8 @@ kiln --json plugin test my-plugin
 
 ```toml
 name = "asset-tag"
-version = "1.0.0"
-plan_version = 1
+version = "1.1.0"
+plan_version = 2
 entry = "asset-tag.py"
 timeout_ms = 5000
 description = "Writes an SMBIOS asset tag (chassis and optionally board) from the VM config"
@@ -1080,7 +1132,7 @@ def main():
     data = json.load(sys.stdin)
 
     # 2. 只处理自己认识的计划格式版本。
-    if data["plan_version"] != 1:
+    if data["plan_version"] != 2:
         fail(f"不支持的计划格式版本：{data['plan_version']}")
 
     # 3. 读取并检查配置。没写 config 时它是 null，这里当作空表。
@@ -1133,7 +1185,7 @@ if __name__ == "__main__":
 # [dependencies] 两节；[dev-dependencies] 只用于在 Kiln 仓库里跑测试。
 [package]
 name = "oem-strings-rust"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -1159,6 +1211,89 @@ tempfile = "3"
 //! 配置：
 //!
 //! ```toml
+//! [[plugin]]
+//! name = "oem-strings-rust"
+//! config = { strings = ["station=7", "line=3"] }
+//! ```
+
+use std::io::Read;
+
+use serde_json::{Value, json};
+
+fn main() {
+    // 出错时把原因写到 stderr，并以非 0 退出码退出：
+    // Kiln 会拒绝启动这台虚拟机，并把 stderr 显示给用户。
+    if let Err(message) = run() {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    // 1. 从 stdin 读入全部输入。用 serde_json::Value 整体读写，
+    //    这样计划里插件不关心的字段会原样保留、原样交回。
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| format!("读取输入失败：{e}"))?;
+    let mut input: Value =
+        serde_json::from_str(&text).map_err(|e| format!("输入不是 JSON：{e}"))?;
+
+    // 2. 只处理自己认识的计划格式版本。
+    if input["plan_version"] != 2 {
+        return Err(format!("不支持的计划格式版本：{}", input["plan_version"]));
+    }
+
+    // 3. 读取并检查配置。插件名用来给自己新加的参数起 ID。
+    let name = input["plugin"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let strings = input["config"]["strings"]
+        .as_array()
+        .ok_or("config.strings 必须是字符串列表，例如 config = { strings = [\"station=7\"] }")?;
+    let mut values = Vec::new();
+    for s in strings {
+        let s = s.as_str().ok_or("config.strings 里只能是字符串")?;
+        if s.is_empty() || s.len() > 64 || !s.chars().all(|c| (' '..='~').contains(&c)) {
+            return Err(format!("「{s}」不合法：只能是 1–64 个可打印 ASCII 字符"));
+        }
+        // QEMU 选项里，值中的逗号要写成两个逗号。
+        values.push(format!("value={}", s.replace(',', ",,")));
+    }
+
+    // 4. 修改计划：取出 plan，在 qemu.args 里插入一个新参数。
+    let mut plan = input["plan"].take();
+    let mut warnings: Vec<String> = Vec::new();
+    if values.is_empty() {
+        // 不是错误，只提醒用户：虚拟机照常启动。
+        warnings.push("config.strings 是空的，没有写入 OEM 字符串".into());
+    } else {
+        let args = plan["qemu"]["args"]
+            .as_array_mut()
+            .ok_or("计划里没有 qemu.args")?;
+        // 新参数的 ID 以「插件名:」开头，不会和 Kiln 或其他插件冲突。
+        // 不用写 source：Kiln 会比对前后差异，自己标注来源。
+        let arg = json!({
+            "id": format!("{name}:type11"),
+            "flag": "-smbios",
+            "value": format!("type=11,{}", values.join(",")),
+        });
+        // 插在最后一个 -smbios 后面，让命令行更好读；没有就放到最后。
+        let at = args
+            .iter()
+            .rposition(|a| a["flag"] == "-smbios")
+            .map_or(args.len(), |i| i + 1);
+        args.insert(at, arg);
+    }
+
+    // 5. 把完整的计划和警告写到 stdout，然后正常退出（退出码 0）。
+    let output = json!({ "plan": plan, "warnings": warnings });
+    serde_json::to_writer(std::io::stdout().lock(), &output)
+        .map_err(|e| format!("写出结果失败：{e}"))?;
+    Ok(())
+}
+```toml
 //! [[plugin]]
 //! name = "oem-strings-rust"
 //! config = { strings = ["station=7", "line=3"] }
@@ -1296,7 +1431,7 @@ func run() error {
 	}
 
 	// 2. 只处理自己认识的计划格式版本。
-	if fmt.Sprint(input["plan_version"]) != "1" {
+	if fmt.Sprint(input["plan_version"]) != "2" {
 		return fmt.Errorf("不支持的计划格式版本：%v", input["plan_version"])
 	}
 
@@ -1373,8 +1508,8 @@ func printable(s string) bool {
 
 ```toml
 name = "oem-strings-jq"
-version = "1.0.0"
-plan_version = 1
+version = "1.1.0"
+plan_version = 2
 entry = "oem-strings.sh"
 timeout_ms = 2000
 description = "Writes SMBIOS OEM strings (type 11) from the VM config (shell + jq example)"
@@ -1402,7 +1537,7 @@ set -eu
 input=$(cat)
 
 # 2. 只处理自己认识的计划格式版本。
-if [ "$(printf '%s' "$input" | jq '.plan_version')" != 1 ]; then
+if [ "$(printf '%s' "$input" | jq '.plan_version')" != 2 ]; then
     echo "不支持的计划格式版本" >&2
     exit 1
 fi

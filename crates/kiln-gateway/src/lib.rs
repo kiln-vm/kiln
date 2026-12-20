@@ -22,7 +22,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use kiln_api::ApiError;
+use kiln_api::{ApiError, ErrorCode};
 use kiln_client::Client;
 use serde::{Deserialize, Serialize};
 
@@ -87,7 +87,8 @@ pub(crate) fn client_label(extensions: &axum::http::Extensions) -> String {
     }
 }
 
-pub(crate) fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(crate) fn json_error(code: ErrorCode, message: impl Into<String>) -> Response {
+    let status = StatusCode::from_u16(code.status()).expect("error codes have valid statuses");
     (status, Json(ApiError::new(code, message))).into_response()
 }
 
@@ -109,7 +110,7 @@ fn is_logged_in(state: &Inner, headers: &HeaderMap) -> bool {
 
 async fn require_login(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if !is_logged_in(&state, req.headers()) {
-        return json_error(StatusCode::UNAUTHORIZED, "unauthorized", "log in first");
+        return json_error(ErrorCode::Unauthorized, "log in first");
     }
     next.run(req).await
 }
@@ -128,21 +129,17 @@ async fn login(
         Ok(Json(body)) => body,
         Err(e) => {
             let code = if e.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE {
-                "unsupported_media_type"
+                ErrorCode::UnsupportedMediaType
             } else {
-                "bad_request"
+                ErrorCode::BadRequest
             };
-            return json_error(e.status(), code, e.body_text());
+            return json_error(code, e.body_text());
         }
     };
     if !state.token.matches(body.token.trim()) {
         // Slows guessing; the token is 256 bits, so this is belt and braces.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        return json_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_token",
-            "the token is not valid",
-        );
+        return json_error(ErrorCode::InvalidToken, "the token is not valid");
     }
     let id = state.sessions.create();
     let cookie = format!(

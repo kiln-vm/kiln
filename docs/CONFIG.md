@@ -14,7 +14,15 @@
 ```toml
 schema = 2                 # 配置格式版本，必填
 name = "win11"             # 名称，也是文件名：小写字母、数字、- 和 _
+# id = "…"                 # 虚拟机 ID（UUID）；第一次保存时自动写入，之后不要改，复制配置时删掉
 description = "工控上位机"
+
+[lifecycle]                # 都可以不写
+autostart = false          # 宿主机开机后自动启动
+autostart_order = 0        # 开机自启的顺序，小的先启动
+autostart_delay = "0s"     # 这台启动后等多久再启动下一台（s、m、h，最多 24h）
+on_crash = "stop"          # 崩溃后：stop（保持停止）| restart（重新启动）
+restart_limit = "3/10m"    # restart 时，10 分钟内最多重启 3 次，再崩溃就停下
 
 [guest]
 os = "windows"             # windows | linux | other（默认）
@@ -214,6 +222,19 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 - **客户机用另一个时区**（`rtc_timezone`）：Windows 把主板时钟（RTC）当本地时间，所以 `rtc_base` 默认是 `localtime`，也就是宿主机的本地时间。客户机要用另一个时区时（例如宿主机是纽约时间，Windows 要北京时间），写 `rtc_timezone = "Asia/Shanghai"`（tz 数据库的名称），Kiln 让 QEMU 在这个时区里运行，RTC 就从北京时间开始；Windows 里的时区也要设成同一个，否则开机后时间会差几个小时，要等联网对时才纠正。只在 RTC 从 `localtime` 开始时有用，`rtc_base = "utc"` 时没用上并给警告；宿主机上没有这个时区（`/usr/share/zoneinfo/<名称>`）时计划报错。它只改 RTC 的起点，和计时方式（Hyper-V 时钟、TSC）无关。插件不能改它。
 - **矛盾的组合会报错**：例如 `source = "hyperv"` 却关掉了 Hyper-V，或者 `source = "kvmclock"` 却写了 `kvmclock = "off"`。
 - **预览**：计划里的 `clock.summary` 提示列出所有项的实际取值。
+
+### 虚拟机 ID
+
+- `id` 是 Kiln 内部用来认这台虚拟机的 UUID，和给客户机看的 `identity.uuid` 无关。没有时 kilnd 第一次保存（或启动时）写进文件，注释和排版不变。
+- 存储目录按它存放：`/var/lib/kiln/vms/<ID>/`（UEFI 变量 `nvram.fd`、TPM 状态、配置历史、快照、日志）。所以删掉后同名重建是一台新的虚拟机，不继承任何东西。
+- 保存时不能改 `id`。复制一份配置当新虚拟机时删掉 `id` 让它重新生成；两份配置的 `id` 相同时，后保存的被拒绝。
+
+### lifecycle
+
+- **期望状态**：`kiln vm start` 之后这台「应该运行」，`shutdown`、`stop` 或客户机自己关机之后「应该停止」。kilnd 按它行事，记在存储目录的 `desired.json`。
+- **开机自启**：宿主机重新开机后，只有 `autostart = true` 的虚拟机会启动，关机前在运行、但没有设 `autostart` 的不会。按 `autostart_order` 从小到大启动，同序按名称，每台启动后等 `autostart_delay`。要 kilnd 开机就运行：`systemctl enable kilnd.service`。
+- **崩溃**：客户机崩溃（需要 `pvpanic` 设备和客户机系统自带的驱动）、QEMU 异常退出，或者 kilnd 不在时虚拟机停了，都算崩溃。`on_crash = "stop"` 时保持停止；`"restart"` 时重新启动，在 `restart_limit` 的时间窗里超过次数就停下，并在事件日志里记一笔。
+- 每次运行怎么结束的，`kiln vm status <名称>` 和 `GET /v1/vms/{name}/status` 的 `last_exit` 能看到；QEMU 的日志用 `kiln vm logs <名称> latest` 看。
 
 ### 身份
 

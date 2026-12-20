@@ -14,13 +14,24 @@ impl Builder<'_> {
         self.flag("-S");
         self.flag("-nodefaults");
         self.flag("-no-user-config");
+        // When the guest powers off or panics QEMU only pauses, and kilnd
+        // reads why and tells it to quit: the reason stays readable even
+        // while no kilnd watches (kilnd restarting).
+        self.arg(
+            "action",
+            "-action",
+            Opts::empty().kv("shutdown", "pause").kv("panic", "pause"),
+        );
         self.arg("msg", "-msg", Opts::empty().kv("timestamp", "on"));
         self.arg("display", "-display", Opts::head("none"));
-        let qmp = format!("unix:{}/qmp.sock", self.run);
+        let qmp = self.resource(Resource::Socket {
+            id: ResourceId::kiln(QMP),
+            uri: true,
+        });
         self.arg(
             "qmp",
             "-qmp",
-            Opts::head(qmp).kv("server", "on").kv("wait", "off"),
+            Opts::head_ref(qmp).kv("server", "on").kv("wait", "off"),
         );
         if self.ctx.host_config.qemu.sandbox.unwrap_or(true) {
             // kilnd pins threads and sets priorities from outside, and
@@ -60,10 +71,14 @@ impl Builder<'_> {
             Opts::empty().kv("type", 3).kv("serial", &serial),
         );
         for (i, t) in self.spec.acpi_tables.iter().enumerate() {
+            let file = self.resource(Resource::File {
+                id: ResourceId::kiln(format!("file:acpitable{i}")),
+                path: t.file.clone(),
+            });
             self.arg(
                 format!("acpitable{i}"),
                 "-acpitable",
-                Opts::empty().kv("file", &t.file),
+                Opts::empty().kv_ref("file", file),
             );
         }
         let mut rtc = Opts::empty().kv("base", self.clock.rtc_base);

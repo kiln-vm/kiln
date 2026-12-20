@@ -2,10 +2,11 @@
 
 use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::Uri;
 use axum::http::header::{self, HeaderMap, HeaderName};
-use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use http_body_util::Limited;
+use kiln_api::ErrorCode;
 
 use crate::{AppState, json_error};
 
@@ -50,11 +51,11 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
         .map(|p| p.as_str())
         .unwrap_or("/");
     let Some(rest) = path_and_query.strip_prefix("/api") else {
-        return json_error(StatusCode::NOT_FOUND, "not_found", "not an API path");
+        return json_error(ErrorCode::NotFound, "not an API path");
     };
     parts.uri = match rest.parse::<Uri>() {
         Ok(uri) => uri,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "bad_path", "malformed path"),
+        Err(_) => return json_error(ErrorCode::BadPath, "malformed path"),
     };
     strip(&mut parts.headers);
     // Tell kilnd's audit log where the request came from; a browser's own
@@ -73,7 +74,7 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
         }
         Err(e) => {
             tracing::warn!(error = %e, "forwarding to kilnd failed");
-            json_error(StatusCode::BAD_GATEWAY, "daemon_unavailable", e.to_string())
+            json_error(ErrorCode::DaemonUnavailable, e.to_string())
         }
     }
 }

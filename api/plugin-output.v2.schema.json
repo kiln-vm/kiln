@@ -5,7 +5,7 @@
       "description": "One `-flag [value]` pair.",
       "properties": {
         "flag": {
-          "description": "`-device`, `-machine`, …",
+          "description": "`-device`, `-machine`, …; `--device` is read as `-device`.",
           "type": "string"
         },
         "id": {
@@ -26,6 +26,33 @@
       "required": [
         "id",
         "flag"
+      ],
+      "type": "object"
+    },
+    "Backing": {
+      "description": "The image below a qcow2 image.",
+      "properties": {
+        "format": {
+          "description": "`qcow2` or `raw` when the header names the format.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "As written in the header.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file it names, absolute; `None` when it is not a plain path\n(`json:…`, a URL).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
@@ -104,6 +131,45 @@
       ],
       "type": "string"
     },
+    "DiskImage": {
+      "description": "One image file as found on the host.",
+      "properties": {
+        "backing": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Backing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "description": "As the configuration (or the image above) names it.",
+          "type": "string"
+        },
+        "problem": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ImageProblem",
+              "description": "Why it could not be read; `missing` when there is no such file."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qcow2": {
+          "description": "The header says qcow2.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "qcow2"
+      ],
+      "type": "object"
+    },
     "FirmwareDescriptor": {
       "description": "One x86_64 firmware image.",
       "properties": {
@@ -171,26 +237,35 @@
     "Helper": {
       "additionalProperties": false,
       "properties": {
-        "argv": {
+        "args": {
+          "description": "Each argument; may refer to resources like QEMU's.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "binary": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
-        "socket": {
-          "description": "Unix socket the helper creates once it is ready; QEMU starts after\nit appears.",
-          "type": [
-            "string",
-            "null"
+        "ready": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ResourceId",
+              "description": "The socket resource the helper creates once it is ready; QEMU\nstarts after it appears."
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
       "required": [
         "name",
-        "argv"
+        "binary",
+        "args"
       ],
       "type": "object"
     },
@@ -417,6 +492,13 @@
           },
           "type": "array"
         },
+        "images": {
+          "description": "The disk images a plan is about, with the layers below them; only\nfilled in when planning ([`probe_images`]).",
+          "items": {
+            "$ref": "#/$defs/DiskImage"
+          },
+          "type": "array"
+        },
         "iommu": {
           "$ref": "#/$defs/IommuInfo"
         },
@@ -526,6 +608,69 @@
           },
           "required": [
             "interface",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ImageFormat": {
+      "enum": [
+        "raw",
+        "qcow2"
+      ],
+      "type": "string"
+    },
+    "ImageProblem": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "missing"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "unreadable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "detail",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The header is qcow2 but not one Kiln can follow.",
+          "properties": {
+            "detail": {
+              "description": "The header is qcow2 but not one Kiln can follow.",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "bad_header"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "detail",
             "kind"
           ],
           "type": "object"
@@ -956,27 +1101,38 @@
           },
           "type": "array"
         },
-        "prepare": {
-          "description": "Directories and files to create before starting.",
-          "items": {
-            "$ref": "#/$defs/Prepare"
-          },
-          "type": "array"
-        },
         "qemu": {
           "$ref": "#/$defs/QemuCommand"
         },
+        "resources": {
+          "description": "What QEMU and the helpers get from the host, by ID; arguments refer\nto them as `@{id}`.",
+          "items": {
+            "$ref": "#/$defs/Resource"
+          },
+          "type": "array"
+        },
         "vm": {
           "type": "string"
+        },
+        "vm_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/VmId",
+              "description": "The VM's own ID, which names its storage and runs; a configuration\nthat was never saved has none, and its plan does not start."
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "plan_version",
         "vm",
         "ok",
+        "resources",
         "qemu",
         "helpers",
-        "prepare",
         "host_changes",
         "placement",
         "identity",
@@ -1067,60 +1223,6 @@
       ],
       "type": "object"
     },
-    "Prepare": {
-      "oneOf": [
-        {
-          "description": "Create the directory (and parents) with this mode if missing.",
-          "properties": {
-            "kind": {
-              "enum": [
-                "dir"
-              ],
-              "type": "string"
-            },
-            "mode": {
-              "type": "string"
-            },
-            "path": {
-              "type": "string"
-            },
-            "qemu": {
-              "description": "Owned by the user QEMU and its helpers run as, who write in it.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "path",
-            "mode",
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Copy `from` to `to` unless `to` already exists, e.g. a UEFI\nvariable store from its template.",
-          "properties": {
-            "from": {
-              "type": "string"
-            },
-            "kind": {
-              "enum": [
-                "copy_if_missing"
-              ],
-              "type": "string"
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "from",
-            "to",
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "QemuCommand": {
       "additionalProperties": false,
       "properties": {
@@ -1130,29 +1232,48 @@
           },
           "type": "array"
         },
-        "argv": {
-          "description": "`binary` and `args` rendered, ready for exec.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "binary": {
           "type": "string"
         },
-        "timezone": {
-          "description": "Time zone QEMU runs in (its `TZ`), which a real-time clock that\nstarts from local time follows; without it, the host's.",
-          "type": [
-            "string",
-            "null"
+        "env": {
+          "$ref": "#/$defs/QemuEnv",
+          "description": "The environment QEMU runs with."
+        },
+        "qmp": {
+          "$ref": "#/$defs/ResourceId",
+          "description": "The socket resource of the QMP control channel."
+        },
+        "vnc": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ResourceId",
+              "description": "The socket resource of the VNC screen, when there is one."
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
       "required": [
         "binary",
         "args",
-        "argv"
+        "qmp"
       ],
+      "type": "object"
+    },
+    "QemuEnv": {
+      "additionalProperties": false,
+      "description": "QEMU's environment: only what a plan may set.",
+      "properties": {
+        "TZ": {
+          "description": "Time zone QEMU runs in, which a real-time clock that starts from\nlocal time follows; without it, the host's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ResolvedIdentity": {
@@ -1202,6 +1323,240 @@
         "temporary"
       ],
       "type": "object"
+    },
+    "Resource": {
+      "oneOf": [
+        {
+          "description": "A disk image, ISO or firmware file.",
+          "properties": {
+            "backing": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ResourceId",
+                  "description": "The image below this one (a qcow2 backing file), as probed when\nplanning; the executor refuses to start when it changed."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "format": {
+              "$ref": "#/$defs/ImageFormat"
+            },
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "image"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "writable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "path",
+            "format",
+            "writable",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file QEMU reads by name: an option ROM, an ACPI table.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "file"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "path",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tap network device: a new one attached to `bridge`, or the\nexisting `ifname`.",
+          "properties": {
+            "bridge": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "ifname": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "tap"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An IOMMU group whose PCI functions are passed through.",
+          "properties": {
+            "group": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "vfio_group"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "group",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A host USB device passed through, by vendor and product ID\n(`0x258a`).",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "usb_device"
+              ],
+              "type": "string"
+            },
+            "product": {
+              "type": "string"
+            },
+            "vendor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "vendor",
+            "product",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Unix socket QEMU or a helper listens on.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "socket"
+              ],
+              "type": "string"
+            },
+            "uri": {
+              "description": "Written `unix:<path>`, as `-qmp` and `-vnc` take it.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file kept with the VM across runs, e.g. its UEFI variables.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "state_file"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "File name in the VM's state directory.",
+              "type": "string"
+            },
+            "template": {
+              "description": "Copied when the file does not exist yet.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A directory kept with the VM across runs, e.g. its TPM state.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ResourceId"
+            },
+            "kind": {
+              "enum": [
+                "state_dir"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "Directory name in the VM's state directory.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ResourceId": {
+      "description": "The ID of a resource: letters, digits and `.`, `_`, `-`, `:`, not\nstarting with `.`, at most [`ResourceId::MAX_LEN`] bytes. That makes it\none plain file name, which the executor uses as it is.",
+      "type": "string"
     },
     "UsbDevice": {
       "properties": {
@@ -1254,9 +1609,13 @@
         "product"
       ],
       "type": "object"
+    },
+    "VmId": {
+      "description": "Kiln's own ID of a VM: a UUID in lower case. It names the VM's storage\nand runs, and stays when the VM is renamed. It has nothing to do with\n`identity.uuid`, which the guest sees.",
+      "type": "string"
     }
   },
   "$ref": "#/$defs/PluginOutput",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Kiln plan plugin output (stdout), plan_version 1"
+  "title": "Kiln plan plugin output (stdout), plan_version 2"
 }

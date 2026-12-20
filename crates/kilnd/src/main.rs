@@ -38,13 +38,13 @@ struct Args {
     #[arg(long, env = "KILN_PLUGINS_DIR", default_value = kiln_plugin::DEFAULT_PLUGINS_DIR)]
     plugins_dir: PathBuf,
 
-    /// Persistent state: UEFI variables, TPM state.
+    /// Persistent state: UEFI variables, TPM state, history, snapshots.
     #[arg(long, default_value = "/var/lib/kiln")]
-    state_dir: String,
+    state_dir: PathBuf,
 
-    /// Runtime directory for sockets.
+    /// Runtime directory: running VMs' instance directories.
     #[arg(long, default_value = "/run/kiln")]
-    run_dir: String,
+    run_dir: PathBuf,
 
     /// QEMU executable, unless a VM names its own.
     #[arg(long, env = "KILN_QEMU", default_value = "/usr/bin/qemu-system-x86_64")]
@@ -131,15 +131,13 @@ fn main() -> anyhow::Result<()> {
     if plugin_user.is_none() && nix::unistd::geteuid().is_root() {
         tracing::warn!(user = %args.plugin_user, "plugin user does not exist; plan plugins will not run");
     }
-    let daemon = kilnd::Daemon {
+    let daemon = std::sync::Arc::new(kilnd::Daemon {
         config_dir: args.config_dir.clone(),
         plugins_dir: args.plugins_dir.clone(),
         host_root: args.host_root.clone(),
         plan: kiln_plan::PlanContext {
             qemu_binary: args.qemu.clone(),
             swtpm_binary: args.swtpm.clone(),
-            state_dir: args.state_dir.clone(),
-            run_dir: args.run_dir.clone(),
             ..kiln_plan::PlanContext::default()
         },
         plugin_user,
@@ -147,9 +145,13 @@ fn main() -> anyhow::Result<()> {
         machines: std::sync::Arc::new(
             kilnd::machines::Machines::with_host_changes(kilnd::machines::HostChanges::system(
                 &args.host_root,
-                std::path::Path::new(&args.state_dir).join("journal"),
+                args.state_dir.join("journal"),
             ))
-            .with_run_as(run_as),
+            .with_run_as(run_as)
+            .with_layout(kilnd::machines::Layout {
+                state: args.state_dir.clone(),
+                run: args.run_dir.clone(),
+            }),
         ),
         stats: std::sync::Arc::default(),
         audit: std::sync::Arc::new(if args.audit_log.as_os_str().is_empty() {
@@ -157,8 +159,8 @@ fn main() -> anyhow::Result<()> {
         } else {
             kilnd::audit::Audit::to_file(&args.audit_log)
         }),
-        bench: std::sync::Arc::default(),
-    };
+        ..kilnd::Daemon::default()
+    });
 
     let (std_listener, origin) = match activated {
         Some(l) => (l, SocketOrigin::Systemd),
@@ -174,10 +176,23 @@ fn main() -> anyhow::Result<()> {
         .context("starting the async runtime")?;
     let machines = daemon.machines.clone();
     let config_dir = args.config_dir.clone();
-    let run_root = std::path::PathBuf::from(&args.run_dir);
+    // Every VM file gets its ID before anything is looked up by it.
+    let ids = kilnd::migrate::ids(&daemon);
     let result = runtime.block_on(async {
         // VMs a previous kilnd left running.
-        machines.recover(&run_root).await;
+        machines.recover(&ids).await;
+        // Then the storage of the VMs that do not run moves to the ID
+        // layout; the others move before their next start.
+        for (vm, r) in kilnd::migrate::all(&daemon, &ids) {
+            match r {
+                Ok(n) => tracing::info!(vm = %vm, entries = n, "storage migrated"),
+                Err(e) => tracing::warn!(vm = %vm, error = %e, "storage not migrated"),
+            }
+        }
+        // What should run: autostart after a host boot, restarts of what
+        // ended while kilnd was away, and from now on after each run.
+        let todo = kilnd::lifecycle::on_start(&daemon, &ids);
+        tokio::spawn(kilnd::lifecycle::run(daemon.clone(), todo));
         let listener = PeerListener::new(std_listener, policy)?;
         tracing::info!(origin = ?origin, uid = nix::unistd::geteuid().as_raw(), "kilnd {} listening", env!("CARGO_PKG_VERSION"));
         let served = kilnd::serve_with(listener, daemon, shutdown_signal()).await;

@@ -2,7 +2,7 @@
 
 Kiln 是 vm-studio 的重写版：一个面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台。它不依赖 libvirt，直接驱动 [qemu-next](https://github.com/Renolis-Lyle/qemu-next)。
 
-> 当前版本 **v0.7.0**（M5 安全加固 + M4 网页前端进行中）：可以启动、关机、暂停、接管虚拟机，热插拔 USB，运行中调整绑核和调优；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时还原。M3 已在本机直通 RTX 4060 验收。网页（M4）已能登录、查看宿主机和虚拟机、操作电源、运行中调整、插拔 USB、编辑配置（含历史和恢复）、新建和删除虚拟机（可顺便建 qcow2 磁盘）、改宿主机设置、看宿主机和虚拟机的监控、看远程画面（默认只看）、拖动 vCPU 改绑核、关机时拍快照和回滚，有深色主题；还能在启动前确认并直接改 QEMU 命令。M5：QEMU 以专用用户 `kiln-qemu` 运行并开 seccomp 沙箱，kilnd 在 systemd 沙箱里运行，有审计日志和 `kiln bench`。M4 还剩路径选择和用 Win11 验收。
+> 当前版本 **v0.8.0**（后端重构，待验收；M4 网页前端进行中）：可以启动、关机、暂停、接管虚拟机，热插拔 USB，运行中调整绑核和调优；启动时执行直通、隔离、中断迁移、调频等宿主机改动，停止时还原。M3 已在本机直通 RTX 4060 验收。网页（M4）已能登录、查看宿主机和虚拟机、操作电源、运行中调整、插拔 USB、编辑配置（含历史和恢复）、新建和删除虚拟机（可顺便建 qcow2 磁盘）、改宿主机设置、看宿主机和虚拟机的监控、看远程画面（默认只看）、拖动 vCPU 改绑核、关机时拍快照和回滚，有深色主题；还能在启动前确认并直接改 QEMU 命令。M5：QEMU 以专用用户 `kiln-qemu` 运行并开 seccomp 沙箱，kilnd 在 systemd 沙箱里运行，有审计日志和 `kiln bench`。v0.8.0 重构了后端：计划 v2 用资源描述 QEMU 要的宿主机上的东西，每台虚拟机有自己的 ID 并按 ID 存储，kilnd 接管时读不懂的降级管理、管不了的失联并保留一切，记下每次运行怎么结束的和它的日志，能开机自启、崩溃后按规则重启。M4 还剩路径选择和用 Win11 验收。
 
 ## 组成
 
@@ -81,7 +81,7 @@ sudo usermod -aG kiln "$USER"
 ```
 
 ```bash
-sudo install -Dm644 packaging/systemd/kilnd.{socket,service} -t /usr/lib/systemd/system/ && sudo systemctl enable --now kilnd.socket
+sudo install -Dm644 packaging/systemd/kilnd.{socket,service} -t /usr/lib/systemd/system/ && sudo systemctl enable --now kilnd.service
 ```
 
 ```bash

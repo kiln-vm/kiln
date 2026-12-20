@@ -595,14 +595,6 @@ pub fn check_arg_edits(edits: &[ArgEdit], at: &str) -> Vec<Issue> {
         {
             v.push(Issue::new(&format!("{p}.id"), "不能为空或含空白"));
         }
-        if let Some(flag) = &e.flag
-            && !(flag.len() > 1 && flag.starts_with('-') && token(flag))
-        {
-            v.push(Issue::new(
-                &format!("{p}.flag"),
-                "应为 QEMU 选项，如 -device",
-            ));
-        }
         if e.value
             .as_ref()
             .is_some_and(|s| s.chars().any(char::is_control))

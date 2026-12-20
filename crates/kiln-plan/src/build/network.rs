@@ -49,23 +49,33 @@ impl Builder<'_> {
                         );
                     }
                     if self.host.bridge_deny.iter().any(|a| a == "*" || *a == br) {
-                        self.notes.warn(
+                        self.notes.error(
                             "network.bridge_denied",
-                            format!("/etc/qemu/bridge.conf 用 deny 禁止了网桥 {br}，qemu-bridge-helper 会拒绝"),
+                            format!(
+                                "/etc/qemu/bridge.conf 用 deny 禁止了网桥 {br}，kilnd 会拒绝接入"
+                            ),
                         );
                     } else if !self.host.bridge_allowed(&br) {
-                        self.notes.warn(
+                        self.notes.error(
                             "network.bridge_not_allowed",
-                            format!("/etc/qemu/bridge.conf 没有允许网桥 {br}（需要一行 allow {br}），qemu-bridge-helper 会拒绝"),
+                            format!("/etc/qemu/bridge.conf 没有允许网桥 {br}（需要一行 allow {br}），kilnd 会拒绝接入"),
                         );
                     }
-                    Opts::head("bridge").kv("id", &id).kv("br", br)
+                    let tap = self.resource(Resource::Tap {
+                        id: ResourceId::kiln(format!("tap:{id}")),
+                        bridge: Some(br),
+                        ifname: None,
+                    });
+                    Opts::head("tap").kv("id", &id).kv_ref("fd", tap)
                 }
-                NetMode::Tap => Opts::head("tap")
-                    .kv("id", &id)
-                    .kv("ifname", n.tap.clone().unwrap_or_default())
-                    .kv("script", "no")
-                    .kv("downscript", "no"),
+                NetMode::Tap => {
+                    let tap = self.resource(Resource::Tap {
+                        id: ResourceId::kiln(format!("tap:{id}")),
+                        bridge: None,
+                        ifname: Some(n.tap.clone().unwrap_or_default()),
+                    });
+                    Opts::head("tap").kv("id", &id).kv_ref("fd", tap)
+                }
             };
             self.device_kind("netdev", &id, backend);
             let model = match n.model.unwrap_or(if self.windows {

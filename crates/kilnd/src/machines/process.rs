@@ -67,10 +67,16 @@ impl Process {
         }
     }
 
-    pub(super) async fn wait(&mut self) {
+    /// Waits for it to exit; its exit status when kilnd started it (a
+    /// process taken over is not kilnd's child, so its status is not
+    /// known).
+    pub(super) async fn wait(&mut self) -> Option<ExitStatus> {
         match self {
-            Process::Own(p) => drop(p.child.wait().await),
-            Process::Adopted { exit, .. } => drop(exit.readable().await),
+            Process::Own(p) => p.child.wait().await.ok(),
+            Process::Adopted { exit, .. } => {
+                drop(exit.readable().await);
+                None
+            }
         }
     }
 

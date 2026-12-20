@@ -7,7 +7,9 @@
 
 mod cpulist;
 mod edit;
+mod flag;
 mod host;
+mod lifecycle;
 mod migrate;
 mod model;
 mod size;
@@ -15,13 +17,15 @@ mod tune;
 mod validate;
 
 pub use cpulist::{CpuList, MAX_CPU};
-pub use edit::{KeyPart, Seed, TextEdit, edit_raw, edit_text, ensure_seed};
+pub use edit::{KeyPart, Seed, TextEdit, edit_raw, edit_text, ensure_id, ensure_seed};
+pub use flag::{BadFlag, Flag};
 pub use host::{
     HOST_SCHEMA, HostConfig, HostCpu, HostQemu, HostShutdown, Reserved, ShutdownTimeout, parse_host,
 };
+pub use lifecycle::{Delay, Lifecycle, OnCrash, RestartLimit, VmId};
 pub use migrate::{Migration, migrate_text, migrate_with};
 pub use model::*;
-pub use size::MemSize;
+pub use size::{MemSize, SizeError};
 pub use tune::Tune;
 pub use validate::{
     HYPERV_ENLIGHTENMENTS, Issue, PortForward, Protocol, RESERVED_ID_PREFIX, check_arg_edits,

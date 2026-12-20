@@ -82,12 +82,9 @@ extra_args = ["-chardev", "socket,id=test-serial,path={},server=on,wait=off", "-
         extra
     ))
     .unwrap();
-    let ctx = PlanContext {
-        state_dir: dir.path().join("state").display().to_string(),
-        run_dir: dir.path().join("run").display().to_string(),
-        ..PlanContext::default()
-    };
-    let host = kiln_hostinfo::probe(Path::new("/"));
+    let ctx = PlanContext::default();
+    let mut host = kiln_hostinfo::probe(Path::new("/"));
+    host.images = kiln_hostinfo::probe_images(Path::new("/"), [overlay.to_str().unwrap()]);
     let plan = kiln_plan::plan(&spec, &host, &ctx);
     let errors: Vec<_> = plan
         .notes
@@ -96,7 +93,10 @@ extra_args = ["-chardev", "socket,id=test-serial,path={},server=on,wait=off", "-
         .collect();
     assert!(plan.ok, "{errors:#?}");
 
-    let machines = Arc::new(Machines::default());
+    let machines = Arc::new(Machines::default().with_layout(kilnd::machines::Layout {
+        state: dir.path().join("state"),
+        run: dir.path().join("run"),
+    }));
     let vm = machines.start(&plan).await.unwrap();
     let started = Instant::now();
 
@@ -164,5 +164,5 @@ extra_args = ["-chardev", "socket,id=test-serial,path={},server=on,wait=off", "-
         &text[text.len().saturating_sub(3000)..]
     );
     eprintln!("guest shut down in {:?}", asked.elapsed());
-    assert_eq!(machines.state("guest-test"), State::Stopped);
+    assert_eq!(machines.state(&vm.id), State::Stopped);
 }
