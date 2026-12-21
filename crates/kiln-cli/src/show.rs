@@ -462,6 +462,295 @@ fn resource(r: &Resource) -> String {
     }
 }
 
+/// Formats a duration in seconds as e.g. `2d 3h 14m` or `42s`.
+pub fn duration_secs(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    let rem = secs % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m {rem}s")
+    } else if mins > 0 {
+        format!("{mins}m {rem}s")
+    } else {
+        format!("{rem}s")
+    }
+}
+
+/// Formats a byte count using binary units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut val = bytes as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx + 1 < UNITS.len() {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.1} {}", UNITS[idx])
+    }
+}
+
+pub fn host_status(s: &kiln_api::HostStatus) -> String {
+    let mut o = String::new();
+    if let Some(h) = &s.hostname {
+        let _ = writeln!(o, "{:<10} {h}", "hostname");
+    }
+    match (&s.vendor, &s.model) {
+        (Some(v), Some(m)) => {
+            let _ = writeln!(o, "{:<10} {v} {m}", "machine");
+        }
+        (Some(v), None) => {
+            let _ = writeln!(o, "{:<10} {v}", "machine");
+        }
+        (None, Some(m)) => {
+            let _ = writeln!(o, "{:<10} {m}", "machine");
+        }
+        (None, None) => {}
+    }
+    if let Some(b) = &s.bios {
+        let _ = writeln!(o, "{:<10} {b}", "bios");
+    }
+    if let Some(os) = &s.os {
+        let _ = writeln!(o, "{:<10} {os}", "os");
+    }
+    if let Some(up) = s.uptime_secs {
+        let _ = writeln!(o, "{:<10} {}", "uptime", duration_secs(up));
+    }
+    if let Some([l1, l5, l15]) = s.load {
+        let _ = writeln!(o, "{:<10} {l1:.2}  {l5:.2}  {l15:.2}", "load");
+    }
+    match (s.memory_available_mib, s.memory_total_mib) {
+        (Some(avail), Some(total)) => {
+            let _ = writeln!(o, "{:<10} {avail} / {total} MiB available", "memory");
+        }
+        (None, Some(total)) => {
+            let _ = writeln!(o, "{:<10} {total} MiB total", "memory");
+        }
+        (Some(avail), None) => {
+            let _ = writeln!(o, "{:<10} {avail} MiB available", "memory");
+        }
+        (None, None) => {}
+    }
+    if let Some(q) = &s.qemu {
+        let _ = writeln!(o, "{:<10} {q}", "qemu");
+    }
+    o
+}
+
+pub fn host_cpus(a: &kiln_api::CpuAllocation) -> String {
+    let mut o = String::new();
+    let reserved = if a.reserved.is_empty() {
+        "(none)"
+    } else {
+        a.reserved.as_str()
+    };
+    let _ = writeln!(o, "{:<10} {reserved}", "reserved");
+    if a.vms.is_empty() {
+        let _ = writeln!(o, "{:<10} (none running)", "vms");
+        return o;
+    }
+    let _ = writeln!(o, "vms");
+    for v in &a.vms {
+        let p = &v.placement;
+        let mut parts = Vec::new();
+        if p.pinned() {
+            parts.push(format!("vcpus {}", p.vcpu_set()));
+        } else if let Some(pool) = &p.pool {
+            parts.push(format!("shared pool {pool}"));
+        } else {
+            parts.push("vcpus unpinned".into());
+        }
+        if v.threads > 1 {
+            parts.push(format!("{} threads/core", v.threads));
+        }
+        if let Some(e) = &p.emulator {
+            parts.push(format!("emulator {e}"));
+        }
+        if let Some(io) = &p.iothreads {
+            parts.push(format!("iothreads {io}"));
+        }
+        if let Some(held) = &p.held {
+            parts.push(format!("held {held}"));
+        }
+        let _ = writeln!(o, "  {:<20} {}", v.vm, parts.join(", "));
+    }
+    o
+}
+
+pub fn host_changes(groups: &[kiln_api::HostChangeGroup]) -> String {
+    if groups.is_empty() {
+        return "no active host changes\n".into();
+    }
+    let mut o = String::new();
+    for g in groups {
+        if g.vms.is_empty() {
+            let _ = writeln!(o, "{}", g.owner);
+        } else {
+            let _ = writeln!(o, "{}  (vms: {})", g.owner, g.vms.join(", "));
+        }
+        for s in &g.steps {
+            let transition = match (&s.before, &s.after) {
+                (Some(b), Some(a)) => format!("{b} → {a}"),
+                (None, Some(a)) => format!("(none) → {a}"),
+                (Some(b), None) => format!("{b} → (none)"),
+                (None, None) => String::new(),
+            };
+            let _ = writeln!(o, "  {:<12} {:<24} {transition}", s.kind, s.target);
+        }
+    }
+    o
+}
+
+pub fn dir_listing(l: &kiln_api::DirListing) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "{:<10} {}", "directory", l.path);
+    if l.entries.is_empty() {
+        let _ = writeln!(o, "  (empty)");
+        return o;
+    }
+    for e in &l.entries {
+        let kind = match e.kind {
+            kiln_api::EntryKind::Dir => "dir",
+            kiln_api::EntryKind::File => "file",
+            kiln_api::EntryKind::Block => "block",
+            kiln_api::EntryKind::Broken => "broken",
+            kiln_api::EntryKind::Other => "other",
+        };
+        let size = e.size.map(human_bytes).unwrap_or_else(|| "-".into());
+        let link = e
+            .link
+            .as_deref()
+            .map(|t| format!(" -> {t}"))
+            .unwrap_or_default();
+        let _ = writeln!(o, "  {kind:<7} {:>10}  {}{link}", size, e.name);
+    }
+    if l.truncated {
+        let _ = writeln!(o, "  (truncated)");
+    }
+    o
+}
+
+pub fn log_entry(e: &kiln_api::LogEntry, time: &str) -> String {
+    let level = match e.level {
+        Level::Error => "error",
+        Level::Warn => "warn ",
+        Level::Info => "info ",
+    };
+    let vm = e.vm.as_deref().unwrap_or("-");
+    format!("{time}  {level}  {vm:<16}  {}\n", e.message)
+}
+
+pub fn stats_sample(s: &kiln_api::StatsSample, time: &str) -> String {
+    let mut o = String::new();
+    let cs = s.host.clocksource.as_deref().unwrap_or("-");
+    let _ = writeln!(
+        o,
+        "sample {time}  (interval {} ms, clocksource {cs})",
+        s.interval_ms
+    );
+    if !s.host.cpus.is_empty() {
+        let count = s.host.cpus.len();
+        let avg = s.host.cpus.iter().map(|c| c.busy as f64).sum::<f64>() / count as f64;
+        let hottest = s
+            .host
+            .cpus
+            .iter()
+            .max_by(|a, b| a.busy.total_cmp(&b.busy))
+            .unwrap();
+        let _ = writeln!(
+            o,
+            "host   {count} CPUs  avg {avg:.1}%  max CPU {} ({:.1}%)",
+            hottest.cpu, hottest.busy
+        );
+    }
+    for h in &s.host.hints {
+        let _ = writeln!(o, "  hint [{}] {}", hint_level(h.level), h.message);
+    }
+    if s.vms.is_empty() {
+        let _ = writeln!(o, "vms    (none running)");
+        return o;
+    }
+    for vm in &s.vms {
+        let _ = writeln!(o, "\nvm     {}  (other threads {:.1}%)", vm.vm, vm.other);
+        if let Some(ex) = &vm.exits {
+            let _ = writeln!(
+                o,
+                "  exits  {:.0}/s  (halt {:.0}, io {:.0}, mmio {:.0}, irq {:.0})",
+                ex.total, ex.halt, ex.io, ex.mmio, ex.irq
+            );
+        }
+        if !vm.vcpus.is_empty() {
+            let _ = writeln!(
+                o,
+                "  {:>4}  {:>6}  {:>7}  {:>7}  {:>10}",
+                "vCPU", "host", "busy%", "wait%", "exits/s"
+            );
+            for v in &vm.vcpus {
+                let host_cpu = v
+                    .host_cpu
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let exits = v
+                    .exits
+                    .map(|e| format!("{:.0}", e.total))
+                    .unwrap_or_else(|| "-".into());
+                let _ = writeln!(
+                    o,
+                    "  {:>4}  {:>6}  {:>6.1}%  {:>6.1}%  {:>10}",
+                    v.index, host_cpu, v.busy, v.wait, exits
+                );
+            }
+        }
+        for h in &vm.hints {
+            let _ = writeln!(o, "  hint [{}] {}", hint_level(h.level), h.message);
+        }
+    }
+    o
+}
+
+pub fn stats_summary_line(s: &kiln_api::StatsSample, time: &str) -> String {
+    let host_avg = if s.host.cpus.is_empty() {
+        0.0
+    } else {
+        s.host.cpus.iter().map(|c| c.busy as f64).sum::<f64>() / s.host.cpus.len() as f64
+    };
+    let vms: Vec<String> = s
+        .vms
+        .iter()
+        .map(|vm| {
+            let busy = if vm.vcpus.is_empty() {
+                0.0
+            } else {
+                vm.vcpus.iter().map(|v| v.busy as f64).sum::<f64>() / vm.vcpus.len() as f64
+            };
+            let wait = vm.vcpus.iter().map(|v| v.wait).fold(0.0_f32, f32::max);
+            let exits = vm
+                .exits
+                .map(|e| format!(" {:.0}ex/s", e.total))
+                .unwrap_or_default();
+            format!("{}: {busy:.1}% (wait {wait:.1}%{exits})", vm.vm)
+        })
+        .collect();
+    if vms.is_empty() {
+        format!("{time}  host {host_avg:5.1}%\n")
+    } else {
+        format!("{time}  host {host_avg:5.1}%  |  {}\n", vms.join("  "))
+    }
+}
+
+fn hint_level(level: Level) -> &'static str {
+    match level {
+        Level::Error => "error",
+        Level::Warn => "warn",
+        Level::Info => "info",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +768,16 @@ mod tests {
             command_line(&argv, " \\\n  "),
             "qemu \\\n  -S \\\n  -name guest=x"
         );
+    }
+
+    #[test]
+    fn formatting_helpers() {
+        assert_eq!(duration_secs(42), "42s");
+        assert_eq!(duration_secs(125), "2m 5s");
+        assert_eq!(duration_secs(3661), "1h 1m 1s");
+        assert_eq!(duration_secs(90061), "1d 1h 1m");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(2048), "2.0 KiB");
+        assert_eq!(human_bytes(1024 * 1024 * 1024), "1.0 GiB");
     }
 }

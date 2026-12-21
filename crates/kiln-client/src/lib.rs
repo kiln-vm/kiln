@@ -30,10 +30,10 @@ pub enum Error {
     Http(#[from] hyper::Error),
     #[error("kilnd answered {status}: {} ({}){}", .body.message, .body.code, issues(&.body.issues))]
     Api { status: StatusCode, body: ApiError },
-    #[error("「{0}」is not a VM name")]
+    #[error("'{0}' is not a VM name")]
     InvalidName(String),
     /// A snapshot or device ID that cannot be one.
-    #[error("「{0}」is not a valid ID")]
+    #[error("'{0}' is not a valid ID")]
     InvalidId(String),
     #[error("kilnd answered {status} with an unreadable body")]
     Status { status: StatusCode },
@@ -208,6 +208,66 @@ impl Client {
         self.get_json("/v1/host/changes").await
     }
 
+    /// Which host CPUs are reserved and which running VMs use the rest.
+    pub async fn host_cpus(&self) -> Result<kiln_api::CpuAllocation, Error> {
+        self.get_json("/v1/host/cpus").await
+    }
+
+    /// `host.toml`: its text, parsed settings and kilnd's `--qemu`.
+    pub async fn get_host_config(&self) -> Result<kiln_api::HostConfigDocument, Error> {
+        self.get_json("/v1/host/config").await
+    }
+
+    /// Saves `host.toml`; when `revision` is given, refuses if changed since.
+    pub async fn put_host_config(
+        &self,
+        toml: &str,
+        revision: Option<&str>,
+    ) -> Result<kiln_api::HostConfigDocument, Error> {
+        let path = match revision {
+            Some(rev) => format!("/v1/host/config?revision={}", encode_query(rev)),
+            None => "/v1/host/config".into(),
+        };
+        self.send_toml(hyper::Method::PUT, &path, toml).await
+    }
+
+    /// Checks whether a QEMU binary path is usable; `None` checks the default.
+    pub async fn check_qemu(&self, binary: Option<&str>) -> Result<kiln_api::QemuCheck, Error> {
+        let path = match binary {
+            Some(b) => format!("/v1/qemu?binary={}", encode_query(b)),
+            None => "/v1/qemu".into(),
+        };
+        self.get_json(&path).await
+    }
+
+    /// The monitoring samples kept in memory (last 10 minutes, oldest first).
+    pub async fn stats(&self) -> Result<kiln_api::StatsHistory, Error> {
+        self.get_json("/v1/stats").await
+    }
+
+    /// Default directory for new disk images and its free space.
+    pub async fn disk_storage(&self) -> Result<kiln_api::DiskStorage, Error> {
+        self.get_json("/v1/disks").await
+    }
+
+    /// Creates an empty qcow2 disk image; never overwrites.
+    pub async fn create_disk(
+        &self,
+        req: &kiln_api::NewDisk,
+    ) -> Result<kiln_api::CreatedDisk, Error> {
+        self.send_json(hyper::Method::POST, "/v1/disks", Some(req))
+            .await
+    }
+
+    /// Lists one directory on the host (`None` lists the default disk directory).
+    pub async fn list_dir(&self, path: Option<&str>) -> Result<kiln_api::DirListing, Error> {
+        let uri = match path {
+            Some(p) => format!("/v1/fs?path={}", encode_query(p)),
+            None => "/v1/fs".into(),
+        };
+        self.get_json(&uri).await
+    }
+
     /// The newest `limit` entries of kilnd's event log, oldest first.
     pub async fn log(
         &self,
@@ -253,10 +313,72 @@ impl Client {
 
     /// Stores a configuration; the daemon adds an identity seed if missing.
     pub async fn put_vm(&self, name: &str, toml: &str) -> Result<VmDocument, Error> {
+        self.put_vm_revision(name, toml, None).await
+    }
+
+    /// Stores a configuration; when `revision` is given, refuses if the file
+    /// changed since.
+    pub async fn put_vm_revision(
+        &self,
+        name: &str,
+        toml: &str,
+        revision: Option<&str>,
+    ) -> Result<VmDocument, Error> {
+        let query = revision
+            .map(|rev| format!("?revision={}", encode_query(rev)))
+            .unwrap_or_default();
         self.send_toml(
             hyper::Method::PUT,
-            &format!("/v1/vms/{}", checked(name)?),
+            &format!("/v1/vms/{}{query}", checked(name)?),
             toml,
+        )
+        .await
+    }
+
+    /// Deletes a stopped VM's configuration. Kept in history; disks and
+    /// firmware state are left untouched.
+    pub async fn delete_vm(&self, name: &str) -> Result<(), Error> {
+        self.send_json(
+            hyper::Method::DELETE,
+            &format!("/v1/vms/{}", checked(name)?),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// Earlier versions of a VM's configuration, newest first.
+    pub async fn vm_history(&self, name: &str) -> Result<Vec<kiln_api::ConfigVersion>, Error> {
+        self.get_json(&format!("/v1/vms/{}/history", checked(name)?))
+            .await
+    }
+
+    /// One earlier version of a VM's configuration with its text.
+    pub async fn vm_history_version(
+        &self,
+        name: &str,
+        id: &str,
+    ) -> Result<kiln_api::ConfigVersionText, Error> {
+        self.get_json(&format!(
+            "/v1/vms/{}/history/{}",
+            checked(name)?,
+            numeric_id(id)?
+        ))
+        .await
+    }
+
+    /// Opens a raw RFB (VNC) stream to a running VM via `Upgrade: kiln-vnc`.
+    /// When `client` is given, sends it in `kiln-client` for the audit log.
+    pub async fn vnc(
+        &self,
+        name: &str,
+        control: bool,
+        client: Option<&str>,
+    ) -> Result<TokioIo<hyper::upgrade::Upgraded>, Error> {
+        let query = if control { "?control=true" } else { "" };
+        self.upgrade_as(
+            &format!("/v1/vms/{}/vnc{query}", checked(name)?),
+            "kiln-vnc",
+            client,
         )
         .await
     }
@@ -537,13 +659,31 @@ fn parse_event(block: &str) -> Option<Result<StateChange, Error>> {
     (event == "state" && !data.is_empty()).then(|| serde_json::from_str(&data).map_err(Error::from))
 }
 
-/// VM names go into the URL path, so only valid names are sent.
-/// Snapshot ids are digits; anything else never reaches the URL.
-fn snapshot_id(id: &str) -> Result<&str, Error> {
+/// Snapshot and history version ids are digits; anything else never reaches
+/// the URL.
+fn numeric_id(id: &str) -> Result<&str, Error> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::InvalidId(id.to_string()));
     }
     Ok(id)
+}
+
+fn snapshot_id(id: &str) -> Result<&str, Error> {
+    numeric_id(id)
+}
+
+/// Percent-encodes one query parameter value (RFC 3986 unreserved bytes stay).
+fn encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 fn checked(name: &str) -> Result<&str, Error> {
@@ -559,5 +699,27 @@ fn checked(name: &str) -> Result<&str, Error> {
 fn log_connection_error(e: &hyper::Error) {
     if std::env::var_os("KILN_CLIENT_DEBUG").is_some() {
         eprintln!("kiln-client: connection error: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_query_components() {
+        assert_eq!(encode_query("abc-123_4.5~"), "abc-123_4.5~");
+        assert_eq!(
+            encode_query("/opt/vm studio/qemu?a=1&b=2"),
+            "%2Fopt%2Fvm%20studio%2Fqemu%3Fa%3D1%26b%3D2"
+        );
+    }
+
+    #[test]
+    fn validates_numeric_ids() {
+        assert_eq!(numeric_id("1700000000000").unwrap(), "1700000000000");
+        assert!(numeric_id("").is_err());
+        assert!(numeric_id("../123").is_err());
+        assert!(numeric_id("12a").is_err());
     }
 }

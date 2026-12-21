@@ -5,8 +5,10 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use kiln_client::Client;
 
+mod edit;
 mod plugin;
 mod show;
+mod vnc;
 
 /// Command-line client for kilnd. Talks to the daemon socket directly.
 #[derive(Parser)]
@@ -32,22 +34,43 @@ enum Command {
     Version,
     /// Who the daemon thinks you are.
     Whoami,
-    /// What the daemon knows about this host: CPUs, KVM, IOMMU, devices, firmware.
+    /// What the daemon knows about this host: CPUs, KVM, IOMMU, devices,
+    /// firmware, status, host.toml and active host changes.
     Host {
         /// Instead, check kernel and BIOS settings and suggest kernel
         /// command-line options. Changes nothing.
         #[arg(long)]
         advice: bool,
+        #[command(subcommand)]
+        command: Option<HostCommand>,
     },
     /// VM configurations and running VMs.
     #[command(subcommand)]
     Vm(VmCommand),
+    /// Disk images: list storage or create a new qcow2 image.
+    #[command(subcommand)]
+    Disk(DiskCommand),
     /// USB devices of a running VM: list, plug in, unplug. Changes last for
     /// this run only.
     #[command(subcommand)]
     Usb(UsbCommand),
     /// Follow state changes of all VMs until interrupted.
     Events,
+    /// kilnd's event log (newest entries, oldest first).
+    Log {
+        /// Only entries about this VM.
+        #[arg(long)]
+        vm: Option<String>,
+        /// At most this many entries.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Recent host CPU and running VM vCPU / VM-exit monitoring samples.
+    Stats {
+        /// Show a summary line for every sample kept in memory (up to 10 minutes).
+        #[arg(long)]
+        all: bool,
+    },
     /// kilnd's audit log, newest first: who changed what, and the answer.
     Audit {
         /// Only requests about this VM.
@@ -126,6 +149,55 @@ impl OnceArgs {
 }
 
 #[derive(Subcommand)]
+enum HostCommand {
+    /// Check kernel and BIOS settings and suggest kernel command-line options.
+    Advice,
+    /// Live host status: hostname, machine model, uptime, load, memory, QEMU.
+    Status,
+    /// Which host CPUs are reserved and which running VMs hold the rest.
+    Cpus,
+    /// Host changes currently in effect for running VMs (undo journals).
+    Changes,
+    /// Check whether a QEMU binary path is usable (default: host's default QEMU).
+    Qemu {
+        /// Absolute path to a QEMU binary.
+        binary: Option<String>,
+    },
+    /// View or update `host.toml`.
+    #[command(subcommand)]
+    Config(HostConfigCommand),
+}
+
+#[derive(Subcommand)]
+enum HostConfigCommand {
+    /// Print the stored `host.toml` (or the minimal default when none exists).
+    Show,
+    /// Store a `host.toml` file after validating it.
+    Apply { file: PathBuf },
+    /// Open `host.toml` in `$VISUAL` / `$EDITOR` and save it on exit.
+    Edit,
+}
+
+#[derive(Subcommand)]
+enum DiskCommand {
+    /// Show the default disk directory, free space and files (or list PATH).
+    #[command(visible_alias = "ls")]
+    List {
+        /// Absolute host directory path to list; defaults to `<state_dir>/disks`.
+        path: Option<String>,
+    },
+    /// Create an empty qcow2 disk image via kilnd; never overwrites.
+    Create {
+        /// File name inside the default disk directory (`.qcow2` added if omitted),
+        /// or an absolute path ending in `.qcow2`.
+        path: String,
+        /// Virtual size, e.g. `128G` or `1T`.
+        #[arg(long)]
+        size: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum VmCommand {
     /// List configurations.
     List,
@@ -134,11 +206,32 @@ enum VmCommand {
     /// Store a configuration file (create or replace). The name is taken
     /// from the file; an identity seed is added when missing.
     Apply { file: PathBuf },
+    /// Open a stored VM configuration in `$VISUAL` / `$EDITOR` and save it.
+    Edit { name: String },
+    /// Delete a stopped VM's configuration. Kept in history; disks and
+    /// firmware state are left untouched.
+    Delete { name: String },
+    /// Earlier versions of a VM's configuration: list, view, or revert to one.
+    #[command(subcommand)]
+    History(HistoryCommand),
     /// Plan and start a VM; returns once the guest runs.
     Start {
         name: String,
         #[command(flatten)]
         once: OnceArgs,
+    },
+    /// Expose a running VM's VNC screen on a local TCP port for a VNC viewer.
+    Vnc {
+        name: String,
+        /// Request keyboard and mouse control (requires `display.input = true`).
+        #[arg(long)]
+        control: bool,
+        /// Local address to listen on.
+        #[arg(long, default_value = "127.0.0.1:5900")]
+        listen: String,
+        /// Exit after the first VNC viewer disconnects.
+        #[arg(long)]
+        once: bool,
     },
     /// Press the power button and wait for the guest to shut down; stop
     /// QEMU if it has not after the timeout.
@@ -204,6 +297,16 @@ enum VmCommand {
         #[arg(long)]
         save: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum HistoryCommand {
+    /// List saved earlier versions of a VM's configuration, newest first.
+    List { name: String },
+    /// Print one saved earlier version of a VM's configuration.
+    Show { name: String, id: String },
+    /// Replace the current configuration with an earlier version.
+    Revert { name: String, id: String },
 }
 
 #[derive(Subcommand)]
@@ -294,7 +397,20 @@ const PLAN_HAS_ERRORS: u8 = 2;
 
 async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
     match &args.command {
-        Command::Host { advice: true } => {
+        Command::Host {
+            advice: true,
+            command: Some(_),
+        } => {
+            anyhow::bail!("--advice cannot be combined with a host subcommand");
+        }
+        Command::Host {
+            advice: true,
+            command: None,
+        }
+        | Command::Host {
+            advice: false,
+            command: Some(HostCommand::Advice),
+        } => {
             let a = client.host_advice().await?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&a)?);
@@ -317,12 +433,180 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
-        Command::Host { advice: false } => {
+        Command::Host {
+            advice: false,
+            command: None,
+        } => {
             let h = client.host().await?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&h)?);
             } else {
                 print!("{}", show::host(&h));
+            }
+        }
+        Command::Host {
+            advice: false,
+            command: Some(HostCommand::Status),
+        } => {
+            let s = client.host_status().await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                print!("{}", show::host_status(&s));
+            }
+        }
+        Command::Host {
+            advice: false,
+            command: Some(HostCommand::Cpus),
+        } => {
+            let c = client.host_cpus().await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&c)?);
+            } else {
+                print!("{}", show::host_cpus(&c));
+            }
+        }
+        Command::Host {
+            advice: false,
+            command: Some(HostCommand::Changes),
+        } => {
+            let g = client.host_changes().await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&g)?);
+            } else {
+                print!("{}", show::host_changes(&g));
+            }
+        }
+        Command::Host {
+            advice: false,
+            command: Some(HostCommand::Qemu { binary }),
+        } => {
+            let q = client.check_qemu(binary.as_deref()).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&q)?);
+            } else {
+                println!("{:<10} {}", "binary", q.binary);
+                if let Some(v) = &q.version {
+                    println!("{:<10} {v}", "version");
+                }
+                if let Some(p) = &q.problem {
+                    println!("{:<10} {p}", "problem");
+                }
+            }
+            if q.problem.is_some() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Host {
+            advice: false,
+            command: Some(HostCommand::Config(cmd)),
+        } => match cmd {
+            HostConfigCommand::Show => {
+                let doc = client.get_host_config().await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    if !doc.exists {
+                        eprintln!("# host.toml does not exist yet (showing default template)");
+                    }
+                    print!("{}", doc.text);
+                    for i in &doc.issues {
+                        eprintln!("invalid: {i}");
+                    }
+                }
+            }
+            HostConfigCommand::Apply { file } => {
+                let text = std::fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let doc = client.put_host_config(&text, None).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    println!("stored host.toml");
+                }
+            }
+            HostConfigCommand::Edit => {
+                let doc = client.get_host_config().await?;
+                let rev = doc.revision.clone();
+                let outcome = edit::edit_and_save("host", &doc.text, |edited| {
+                    let rev = rev.clone();
+                    async move { client.put_host_config(&edited, Some(&rev)).await }
+                })
+                .await?;
+                match outcome {
+                    edit::EditOutcome::Unchanged => {
+                        if args.json {
+                            println!("{}", serde_json::json!({ "changed": false }));
+                        } else {
+                            println!("no changes");
+                        }
+                    }
+                    edit::EditOutcome::Saved(saved) => {
+                        if args.json {
+                            println!("{}", serde_json::to_string_pretty(&saved)?);
+                        } else {
+                            println!("stored host.toml");
+                        }
+                    }
+                }
+            }
+        },
+        Command::Disk(DiskCommand::List { path }) => match path {
+            None => {
+                let storage = client.disk_storage().await?;
+                let listing = match client.list_dir(Some(&storage.dir)).await {
+                    Ok(l) => Some(l),
+                    Err(kiln_client::Error::Api { status, .. }) if status == 404 => None,
+                    Err(e) => return Err(e.into()),
+                };
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "storage": storage,
+                            "listing": listing,
+                        }))?
+                    );
+                } else {
+                    println!("{:<10} {}", "directory", storage.dir);
+                    if let Some(free) = storage.free_bytes {
+                        println!("{:<10} {}", "free", show::human_bytes(free));
+                    }
+                    match listing {
+                        Some(l) if !l.entries.is_empty() => {
+                            for line in show::dir_listing(&l).lines().skip(1) {
+                                println!("{line}");
+                            }
+                        }
+                        _ => println!("  (empty)"),
+                    }
+                }
+            }
+            Some(dir) => {
+                let listing = client.list_dir(Some(dir)).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&listing)?);
+                } else {
+                    print!("{}", show::dir_listing(&listing));
+                }
+            }
+        },
+        Command::Disk(DiskCommand::Create { path, size }) => {
+            let full_path = resolve_disk_path(client, path).await?;
+            let created = client
+                .create_disk(&kiln_api::NewDisk {
+                    path: full_path,
+                    size: size.clone(),
+                })
+                .await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&created)?);
+            } else {
+                println!(
+                    "created {} ({})",
+                    created.path,
+                    kiln_spec::MemSize::from_mib(created.size_mib)
+                );
             }
         }
         Command::Vm(VmCommand::List) => {
@@ -373,9 +657,88 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
+        Command::Vm(VmCommand::Edit { name }) => {
+            let doc = client.get_vm(name).await?;
+            let rev = doc.revision.clone();
+            let outcome = edit::edit_and_save(&format!("vm-{name}"), &doc.text, |edited| {
+                let rev = rev.clone();
+                async move { client.put_vm_revision(name, &edited, Some(&rev)).await }
+            })
+            .await?;
+            match outcome {
+                edit::EditOutcome::Unchanged => {
+                    if args.json {
+                        println!("{}", serde_json::json!({ "vm": name, "changed": false }));
+                    } else {
+                        println!("no changes");
+                    }
+                }
+                edit::EditOutcome::Saved(saved) => {
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&saved)?);
+                    } else {
+                        println!("stored {name}");
+                    }
+                }
+            }
+        }
+        Command::Vm(VmCommand::Delete { name }) => {
+            client.delete_vm(name).await?;
+            if args.json {
+                println!("{}", serde_json::json!({ "deleted": name }));
+            } else {
+                println!(
+                    "deleted {name} (kept in history; disks and firmware state were not touched)"
+                );
+            }
+        }
+        Command::Vm(VmCommand::History(cmd)) => match cmd {
+            HistoryCommand::List { name } => {
+                let list = client.vm_history(name).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else if list.is_empty() {
+                    println!("no history");
+                } else {
+                    for v in list {
+                        println!(
+                            "{:<16} {}  {}",
+                            v.id,
+                            local_time(v.time),
+                            show::human_bytes(v.size)
+                        );
+                    }
+                }
+            }
+            HistoryCommand::Show { name, id } => {
+                let ver = client.vm_history_version(name, id).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&ver)?);
+                } else {
+                    print!("{}", ver.text);
+                }
+            }
+            HistoryCommand::Revert { name, id } => {
+                let ver = client.vm_history_version(name, id).await?;
+                let doc = client.put_vm(name, &ver.text).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    println!("reverted {name} to version {id}");
+                }
+            }
+        },
         Command::Vm(VmCommand::Start { name, once }) => {
             let st = client.start_vm_with(name, &once.options()?).await?;
             print_status(args.json, &st)?;
+        }
+        Command::Vm(VmCommand::Vnc {
+            name,
+            control,
+            listen,
+            once,
+        }) => {
+            vnc::bridge(client, name, listen, *control, *once, args.json).await?;
         }
         Command::Vm(VmCommand::Shutdown { name, timeout }) => {
             if !args.json {
@@ -478,18 +841,18 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 if args.json {
                     println!("{}", serde_json::to_string_pretty(&all)?);
                 } else if all.is_empty() {
-                    println!("没有快照");
+                    println!("no snapshots");
                 } else {
                     for s in all {
                         println!(
                             "{:<16} {}  {}{}",
                             s.id,
                             local_time(s.created),
-                            s.label.as_deref().unwrap_or("（未命名）"),
+                            s.label.as_deref().unwrap_or("(unnamed)"),
                             if s.missing.is_empty() {
                                 String::new()
                             } else {
-                                format!("  缺失：{}", s.missing.join("、"))
+                                format!("  missing: {}", s.missing.join(", "))
                             }
                         );
                     }
@@ -500,7 +863,8 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 if args.json {
                     println!("{}", serde_json::to_string_pretty(&s)?);
                 } else {
-                    println!("已拍快照 {}（{} 块磁盘）", s.id, s.disks.len());
+                    let plural = if s.disks.len() == 1 { "" } else { "s" };
+                    println!("created snapshot {} ({} disk{plural})", s.id, s.disks.len());
                 }
             }
             SnapshotCommand::Revert { name, id } => {
@@ -508,13 +872,13 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 if args.json {
                     println!("{}", serde_json::to_string_pretty(&s)?);
                 } else {
-                    println!("已回滚到快照 {}", s.id);
+                    println!("reverted to snapshot {}", s.id);
                 }
             }
             SnapshotCommand::Delete { name, id } => {
                 client.delete_snapshot(name, id).await?;
                 if !args.json {
-                    println!("已删除快照 {id}");
+                    println!("deleted snapshot {id}");
                 }
             }
         },
@@ -522,7 +886,7 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
             let runs = client.logs(name).await?;
             match run.as_deref() {
                 None if args.json => println!("{}", serde_json::to_string_pretty(&runs)?),
-                None if runs.is_empty() => println!("没有日志"),
+                None if runs.is_empty() => println!("no logs"),
                 None => {
                     for r in &runs {
                         println!(
@@ -537,10 +901,12 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                     let run = if which == "latest" {
                         runs.first()
                             .map(|r| r.run)
-                            .ok_or_else(|| anyhow::anyhow!("{name} 没有日志"))?
+                            .ok_or_else(|| anyhow::anyhow!("{name} has no logs"))?
                     } else {
                         which.parse().map_err(|_| {
-                            anyhow::anyhow!("运行要写列表里的数字或 latest：{which}")
+                            anyhow::anyhow!(
+                                "run must be a number from the list or `latest`: {which}"
+                            )
                         })?
                     };
                     let log = client.process_log(name, run, process).await?;
@@ -548,7 +914,7 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                         println!("{}", serde_json::to_string_pretty(&log)?);
                     } else {
                         if log.truncated {
-                            eprintln!("（只显示最后 256 KiB）");
+                            eprintln!("(showing last 256 KiB)");
                         }
                         print!("{}", log.text);
                     }
@@ -612,6 +978,33 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&left)?);
             } else {
                 println!("unplugged {id} from {vm}");
+            }
+        }
+        Command::Log { vm, limit } => {
+            let entries = client.log(vm.as_deref(), *limit).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else if entries.is_empty() {
+                println!("no log entries");
+            } else {
+                for e in &entries {
+                    print!("{}", show::log_entry(e, &local_time(e.time)));
+                }
+            }
+        }
+        Command::Stats { all } => {
+            let history = client.stats().await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&history)?);
+            } else if history.samples.is_empty() {
+                println!("no samples yet");
+            } else if *all {
+                for s in &history.samples {
+                    print!("{}", show::stats_summary_line(s, &local_time(s.time)));
+                }
+            } else {
+                let latest = history.samples.last().unwrap();
+                print!("{}", show::stats_sample(latest, &local_time(latest.time)));
             }
         }
         Command::Audit { vm, limit } => {
@@ -756,6 +1149,9 @@ fn print_status(json: bool, st: &kiln_api::VmStatus) -> anyhow::Result<()> {
     if let Some(pid) = st.pid {
         println!("{:<10} {pid}", "pid");
     }
+    if let Some(up) = st.uptime_secs {
+        println!("{:<10} {}", "uptime", show::duration_secs(up));
+    }
     if let Some(p) = &st.placement {
         if p.pinned() {
             println!("{:<10} {}", "vcpus", p.vcpu_set());
@@ -817,6 +1213,30 @@ fn reason(r: kiln_api::AuthReason) -> &'static str {
     }
 }
 
+/// Turns either an absolute path or a bare filename into the absolute `.qcow2`
+/// path expected by `POST /v1/disks`.
+async fn resolve_disk_path(client: &Client, input: &str) -> anyhow::Result<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("disk path cannot be empty");
+    }
+    if trimmed.starts_with('/') {
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.contains('/') || trimmed == "." || trimmed == ".." {
+        anyhow::bail!(
+            "give either a bare filename for the default disk directory, or an absolute path starting with /"
+        );
+    }
+    let storage = client.disk_storage().await?;
+    let file = if trimmed.ends_with(".qcow2") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.qcow2")
+    };
+    Ok(PathBuf::from(storage.dir).join(file).display().to_string())
+}
+
 /// Milliseconds since the epoch as local `YYYY-MM-DD HH:MM:SS`.
 fn local_time(ms: u64) -> String {
     let secs = (ms / 1000) as nix::libc::time_t;
@@ -834,4 +1254,77 @@ fn local_time(ms: u64) -> String {
         tm.tm_min,
         tm.tm_sec
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_existing_and_new_commands() {
+        // Existing host forms stay backwards-compatible.
+        let a = Args::try_parse_from(["kiln", "host"]).unwrap();
+        assert!(matches!(
+            a.command,
+            Command::Host {
+                advice: false,
+                command: None
+            }
+        ));
+        let a = Args::try_parse_from(["kiln", "host", "--advice"]).unwrap();
+        assert!(matches!(
+            a.command,
+            Command::Host {
+                advice: true,
+                command: None
+            }
+        ));
+
+        // New host subcommands.
+        for argv in [
+            vec!["kiln", "host", "advice"],
+            vec!["kiln", "host", "status"],
+            vec!["kiln", "host", "cpus"],
+            vec!["kiln", "host", "changes"],
+            vec!["kiln", "host", "qemu"],
+            vec!["kiln", "host", "qemu", "/usr/bin/qemu-system-x86_64"],
+            vec!["kiln", "host", "config", "show"],
+            vec!["kiln", "host", "config", "edit"],
+            vec!["kiln", "host", "config", "apply", "/tmp/host.toml"],
+        ] {
+            Args::try_parse_from(argv).unwrap();
+        }
+
+        // New vm, disk, log, stats subcommands.
+        for argv in [
+            vec!["kiln", "vm", "edit", "win11"],
+            vec!["kiln", "vm", "delete", "win11"],
+            vec!["kiln", "vm", "history", "list", "win11"],
+            vec!["kiln", "vm", "history", "show", "win11", "1700000000000"],
+            vec!["kiln", "vm", "history", "revert", "win11", "1700000000000"],
+            vec!["kiln", "vm", "vnc", "win11"],
+            vec![
+                "kiln",
+                "vm",
+                "vnc",
+                "win11",
+                "--control",
+                "--listen",
+                "127.0.0.1:5901",
+                "--once",
+            ],
+            vec!["kiln", "disk", "list"],
+            vec!["kiln", "disk", "ls", "/var/lib/kiln"],
+            vec!["kiln", "disk", "create", "data", "--size", "128G"],
+            vec!["kiln", "log"],
+            vec!["kiln", "log", "--vm", "win11", "--limit", "20"],
+            vec!["kiln", "stats"],
+            vec!["kiln", "stats", "--all"],
+        ] {
+            Args::try_parse_from(argv).unwrap();
+        }
+
+        // `vm history revert` requires both name and version ID.
+        assert!(Args::try_parse_from(["kiln", "vm", "history", "revert", "win11"]).is_err());
+    }
 }

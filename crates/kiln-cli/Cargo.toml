@@ -22,7 +22,7 @@ kiln-spec.workspace = true
 nix = { workspace = true, features = ["user"] }
 serde_json.workspace = true
 toml.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "signal"] }
 
 [lints]
 workspace = true

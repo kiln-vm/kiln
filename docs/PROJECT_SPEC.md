@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [架构](ARCHITECTURE.md) · [配置](CONFIG.md) · [插件](PLUGINS.md) · [验收与遗留项](ROADMAP.md#3-验收与遗留项)
 
-本页说明 v0.9.0 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
+本页说明 v0.9.1 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
 
 [守护进程](#4-kilnd) · [失联与重连](#接管与失联) · [网关](#5-kiln-gateway) · [命令行](#6-kiln命令行) · [API](#7-api) · [配置与计划](#8-配置与计划) · [文件位置](#9-文件与路径) · [验证](#10-验证)
 
@@ -226,16 +226,21 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 6. kiln（命令行）
 
-- 源码在 `crates/kiln-cli`，生成的可执行文件名为 `kiln`。
+- 源码在 `crates/kiln-cli`，生成的可执行文件名为 `kiln`，命令行输出统一为英文。
 - 子命令：
   - `status`（健康状态 + 版本 + 调用者身份）、`version`、`whoami`；
-  - `host`：宿主机信息摘要（CPU 与 L3 域、内存、KVM、IOMMU、PCI、USB、固件）；`host --advice`：内核参数和 BIOS 的检查与建议值；
-  - `vm list`（带运行状态）、`vm show <名称>`、`vm apply <文件>`（名称取自文件）；
-  - `vm start <名称>`、`vm shutdown <名称> [--timeout 秒]`、`vm stop <名称>`、`vm reset|pause|resume <名称>`、`vm status [<名称>]`、`vm adjust <名称> [--pin …] [--emulator-cpus …] [--iothread-cpus …] [--nice …] [--isolate-host on|off] [--migrate-irqs on|off] [--performance on|off] [--halt-poll-ns …] [--save]`；
-  - `vm snapshot list|create|revert|delete <名称> [<id>] [--label 名称]`：关机状态的快照。
-  - `vm logs <名称>`：列出保留日志的运行；`vm logs <名称> <运行>|latest [--process qemu]`：一个进程这次运行的日志（最后 256 KiB）。`vm status <名称>` 另外显示上次运行怎么结束的。
+  - `host`：宿主机信息摘要（CPU 与 L3 域、内存、KVM、IOMMU、PCI、USB、固件）；`host --advice` / `host advice`：内核参数和 BIOS 的检查与建议值；`host status`：主机名、机型、BIOS、系统、运行时间、负载、可用内存与 QEMU 版本；`host cpus`：宿主机保留核与运行中虚拟机的 CPU 分配；`host changes`：正在生效的宿主机改动（回滚日志）；`host qemu [<路径>]`：检查默认或指定 QEMU 可执行文件；`host config show|apply|edit`：查看、应用或通过 `$VISUAL`/`$EDITOR` 编辑 `host.toml`；
+  - `vm list`（带运行状态）、`vm show <名称>`、`vm apply <文件>`（名称取自文件）、`vm edit <名称>`（通过 `$VISUAL`/`$EDITOR` 编辑并按 `revision` 校验保存）、`vm delete <名称>`（删除已停止虚拟机的配置，保留历史，不动磁盘与固件状态）；
+  - `vm history list|show|revert <名称> [<id>]`：查看或回滚历史配置版本；
+  - `vm start <名称>`、`vm shutdown <名称> [--timeout 秒]`、`vm stop <名称>`、`vm reset|pause|resume <名称>`、`vm status [<名称>]`（含运行时长与上次退出信息）、`vm adjust <名称> [--pin …] [--emulator-cpus …] [--iothread-cpus …] [--nice …] [--isolate-host on|off] [--migrate-irqs on|off] [--performance on|off] [--halt-poll-ns …] [--save]`；
+  - `vm vnc <名称> [--control] [--listen 地址] [--once]`：通过 `Upgrade: kiln-vnc`（审计标识 `kiln-client: cli`）把运行中虚拟机的远程画面桥接到本地 TCP 端口；
+  - `vm snapshot list|create|revert|delete <名称> [<id>] [--label 名称]`：关机状态的快照；
+  - `vm logs <名称>`：列出保留日志的运行；`vm logs <名称> <运行>|latest [--process qemu]`：一个进程这次运行的日志（最后 256 KiB）；
+  - `disk list|ls [<目录>]`：查看默认磁盘目录、剩余空间和文件列表（或列出指定目录）；`disk create <名称|绝对路径> --size <大小>`：通过 kilnd 创建空 qcow2 镜像（纯文件名自动放默认目录并补 `.qcow2`）；
   - `usb list <虚拟机>`、`usb attach <虚拟机> <厂商:产品>` 或 `usb attach <虚拟机> --bus <总线> --addr <地址>`、`usb detach <虚拟机> <设备 ID>`：只对这次运行生效；
   - `events`：持续输出所有虚拟机的状态变化，直到被中断；
+  - `log [--vm 名称] [--limit 条数]`：kilnd 事件日志，默认最近 50 条；
+  - `stats [--all]`：宿主机 CPU 与运行中虚拟机 vCPU / VM-exit 监控采样（默认最新一条，`--all` 显示内存保留的全部历史）；
   - `audit [--vm 名称] [--limit 条数]`：审计日志，默认最近 50 条，按时间顺序输出；
   - `bench [--cpus 列表] [--seconds 秒] [--interval-us 微秒] [--priority 0-99]`：在宿主机这一侧测定时器唤醒延迟，输出每个核的最小、平均、p99、p99.9、最大延迟、超过 100 µs 的次数、每秒中断数和最多的三个中断源；
   - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；插件新增或修改的参数和宿主机改动单独标出；计划有错误时退出码为 2；

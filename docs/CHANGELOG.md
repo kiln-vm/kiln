@@ -6,6 +6,21 @@
 
 ---
 
+## [v0.9.1] - 2026-12-21（CLI 补齐后端接口并统一英文输出）
+
+补齐 `kiln-client` 与 `kiln` 命令行中尚未接出的 `kilnd` 后端接口，统一命令行输出为英文，并同步更新 [PROJECT_SPEC.md](PROJECT_SPEC.md#6-kiln命令行)。
+
+### 新增
+- `kiln vm` 新增 `edit`（通过 `$VISUAL`/`$EDITOR` 编辑并按 `revision` 校验保存）、`delete`（删除已停止虚拟机配置）、`history list|show|revert`（查看和回滚历史配置）与 `vnc`（通过 `Upgrade: kiln-vnc` 桥接本地 TCP 端口，带 `kiln-client: cli` 审计头）。
+- `kiln host` 新增 `advice`、`status`、`cpus`、`changes`、`qemu [<路径>]` 与 `config show|apply|edit`（保留 `kiln host` 与 `kiln host --advice` 兼容）。
+- 新增顶层命令 `kiln disk list|create`、`kiln log` 与 `kiln stats [--all]`；`kiln vm status` 补齐运行时长 `uptime` 显示。
+- `kiln-client` 同步补齐 `delete_vm`、`put_vm_revision`、`vm_history`、`vm_history_version`、`vnc`、`host_cpus`、`get_host_config`、`put_host_config`、`check_qemu`、`disk_storage`、`create_disk`、`list_dir`、`stats` 与查询参数编码。
+
+### 修改
+- 统一 `kiln-cli`（含 `vm snapshot`、`vm logs`）与 `kiln-client` 报错输出为英文。
+
+---
+
 ## [v0.9.0] - 2026-12-20（USB 回插、失联恢复、插件白名单与后端整改）
 
 USB 设备拔插后自动重授权连回；运行中 QMP 断线改为失联并保留资源、定时重连；统一名称/ID 索引并拒绝重复 ID 副本操作原机；插件收紧选项白名单并共享独占选项清单；完成 [ROADMAP §3.1](ROADMAP.md#31-后端整改计划) 后端整改（内部类型化、统一宿主机运行期读取、预览检查、领域层接管事件与编排、异步写盘与命令超时回收）。Win11 随宿主机重启开机自启仍待真机验收。
