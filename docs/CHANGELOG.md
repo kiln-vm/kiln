@@ -6,6 +6,16 @@
 
 ---
 
+## [v0.9.2] - 2026-12-21（原生支持 `igb` 网卡模型）
+
+在 `[[network]]` 配置规范与计划生成器中原生命名支持上游 QEMU `igb`（Intel 82576）PCIe 网卡，并同步更新 OpenAPI、TypeScript 类型与配置文档。
+
+### 新增
+- `kiln-spec`：`NicModel` 新增 `igb`（配置写法 `model = "igb"`）。
+- `kiln-plan`：`NicModel::Igb` 映射为 `-device igb,...` 并接入 PCIe Root Port，补充单元测试。
+
+---
+
 ## [v0.9.1] - 2026-12-21（CLI 补齐后端接口并统一英文输出）
 
 补齐 `kiln-client` 与 `kiln` 命令行中尚未接出的 `kilnd` 后端接口，统一命令行输出为英文，并同步更新 [PROJECT_SPEC.md](PROJECT_SPEC.md#6-kiln命令行)。
