@@ -95,7 +95,7 @@ media = "cdrom"            # disk（默认）| cdrom；光驱固定接 SATA、�
 
 [[network]]
 mode = "user"              # user（QEMU 内置 NAT）| bridge | tap
-# model = "e1000e"         # virtio | e1000e；随系统：Windows 默认 e1000e，其他默认 virtio
+# model = "e1000e"         # virtio | e1000e | igb；随系统：Windows 默认 e1000e，其他默认 virtio
 forward = ["tcp:127.0.0.1:2222-22"]   # 只用于 user 模式；地址省略时只监听 127.0.0.1
 # mac = "…"                # 默认由身份种子生成
 

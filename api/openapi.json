@@ -5923,7 +5923,8 @@
         "type": "string",
         "enum": [
           "virtio",
-          "e1000e"
+          "e1000e",
+          "igb"
         ]
       },
       "Note": {

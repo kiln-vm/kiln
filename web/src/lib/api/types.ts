@@ -1047,7 +1047,7 @@ export type NewSnapshot = {
   label?: string | null;
 };
 
-export type NicModel = 'virtio' | 'e1000e';
+export type NicModel = 'virtio' | 'e1000e' | 'igb';
 
 export type Note = {
   /** Stable identifier, e.g. `pci.group_incomplete`. */

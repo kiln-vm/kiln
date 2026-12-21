@@ -593,6 +593,7 @@ pub enum NetMode {
 pub enum NicModel {
     Virtio,
     E1000e,
+    Igb,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

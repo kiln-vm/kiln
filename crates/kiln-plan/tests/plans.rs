@@ -1440,3 +1440,13 @@ fn plugins_may_only_introduce_reviewed_flags_and_cannot_switch_vm() {
         .is_err()
     );
 }
+
+#[test]
+fn network_model_igb_emits_igb_device() {
+    let mut s = spec("linux-minimal");
+    s.networks[0].model = Some(kiln_spec::NicModel::Igb);
+    let p = plan(&s, &ryzen(), &PlanContext::default());
+    let net0 = arg(&p, "net0");
+    assert!(net0.starts_with("igb,id=net0,netdev=net0,"), "{net0}");
+    assert!(net0.contains(",bus=kiln-rp"), "{net0}");
+}

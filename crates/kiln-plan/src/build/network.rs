@@ -85,6 +85,7 @@ impl Builder<'_> {
             }) {
                 NicModel::Virtio => "virtio-net-pci",
                 NicModel::E1000e => "e1000e",
+                NicModel::Igb => "igb",
             };
             let rp = self.root_port();
             self.device(
