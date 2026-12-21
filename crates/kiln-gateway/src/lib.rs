@@ -42,11 +42,17 @@ pub struct Settings {
     pub daemon_socket: std::path::PathBuf,
     pub token: Token,
     pub extra_hosts: Vec<String>,
+    /// Let every request in without logging in. Only for a gateway that
+    /// listens on a loopback address and answers to no other names (the
+    /// caller checks): then the Host and Origin rules still keep other
+    /// sites out, and only programs on this computer can reach it.
+    pub no_login: bool,
 }
 
 pub struct Inner {
     pub client: Client,
     pub token: Token,
+    pub no_login: bool,
     pub sessions: Sessions,
     pub hosts: AllowedHosts,
 }
@@ -57,6 +63,7 @@ pub fn state(settings: Settings) -> AppState {
     Arc::new(Inner {
         client: Client::new(settings.daemon_socket),
         token: settings.token,
+        no_login: settings.no_login,
         sessions: Sessions::new(SESSION_TTL),
         hosts: AllowedHosts::new(settings.listen, &settings.extra_hosts),
     })
@@ -93,6 +100,9 @@ pub(crate) fn json_error(code: ErrorCode, message: impl Into<String>) -> Respons
 }
 
 fn is_logged_in(state: &Inner, headers: &HeaderMap) -> bool {
+    if state.no_login {
+        return true;
+    }
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

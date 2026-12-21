@@ -38,6 +38,10 @@ fn start_daemon(dir: &Path) -> (PathBuf, oneshot::Sender<()>) {
 }
 
 fn fixture(with_daemon: bool) -> Fixture {
+    fixture_with(with_daemon, false)
+}
+
+fn fixture_with(with_daemon: bool, no_login: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let (socket, stop) = if with_daemon {
         let (p, s) = start_daemon(dir.path());
@@ -51,6 +55,7 @@ fn fixture(with_daemon: bool) -> Fixture {
         daemon_socket: socket,
         token: token.clone(),
         extra_hosts: vec![],
+        no_login,
     });
     Fixture {
         app: kiln_gateway::router(state),
@@ -118,6 +123,32 @@ async fn api_needs_login() {
     let (status, _, body) = send(&f.app, get("/api/v1/health").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["code"], "unauthorized");
+}
+
+#[tokio::test]
+async fn without_login_only_other_sites_are_kept_out() {
+    let f = fixture_with(true, true);
+    let (status, _, body) = send(&f.app, get("/api/v1/whoami").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, body) = send(&f.app, get("/auth/session").body(Body::empty()).unwrap()).await;
+    assert_eq!(body["authenticated"], true);
+
+    let foreign = Request::get("/api/v1/whoami")
+        .header(header::HOST, "evil.example:8730")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&f.app, foreign).await.2["code"], "host_not_allowed");
+    let forged = Request::post("/api/v1/vms/x/stop")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&f.app, forged).await.2["code"], "origin_not_allowed");
+    let cross = get("/api/v1/whoami")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&f.app, cross).await.2["code"], "cross_site");
 }
 
 #[tokio::test]

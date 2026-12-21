@@ -77,7 +77,7 @@ path = "/var/lib/kiln/images/win11.qcow2"   # 绝对路径；/dev/ 下的块设�
 # id = "system"            # 默认 disk0、disk1……
 # format = "qcow2"         # qcow2 | raw；默认按扩展名判断
 bus = "nvme"               # nvme | virtio | sata；随系统：Windows 默认 nvme，其他默认 virtio
-cache = "none"             # none（默认，绕过宿主机缓存）| writeback | unsafe
+cache = "none"             # none（默认，绕过宿主机缓存）| writeback | unsafe；在 btrfs 上见下文「磁盘镜像放在 btrfs 上」
 aio = "native"             # io_uring（默认）| native（需要 cache = "none"）| threads
 discard = true             # 把 TRIM 传给镜像，默认 true
 # iothread = "auto"        # auto | on | off；只有 virtio 磁盘能用，auto 时 virtio 磁盘各有一个 IO 线程
@@ -257,6 +257,24 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
   - 按「厂商和产品 ID」接入：拔掉再插回会自动连回；宿主机上有多个相同 ID 的设备时要改用总线和地址。
   - 移除时等客户机里的设备真正消失才算完成；只能移除 USB 设备。
 - **USB 控制器**：每台虚拟机默认都有，所以随时能接入。`[controllers] usb = false` 可以去掉它，这时不能有 `[[usb]]` 和 VNC 触控板。
+
+### 磁盘镜像放在 btrfs 上
+
+btrfs 默认给每个文件的数据算校验和（CachyOS、Arch 等默认就是 btrfs）。磁盘用默认的 `cache = "none"`（直接读写，绕过宿主机缓存）时，btrfs 在 QEMU 读进来的内存上核对校验和；客户机（尤其是 Windows）在读的过程中改动那块内存，就会对不上，btrfs 报读盘错误，QEMU 再转给客户机。
+
+- **表现**：内核日志里有 `BTRFS warning … csum failed` 和 `direct IO failed`，QEMU 日志（`kiln vm logs`）里有 `aio failed: Input/output error`。盘上的数据没有坏，只是那次读失败了。
+- **影响**：客户机一般会重试，感觉不到；恰好读页面文件、注册表这类关键数据又重试失败时，可能程序崩溃、蓝屏或卡死。
+- **做法**：把镜像放进关闭了数据校验的目录。`+C` 只对之后新建的文件生效，所以要复制，不能移动；虚拟机关机后再做：
+
+  ```bash
+  mkdir /var/lib/kiln/images
+  chattr +C /var/lib/kiln/images
+  cp --reflink=never --sparse=always /旧位置/win11.qcow2 /var/lib/kiln/images/
+  lsattr /var/lib/kiln/images/win11.qcow2   # 带 C 才对
+  ```
+
+  再把配置里的 `path` 改到新位置，确认能启动后删掉旧文件。速度不变（还免了写时复制带来的碎片）；代价是这些文件没有校验，btrfs 发现不了它们的静默损坏，也不再压缩。libvirt 的 `/var/lib/libvirt/images` 也是这样设的。
+- **不建议**：改成 `cache = "writeback"`，每次读写要在宿主机内存里多拷一遍，延迟不稳；也不建议在整个文件系统上关校验（`nodatasum` 挂载选项），那样所有文件都失去校验，而且只对新文件生效。
 
 ### acpi_table
 

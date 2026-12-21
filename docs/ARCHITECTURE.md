@@ -2,7 +2,7 @@
 
 本文档说明 Kiln 的系统设计：进程与信任边界、crate 划分与依赖方向、启动数据流、前后端契约。每一节都标明哪些**已实现**、哪些是**目标**。已实现部分的细节以 [PROJECT_SPEC.md](PROJECT_SPEC.md) 为准，排期见 [ROADMAP.md](ROADMAP.md)。
 
-> 后端重构（计划 v2、实例与对账、按 ID 存储、错误模型）见 [REDESIGN.md](REDESIGN.md)：已实现（v0.8.0），待验收，验收后并入本文档。
+> 后端重构（计划 v2、实例与对账、按 ID 存储、错误模型）见 [REDESIGN.md](REDESIGN.md)：已实现（v0.8.0），开机自启待验收，全部验收后并入本文档。
 
 ---
 

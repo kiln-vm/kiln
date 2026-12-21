@@ -61,6 +61,7 @@ async fn boot_and_shut_down(extra: &str) {
         r#"
 schema = 1
 name = "guest-test"
+id = "6f1c2e0a-4b7d-4c1e-9a3f-2d5b8e7c1a90"
 
 [guest]
 os = "linux"
@@ -165,4 +166,17 @@ extra_args = ["-chardev", "socket,id=test-serial,path={},server=on,wait=off", "-
     );
     eprintln!("guest shut down in {:?}", asked.elapsed());
     assert_eq!(machines.state(&vm.id), State::Stopped);
+    // The guest paused at its shutdown (`-action shutdown=pause`); kilnd
+    // ended QEMU and wrote down how the run ended.
+    let dir = machines.layout().vm_state(&vm.id);
+    let exit = loop {
+        match kilnd::machines::last_exit(&dir) {
+            Some(e) => break e,
+            None if asked.elapsed() < SHUTDOWN + Duration::from_secs(5) => {
+                sleep(Duration::from_millis(100)).await
+            }
+            None => panic!("no last-exit.json in {}", dir.display()),
+        }
+    };
+    assert_eq!(exit.reason, kiln_api::ExitReason::UserShutdown, "{exit:?}");
 }

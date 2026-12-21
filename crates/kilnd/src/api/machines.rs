@@ -189,7 +189,7 @@ pub(super) async fn shutdown_vm(
     if how == kiln_api::Stopped::Forced {
         d.machines
             .log()
-            .warn(Some(&name), "客户机在限定时间内没有关机，已强制停止");
+            .warn(Some(&name), "客户机在限定时间内没有关机，已强制停止。常见原因：还没开机完成或卡住了；或者客户机里电源按钮设成了「睡眠」或「不执行任何操作」（Windows 在 电源选项 → 选择电源按钮的功能 里改成「关机」）");
     }
     Ok(Json(StopResult { vm: name, how }))
 }

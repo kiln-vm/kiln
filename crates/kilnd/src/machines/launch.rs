@@ -129,8 +129,21 @@ pub(super) async fn launch(
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = scoped {
+        // A process that exits at once never enters the scope; then its
+        // own error is the one to tell.
+        let exited = match timeout(Duration::from_millis(500), qemu.child.wait()).await {
+            Ok(Ok(status)) if !status.success() => Some(qemu.failure(status)),
+            _ => helpers.iter_mut().find_map(|h| match h.child.try_wait() {
+                Ok(Some(status)) => Some(h.failure(status)),
+                _ => None,
+            }),
+        };
         qemu.kill().await;
-        return fail(helpers, delivered, StartError::HostChangeFailed(e)).await;
+        let e = match exited {
+            Some(why) => StartError::LaunchFailed(why),
+            None => StartError::HostChangeFailed(e),
+        };
+        return fail(helpers, delivered, e).await;
     }
 
     match connect_and_run(plan, &sockets.qmp, &mut qemu, &mut helpers).await {

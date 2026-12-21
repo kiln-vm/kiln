@@ -2,7 +2,7 @@
 
 本文档只记录 Kiln **当前已经实现并验证过**的事实。计划中的内容见 [ROADMAP.md](ROADMAP.md)，系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，配置写法见 [CONFIG.md](CONFIG.md)，宿主机 TSC 不同步的确认与修复见 [HOST_TSC.md](HOST_TSC.md)，插件开发见 [PLUGINS.md](PLUGINS.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前版本：**v0.8.0**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–10、12、13 步和第 11 步的一部分 + M5 安全加固 + 后端重构，待验收）。后端重构：计划 v2（资源）、按虚拟机 ID 存储、接管时的降级与失联、退出原因、期望状态、开机自启与崩溃重启、每次运行的日志。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
+当前版本：**v0.8.1**（M0 骨架 + M1 配置与计划引擎 + 插件机制 + M2 QEMU 生命周期 + M3 宿主机改动执行与回滚 + M4 网页前端的第 1–10、12、13 步和第 11 步的一部分 + M5 安全加固 + 后端重构，开机自启待验收）。后端重构：计划 v2（资源）、按虚拟机 ID 存储、接管时的降级与失联、退出原因、期望状态、开机自启与崩溃重启、每次运行的日志。M2：QMP 客户端 `kiln-qmp`；kilnd 启动、电源操作、接管、USB 热插拔；宿主机统一分配 CPU、`[clock]`、磁盘 IO 线程；API 与命令行。M3：宿主机改动的执行与回滚（`kiln-exec`）、多台虚拟机合并、运行中调整、内核参数与 BIOS 建议、额外的 ACPI 表；真机验收已在本机完成（直通 RTX 4060 的 Win11）。
 
 ---
 
@@ -83,7 +83,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - kilnd 不从参数里猜路径：QEMU 要的宿主机上的东西都是计划里的**资源**（§8「计划格式」），kilnd 按种类交付，再把参数里的 `@{id}` 换成交付的结果、渲染出 argv；任何一步失败，已交付的按相反顺序释放。
   - `image`（磁盘镜像、ISO、固件、qcow2 的每一层底层盘）：kilnd 打开后交给 QEMU（`-add-fd`，引用换成 `/dev/fdset/<n>`），文件本身的所有者和权限不变。读写的盘交读写和只读两种，各带和不带 O_DIRECT（文件系统不支持 O_DIRECT 时不带），因为 QEMU 按这两项挑；只读的只交只读的。底层盘链由宿主机探测在生成计划时读出，每层一个资源和一对 `-blockdev`；启动时核对链没变，变了返回 409 `plan_stale`，要求重新生成计划。
   - `tap`：kilnd 自己建 tap（`kiln<n>`，带 vnet 头）、接到网桥上并启用，把打开的 tap 交给 QEMU（引用换成 fd 号）；QEMU 退出时 tap 自动消失。仍按 `/etc/qemu/bridge.conf` 判断允不允许，不允许时启动失败并说明。`tap` 模式的现有 tap 由 kilnd 打开后交给 QEMU。
-  - `file`（ACPI 表和选项 ROM）：复制到运行目录的 `files/<资源 ID>`，归 QEMU 的用户，只读。
+  - `file`（ACPI 表和选项 ROM）：复制到运行目录的 `files/<资源 ID>`（ID 里的 `:` 换成 `+`，因为 `-acpitable file=` 把 `:` 当成多个文件的分隔符），归 QEMU 的用户，只读。
   - `socket`：运行目录 `qemu/<资源 ID>.sock`（路径超过 107 字节时启动失败并说明）。
   - `state_file`、`state_dir`（UEFI 变量 `nvram.fd`、TPM 状态 `tpm/`）：在虚拟机的存储目录里，第一次从模板复制。
   - 交给 QEMU 的目录（`qemu/`、`tpm/`）里已有的东西（例如以前 QEMU 还以 root 运行时写的 TPM 状态，或手工拷进来的）也一并交给 QEMU 的用户：只改普通文件和目录，不跟随符号链接，有多个硬链接的文件不动，免得 QEMU 的用户放一个链接让 kilnd 把别的文件交出去。
@@ -174,6 +174,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `POST /auth/login` 校验令牌，成功后发放会话 Cookie（`kiln_session`，`HttpOnly; SameSite=Strict`，有效 12 小时，存在内存中，最多 64 个）；失败时延迟 400 ms 再返回 401。
   - `POST /auth/logout` 注销会话，`GET /auth/session` 查询登录状态。
   - 脚本可以直接带 `Authorization: Bearer <令牌>` 访问 API。
+  - `--no-login`（环境变量 `KILN_GATEWAY_NO_LOGIN`）：不用登录，所有请求都放行。只在监听回环地址且没有 `--allow-host` 时可用，否则拒绝启动。下面的请求检查照常生效，所以别的网站碰不到它；但这台电脑上的任何程序和用户都能通过它管理虚拟机。
 - **请求检查**（对所有请求生效）：
   - `Host` 必须是网关自己的名字：监听地址本身，回环时另加 `127.0.0.1` / `localhost` / `[::1]`，以及 `--allow-host` 指定的名字。
   - 会改状态（非 GET/HEAD/OPTIONS）或要求协议升级、并且依赖 Cookie 认证的请求，必须带同源 `Origin`。

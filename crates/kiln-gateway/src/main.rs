@@ -35,6 +35,12 @@ struct Args {
     #[arg(long)]
     allow_remote: bool,
 
+    /// No login: every browser on this computer that opens the page can
+    /// manage the VMs. Only with a loopback --listen and no --allow-host;
+    /// other programs and users on this computer can then use it too.
+    #[arg(long, env = "KILN_GATEWAY_NO_LOGIN")]
+    no_login: bool,
+
     /// Allow running as root (not recommended: the gateway needs no privileges).
     #[arg(long)]
     allow_root: bool,
@@ -88,15 +94,26 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    if args.no_login && (!args.listen.ip().is_loopback() || !args.allow_hosts.is_empty()) {
+        bail!("--no-login needs a loopback --listen address and no --allow-host");
+    }
     let tok = token::load_or_create(&token_path)?;
     let state = kiln_gateway::state(Settings {
         listen: args.listen,
         daemon_socket: args.daemon_socket.clone(),
         token: tok,
         extra_hosts: args.allow_hosts.clone(),
+        no_login: args.no_login,
     });
     tracing::info!(hosts = ?state.hosts.names(), daemon = %args.daemon_socket.display(), "kiln-gateway {} on http://{}", env!("CARGO_PKG_VERSION"), args.listen);
-    tracing::info!("run `kiln-gateway login-url` to get a login link");
+    if args.no_login {
+        tracing::warn!(
+            "no login: anyone on this computer who opens http://{} can manage the VMs",
+            args.listen
+        );
+    } else {
+        tracing::info!("run `kiln-gateway login-url` to get a login link");
+    }
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
