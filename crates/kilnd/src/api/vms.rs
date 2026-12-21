@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use kiln_api::{
     ApiError, ConfigVersion, ConfigVersionText, EditRequest, EditedText, ErrorCode, VmDocument,
-    VmState, VmSummary,
+    VmSummary,
 };
 
 use super::{Answer, Failure, blocking};
@@ -63,29 +63,11 @@ pub(super) async fn put_vm(
     Query(p): Query<PutParams>,
     body: String,
 ) -> Answer<Json<VmDocument>> {
-    let (d2, n) = (d.clone(), name.clone());
     let check = vms::WriteCheck {
         create: p.create,
         revision: p.revision,
     };
-    let (doc, existed) = blocking(move || {
-        let existed = d2.vm_path(&n).exists();
-        vms::write_checked(&d2, &n, &body, &check).map(|doc| (doc, existed))
-    })
-    .await?;
-    let running = super::machines::id_of(&d, &name)
-        .await
-        .is_some_and(|id| d.machines.state(&id) != VmState::Stopped);
-    d.machines.log().info(
-        Some(&name),
-        if !existed {
-            "配置：新建"
-        } else if running {
-            "配置：已保存，下次启动时生效"
-        } else {
-            "配置：已保存"
-        },
-    );
+    let doc = blocking(move || vms::write_checked(&d, &name, &body, &check)).await?;
     Ok(Json(doc))
 }
 
@@ -104,9 +86,6 @@ pub(super) async fn delete_vm(
 ) -> Answer<StatusCode> {
     let (d2, n) = (d.clone(), name.clone());
     blocking(move || vms::delete(&d2, &n)).await?;
-    d.machines
-        .log()
-        .warn(Some(&name), "配置：已删除（旧配置留在历史里）");
     Ok(StatusCode::NO_CONTENT)
 }
 

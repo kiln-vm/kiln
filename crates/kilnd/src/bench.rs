@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 
-use kiln_api::{BenchRequest, BenchResult, CpuLatency, IrqCount, SkippedCpu};
+use kiln_api::{BenchRequest, BenchResult, CpuLatency, IrqCount, Scheduling, SkippedCpu};
 
 pub const DEFAULT_SECONDS: u32 = 10;
 pub const DEFAULT_INTERVAL_US: u32 = 1000;
@@ -116,12 +116,35 @@ pub fn settings(
     ))
 }
 
+/// CPUs a running VM's vCPUs may use, mapped to why each cannot be measured.
+pub fn busy_cpus(vms: &[(String, kiln_plan::Placement)], online: &[u32]) -> BTreeMap<u32, String> {
+    let mut busy = BTreeMap::new();
+    for (name, p) in vms {
+        let cpus: Vec<u32> = match p.mode {
+            kiln_plan::PinMode::None => online.to_vec(),
+            kiln_plan::PinMode::Shared => p
+                .pool
+                .as_ref()
+                .map(|c| c.cpus().to_vec())
+                .unwrap_or_else(|| online.to_vec()),
+            _ if !p.vcpus.is_empty() => p.vcpus.clone(),
+            _ => p
+                .held
+                .as_ref()
+                .map(|c| c.cpus().to_vec())
+                .unwrap_or_else(|| online.to_vec()),
+        };
+        for cpu in cpus {
+            busy.entry(cpu)
+                .or_insert_with(|| format!("虚拟机 {name} 的 vCPU 可以跑在这个核上"));
+        }
+    }
+    busy
+}
+
 /// Measures. Blocks for `settings.seconds`.
 pub fn run(settings: &Settings, host_root: &Path, mut skipped: Vec<SkippedCpu>) -> BenchResult {
-    let read = |p: &str| std::fs::read_to_string(host_root.join(p)).unwrap_or_default();
-    let clocksource = read("sys/devices/system/clocksource/clocksource0/current_clocksource")
-        .trim()
-        .to_string();
+    let clocksource = kiln_hostinfo::runtime::clocksource(host_root).unwrap_or_default();
     let interval_ns = u64::from(settings.interval_us) * 1000;
     let barrier = Arc::new(Barrier::new(settings.cpus.len() + 1));
     let threads: Vec<_> = settings
@@ -138,12 +161,12 @@ pub fn run(settings: &Settings, host_root: &Path, mut skipped: Vec<SkippedCpu>) 
         .collect();
     // Every thread is pinned and waiting: count interrupts from here.
     barrier.wait();
-    let irqs_before = read("proc/interrupts");
+    let irqs_before = kiln_hostinfo::runtime::interrupts(host_root);
     let results: Vec<_> = threads
         .into_iter()
         .map(|t| t.join().expect("measuring thread panicked"))
         .collect();
-    let irqs_after = read("proc/interrupts");
+    let irqs_after = kiln_hostinfo::runtime::interrupts(host_root);
     let irqs = irq_deltas(&irqs_before, &irqs_after);
 
     let mut notes = Vec::new();
@@ -178,14 +201,14 @@ pub fn run(settings: &Settings, host_root: &Path, mut skipped: Vec<SkippedCpu>) 
     }
     skipped.sort_by_key(|s| s.cpu);
     let scheduling = match (&fifo_failed, settings.priority) {
-        (_, 0) => "normal".to_string(),
+        (_, 0) => Scheduling::Normal,
         (Some(e), _) => {
             notes.push(format!(
                 "没能用 SCHED_FIFO（{e}），按普通调度测的，延迟会比虚拟机实际遇到的大"
             ));
-            "normal".to_string()
+            Scheduling::Normal
         }
-        (None, p) => format!("fifo {p}"),
+        (None, p) => Scheduling::Fifo { priority: p },
     };
     notes.push(format!(
         "每个被测的核每秒约有 {} 次本地定时器中断（LOC）来自测量本身",
@@ -488,7 +511,7 @@ ERR:          0
             priority: 0,
         };
         let r = run(&s, Path::new("/"), Vec::new());
-        assert_eq!(r.scheduling, "normal");
+        assert_eq!(r.scheduling, Scheduling::Normal);
         assert_eq!(r.cpus.len(), 1);
         let row = &r.cpus[0];
         assert!(row.samples > 500, "{row:?}");

@@ -68,11 +68,7 @@ pub(super) fn float_all(pid: Pid, pool: &CpuList) -> Result<(), String> {
 
 /// Online CPUs, from sysfs.
 pub(super) fn online_cpus() -> Option<CpuList> {
-    fs::read_to_string("/sys/devices/system/cpu/online")
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    kiln_hostinfo::runtime::online_cpus(Path::new("/")).map(CpuList::new)
 }
 
 pub(super) fn set_affinity(tid: i32, cpus: &[u32]) -> nix::Result<()> {
@@ -94,13 +90,7 @@ pub(super) fn set_nice(tid: i32, nice: i32) -> io::Result<()> {
     }
 }
 
-/// Thread IDs of process `pid`.
+/// Only real TIDs may be passed to sched_setaffinity.
 pub(super) fn threads(pid: Pid) -> io::Result<Vec<i32>> {
-    let mut tids = Vec::new();
-    for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
-        if let Ok(tid) = entry?.file_name().to_string_lossy().parse() {
-            tids.push(tid);
-        }
-    }
-    Ok(tids)
+    kiln_hostinfo::runtime::threads(Path::new("/"), pid.as_raw())
 }

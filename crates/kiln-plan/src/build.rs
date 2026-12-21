@@ -106,7 +106,7 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
         .unwrap_or_else(|| ctx.qemu_binary.clone());
     let mut plan = Plan {
         plan_version: PLAN_VERSION,
-        vm: spec.name.clone(),
+        vm: spec.name.to_string(),
         vm_id: spec.id.clone(),
         ok: true,
         resources: b.resources,

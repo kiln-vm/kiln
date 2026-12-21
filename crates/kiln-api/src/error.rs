@@ -86,6 +86,8 @@ pub enum ErrorCode {
     VmNotRunning,
     /// QEMU did not do what it was asked.
     QmpError,
+    /// QEMU accepted pause/resume but did not confirm the state.
+    StateTimeout,
     /// The changes need a restart.
     RestartNeeded,
     AdjustFailed,
@@ -151,6 +153,7 @@ impl ErrorCode {
             | DiskCreateFailed | StartFailed | QmpError | AdjustFailed | StopFailed | UsbFailed
             | AuditUnreadable => 500,
             VncUnavailable | DaemonUnavailable => 502,
+            StateTimeout => 504,
         }
     }
 }

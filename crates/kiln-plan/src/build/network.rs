@@ -20,7 +20,7 @@ impl Builder<'_> {
             let backend = match n.mode {
                 NetMode::User => {
                     let mut o = Opts::head("user").kv("id", &id);
-                    for f in n.forward.iter().filter_map(|f| parse_forward(f).ok()) {
+                    for f in &n.forward {
                         let proto = match f.protocol {
                             Protocol::Tcp => "tcp",
                             Protocol::Udp => "udp",

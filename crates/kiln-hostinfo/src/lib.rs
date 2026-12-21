@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 mod firmware;
 mod image;
 mod pci_ids;
+pub mod runtime;
 mod status;
 
 pub use firmware::{FirmwareDescriptor, FirmwareInterface};

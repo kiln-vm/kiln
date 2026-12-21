@@ -321,7 +321,10 @@ async fn held_cpus_do_not_clash_and_shared_vms_make_room() {
     first.vm = "a".into();
     first.vm_id = Some(id_for("a"));
     let a = machines.start(&first).await.unwrap();
-    assert_eq!(machines.held()["a"], CpuList::new([cpus[0], cpus[1]]));
+    assert_eq!(
+        machines.held()[&id_for("a")].1,
+        CpuList::new([cpus[0], cpus[1]])
+    );
 
     let mut second = plan();
     second.vm = "b".into();
@@ -340,20 +343,24 @@ async fn held_cpus_do_not_clash_and_shared_vms_make_room() {
         ..Placement::default()
     };
     let s = machines.start(&shared).await.unwrap();
-    let online: CpuList = std::fs::read_to_string("/sys/devices/system/cpu/online")
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    // sysfs includes CPUs outside the test process's cgroup.
+    let available = CpuList::new(cpus.iter().copied());
     let pool_of = |pid: i32| affinity(pid, pid);
     let without = |held: &[u32]| {
-        CpuList::new(online.cpus().iter().copied().filter(|c| !held.contains(c))).to_string()
+        CpuList::new(
+            available
+                .cpus()
+                .iter()
+                .copied()
+                .filter(|c| !held.contains(c)),
+        )
+        .to_string()
     };
     assert_eq!(pool_of(s.pid), without(&[cpus[0], cpus[1]]));
 
     // When `a` stops, the shared VM gets its CPUs back.
     a.force_stop().await.unwrap();
-    assert_eq!(pool_of(s.pid), online.to_string());
+    assert_eq!(pool_of(s.pid), available.to_string());
     s.force_stop().await.unwrap();
 }
 
@@ -466,7 +473,10 @@ async fn a_new_kilnd_takes_over_running_vms() {
     let vm = second.get(&id_for("test")).unwrap();
     assert_eq!(vm.pid, pid);
     assert_eq!(vm.vcpus().await.unwrap().len(), 2);
-    assert_eq!(second.held()["test"], plan.placement.held.clone().unwrap());
+    assert_eq!(
+        second.held()[&id_for("test")].1,
+        plan.placement.held.clone().unwrap()
+    );
 
     vm.pause().await.unwrap();
     assert_eq!(next(&mut changes).await, State::Paused);
@@ -479,6 +489,66 @@ async fn a_new_kilnd_takes_over_running_vms() {
     assert_eq!(second.state(&id_for("test")), State::Stopped);
     assert!(!record.exists(), "the record goes with the VM");
     assert!(!swtpm_running(&sock));
+}
+
+/// Break only the control connection, leaving a real QEMU and its
+/// original listening socket intact. The same run must survive and recover.
+#[tokio::test]
+async fn qmp_loss_keeps_the_run_until_reconnected_or_explicitly_stopped() {
+    use tokio::net::{UnixListener, UnixStream};
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let mut a = plan();
+    a.host_changes = vec![kvm("50000")];
+    let first = host.machines();
+    let pid = first.start(&a).await.unwrap().pid;
+    first.release().await;
+    let path = instance(dir.path(), "test").join("runtime.json");
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let sock = Path::new(record["sockets"]["qmp"].as_str().unwrap());
+    let real = sock.with_extension("original");
+    std::fs::rename(sock, &real).unwrap();
+    let listener = UnixListener::bind(sock).unwrap();
+    let relay = |listener: UnixListener, real: std::path::PathBuf| async move {
+        let (mut front, _) = listener.accept().await.unwrap();
+        let mut back = UnixStream::connect(&real).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+    };
+    let proxy = tokio::spawn(relay(listener, real.clone()));
+    let second = host.machines();
+    second.recover(&names(&["test"])).await;
+    let vm = second.get(&id_for("test")).unwrap();
+    assert_eq!(vm.pid, pid);
+    proxy.abort();
+    let _ = proxy.await;
+    assert!(vm.wait_state(State::Lost, WAIT).await);
+    assert!(matches!(
+        second.start(&a).await,
+        Err(StartError::Lost { .. })
+    ));
+    assert_eq!(host.halt_poll_ns(), "50000");
+    assert!(path.exists());
+    assert!(second.hold_stopped(&vm.id).is_none());
+    assert!(Path::new(&format!("/proc/{pid}")).exists());
+    std::fs::remove_file(sock).unwrap();
+    let proxy = tokio::spawn(relay(UnixListener::bind(sock).unwrap(), real));
+    let lost_at = std::time::Instant::now();
+    assert!(vm.wait_state(State::Running, WAIT).await);
+    assert!(lost_at.elapsed() >= Duration::from_secs(9));
+    assert_eq!(vm.vcpus().await.unwrap().len(), 2);
+    assert_eq!(second.get(&vm.id).unwrap().pid, pid);
+    vm.pause().await.unwrap();
+    vm.resume().await.unwrap();
+    proxy.abort();
+    let _ = proxy.await;
+    assert!(vm.wait_state(State::Lost, WAIT).await);
+    second.force_stop_lost(&vm.id).await.unwrap();
+    assert_eq!(vm.state(), State::Stopped);
+    assert!(!path.exists());
+    assert_eq!(host.halt_poll_ns(), "200000");
 }
 
 /// A record whose QEMU has gone is removed, and a helper it left is ended.
@@ -574,8 +644,11 @@ async fn records_kilnd_cannot_act_on_make_the_vm_lost() {
     assert_eq!(m.state(&id_for("garbled")), State::Lost);
     assert!(garbled.join("runtime.json").exists(), "the record is kept");
     assert!(run.join("runtime.json").exists());
-    assert_eq!(m.held()["silent"], "2-3".parse::<CpuList>().unwrap());
-    assert!(!m.held().contains_key("garbled"));
+    assert_eq!(
+        m.held()[&id_for("silent")].1,
+        "2-3".parse::<CpuList>().unwrap()
+    );
+    assert!(!m.held().contains_key(&id_for("garbled")));
 
     let err = m.start(&vm_named("garbled")).await.unwrap_err();
     assert!(
@@ -651,7 +724,10 @@ async fn a_lost_vm_is_stopped_by_its_process_identity() {
     let m = machines(dir.path());
     let found = m.recover(&names(&["old"])).await;
     assert_eq!(found, vec![("old".to_string(), Ok(State::Lost))]);
-    assert_eq!(m.held()["old"], "4-5".parse::<CpuList>().unwrap());
+    assert_eq!(
+        m.held()[&id_for("old")].1,
+        "4-5".parse::<CpuList>().unwrap()
+    );
     let err = m.start(&vm_named("old")).await.unwrap_err();
     assert!(matches!(err, StartError::Lost { .. }), "{err}");
 
@@ -664,7 +740,7 @@ async fn a_lost_vm_is_stopped_by_its_process_identity() {
         assert!(!status.success(), "ended by a signal");
     }
     assert_eq!(m.state(&id_for("old")), State::Stopped);
-    assert!(!m.held().contains_key("old"));
+    assert!(!m.held().contains_key(&id_for("old")));
     assert!(
         !run.join("runtime.json").exists(),
         "the record goes with it"
@@ -709,7 +785,10 @@ async fn a_new_vm_under_a_lost_ones_name_is_its_own() {
     assert_eq!(m.state(&id_for("old")), State::Running);
     let held = m.held();
     assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held["old"], "4-5".parse::<CpuList>().unwrap());
+    assert_eq!(
+        held.values().next().unwrap().1,
+        "4-5".parse::<CpuList>().unwrap()
+    );
     vm.force_stop().await.unwrap();
     // The lost one is still there, still holding its CPUs.
     assert_eq!(m.list().len(), 1);
@@ -801,22 +880,47 @@ async fn how_a_run_ended_is_told_and_kept() {
     assert_eq!(kilnd::machines::log_runs(&storage.join("logs")).len(), 2);
 }
 
-/// USB devices plug in and out of a running VM. A device that is not
-/// present on the host can still be added by its IDs: QEMU connects it
-/// once it appears, which lets this run anywhere.
+/// A host USB device in a fake `/sys` below `root`.
+fn fake_usb(root: &Path, port: &str, bus: u32, dev: u32, vendor: &str, product: &str) {
+    let d = root.join("sys/bus/usb/devices").join(port);
+    std::fs::create_dir_all(&d).unwrap();
+    for (name, value) in [
+        ("busnum", bus.to_string()),
+        ("devnum", dev.to_string()),
+        ("idVendor", vendor.to_string()),
+        ("idProduct", product.to_string()),
+    ] {
+        std::fs::write(d.join(name), value).unwrap();
+    }
+}
+
+/// USB devices plug in and out of a running VM. The host's devices are
+/// fake: QEMU, running as kilnd's user, cannot open them, and connects a
+/// device by its IDs only once it can, which lets this run anywhere.
 #[tokio::test]
 async fn usb_devices_plug_in_and_out() {
     if !have(QEMU) {
         return;
     }
     let dir = common::test_dir();
-    let machines = machines(dir.path());
+    let host = dir.path().join("host");
+    fake_usb(&host, "1-1", 1, 2, "1d6b", "fffe");
+    fake_usb(&host, "1-2", 1, 3, "1d6b", "fffd");
+    fake_usb(&host, "1-3", 1, 4, "1d6b", "fffd");
+    let machines = Arc::new(
+        Machines::with_host_changes(HostChanges::new(
+            kiln_exec::Host::system(),
+            dir.path().join("state/journal"),
+        ))
+        .with_layout(layout(dir.path()))
+        .with_host_root(&host),
+    );
     let vm = machines.start(&plan()).await.unwrap();
     assert!(vm.usb_list().await.unwrap().is_empty());
 
     let target = UsbTarget::Ids {
-        vendor: 0x1d6b,
-        product: 0xfffe,
+        vendor: kiln_spec::UsbId(0x1d6b),
+        product: kiln_spec::UsbId(0xfffe),
     };
     let id = vm.usb_attach(target).await.unwrap();
     assert_eq!(id, "kiln-usb-1d6b-fffe");
@@ -826,6 +930,21 @@ async fn usb_devices_plug_in_and_out() {
     assert_eq!(listed[0].bus, None);
     let again = vm.usb_attach(target).await.unwrap_err();
     assert!(matches!(again, UsbError::AlreadyAttached(_)), "{again}");
+
+    // Only a device the host has, and only one of them.
+    let absent = UsbTarget::Address { bus: 9, addr: 9 };
+    let err = vm.usb_attach(absent).await.unwrap_err();
+    assert!(matches!(err, UsbError::NotFound(_)), "{err}");
+    let twins = UsbTarget::Ids {
+        vendor: kiln_spec::UsbId(0x1d6b),
+        product: kiln_spec::UsbId(0xfffd),
+    };
+    let err = vm.usb_attach(twins).await.unwrap_err();
+    assert!(matches!(err, UsbError::Ambiguous { count: 2, .. }), "{err}");
+    assert!(
+        err.to_string().contains("总线 1 地址 3、总线 1 地址 4"),
+        "{err}"
+    );
 
     vm.usb_detach(&id).await.unwrap();
     assert!(vm.usb_list().await.unwrap().is_empty());
@@ -934,7 +1053,7 @@ impl FakeHost {
 fn kvm(to: &str) -> HostChangeEntry {
     HostChangeEntry {
         id: "kvm:halt_poll_ns".into(),
-        source: "kiln".into(),
+        source: kiln_plan::ArgSource::Kiln.into(),
         change: HostChange::KvmParam {
             name: "halt_poll_ns".into(),
             from: None,
@@ -946,7 +1065,7 @@ fn kvm(to: &str) -> HostChangeEntry {
 fn isolate(cpus: &str) -> HostChangeEntry {
     HostChangeEntry {
         id: "isolate-host".into(),
-        source: "kiln".into(),
+        source: kiln_plan::ArgSource::Kiln.into(),
         change: HostChange::IsolateHost {
             allowed_cpus: cpus.parse().unwrap(),
             units: vec!["system.slice".into()],
@@ -1015,7 +1134,7 @@ async fn host_changes_are_shared_while_vms_run_and_undone_after() {
     assert_eq!(iso.steps[0].after.as_deref(), Some("4-7"));
     let said: Vec<String> = machines
         .log()
-        .recent(Some("b"), 50)
+        .recent(Some(&id_for("b")), 50)
         .into_iter()
         .map(|e| e.message)
         .collect();
@@ -1068,7 +1187,7 @@ async fn a_failed_start_undoes_its_host_changes() {
         kvm("50000"),
         HostChangeEntry {
             id: "kvm:nope".into(),
-            source: "kiln".into(),
+            source: kiln_plan::ArgSource::Kiln.into(),
             change: HostChange::KvmParam {
                 name: "no_such_param".into(),
                 from: None,
@@ -1131,7 +1250,10 @@ async fn a_running_vm_is_adjusted_in_place() {
     assert_eq!(nice_of(vm.pid, vcpus[0].thread_id), 5);
     assert_eq!(host.halt_poll_ns(), "50000");
     assert_eq!(host.allowed(), "0");
-    assert_eq!(machines.held()["a"], moved.placement.held.clone().unwrap());
+    assert_eq!(
+        machines.held()[&id_for("a")].1,
+        moved.placement.held.clone().unwrap()
+    );
     // The record follows, so a new kilnd takes over the adjusted VM.
     let record: serde_json::Value = serde_json::from_slice(
         &std::fs::read(instance(dir.path(), "a").join("runtime.json")).unwrap(),

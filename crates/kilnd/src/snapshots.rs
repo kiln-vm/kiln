@@ -5,6 +5,7 @@
 //! a snapshot is taken, rolled back or deleted.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use kiln_api::Snapshot;
@@ -149,8 +150,8 @@ fn disks(spec: &VmSpec) -> Result<Vec<String>, SnapshotError> {
         .iter()
         .filter(|x| x.media == DiskMedia::Disk && !x.readonly)
     {
-        let format = disk.format.or_else(|| kiln_spec::guess_format(&disk.path));
-        if format == Some(DiskFormat::Qcow2) && !disk.path.starts_with("/dev/") {
+        let format = disk.effective_format();
+        if format == Some(DiskFormat::Qcow2) && !disk.is_block_device() {
             out.push(disk.path.clone());
         } else {
             other.push(disk.path.clone());
@@ -188,11 +189,8 @@ fn read_meta(dir: &Path) -> Option<Meta> {
     serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()
 }
 
-fn hold<'a>(d: &'a Daemon, vm: &str) -> Result<crate::machines::HeldOff<'a>, SnapshotError> {
-    let id = crate::vms::id_of(d, vm).map_err(SnapshotError::Config)?;
-    d.machines
-        .hold_stopped(&id)
-        .ok_or_else(|| SnapshotError::Busy(vm.to_string()))
+fn shown(label: Option<&str>, otherwise: &str) -> String {
+    label.map_or_else(|| otherwise.to_string(), |l| format!("「{l}」"))
 }
 
 /// Copies directory `from` into `to` (which must not exist), files only.
@@ -225,11 +223,16 @@ fn to_api(meta: Meta, missing: Vec<String>) -> Snapshot {
 }
 
 /// The VM's snapshots, newest first.
-pub async fn list(d: &Daemon, vm: &str) -> Result<Vec<Snapshot>, SnapshotError> {
-    let mut metas: Vec<Meta> = match std::fs::read_dir(root(d, vm)?) {
-        Ok(rd) => rd.filter_map(|e| read_meta(&e.ok()?.path())).collect(),
-        Err(_) => Vec::new(),
-    };
+pub async fn list(d: &Arc<Daemon>, vm: &str) -> Result<Vec<Snapshot>, SnapshotError> {
+    let (dd, name) = (d.clone(), vm.to_string());
+    let mut metas: Vec<Meta> = crate::start::off_thread(move || {
+        let dir = root(&dd, &name)?;
+        Ok::<_, SnapshotError>(match std::fs::read_dir(dir) {
+            Ok(rd) => rd.filter_map(|e| read_meta(&e.ok()?.path())).collect(),
+            Err(_) => Vec::new(),
+        })
+    })
+    .await?;
     metas.sort_by_key(|m| std::cmp::Reverse(m.created));
     let mut out = Vec::new();
     for meta in metas {
@@ -251,21 +254,36 @@ pub async fn list(d: &Daemon, vm: &str) -> Result<Vec<Snapshot>, SnapshotError> 
 
 /// Takes a snapshot of stopped VM `vm` whose configuration is `spec`.
 pub async fn take(
-    d: &Daemon,
+    d: &Arc<Daemon>,
     vm: &str,
     spec: &VmSpec,
     label: Option<String>,
 ) -> Result<Snapshot, SnapshotError> {
     let images = disks(spec)?;
-    let _held = hold(d, vm)?;
-    let mut created = crate::vms::now_ms();
-    let vm_dir = vm_dir(d, vm)?;
-    let base = vm_dir.join("snapshots");
-    while base.join(created.to_string()).exists() {
-        created += 1;
+    let (dd, name) = (d.clone(), vm.to_string());
+    let vm_id = crate::start::off_thread(move || crate::vms::id_of(&dd, &name))
+        .await
+        .map_err(SnapshotError::Config)?;
+    let _held = d
+        .machines
+        .hold_stopped(&vm_id)
+        .ok_or_else(|| SnapshotError::Busy(vm.to_string()))?;
+    if spec.id.as_ref() != Some(&vm_id) {
+        return Err(SnapshotError::Config(crate::vms::StoreError::Changed));
     }
-    let id = created.to_string();
-    let dir = base.join(&id);
+    let vm_dir = d.machines.layout().vm_state(&vm_id);
+    let base = vm_dir.join("snapshots");
+    let base_for_id = base.clone();
+    let (created, id, dir) = crate::start::off_thread(move || {
+        let mut created = crate::vms::now_ms();
+        while base_for_id.join(created.to_string()).exists() {
+            created += 1;
+        }
+        let id = created.to_string();
+        let dir = base_for_id.join(&id);
+        (created, id, dir)
+    })
+    .await;
     let label = label
         .map(|l| l.trim().chars().take(MAX_LABEL).collect::<String>())
         .filter(|l| !l.is_empty());
@@ -287,22 +305,35 @@ pub async fn take(
         }
         done.push(image);
     }
-    let kept = save_state(&vm_dir, &dir.join("state")).and_then(|()| {
-        let meta = Meta {
-            id: id.clone(),
-            label: label.clone(),
-            created,
-            disks: images.clone(),
-        };
-        let tmp = dir.join("meta.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&meta).unwrap_or_default())?;
-        std::fs::rename(&tmp, dir.join("meta.json"))
-    });
+    let (dir_for_save, id_for_meta, label_for_meta, images_for_meta) =
+        (dir.clone(), id.clone(), label.clone(), images.clone());
+    let kept = crate::start::off_thread(move || {
+        save_state(&vm_dir, &dir_for_save.join("state")).and_then(|()| {
+            let meta = Meta {
+                id: id_for_meta,
+                label: label_for_meta,
+                created,
+                disks: images_for_meta,
+            };
+            let tmp = dir_for_save.join("meta.json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&meta).unwrap_or_default())?;
+            std::fs::rename(&tmp, dir_for_save.join("meta.json"))
+        })
+    })
+    .await;
     if let Err(e) = kept {
         undo(&done).await;
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::start::off_thread(move || std::fs::remove_dir_all(&dir)).await;
         return Err(SnapshotError::SaveState(e));
     }
+    d.machines.log().info(
+        Some((&vm_id, vm)),
+        format!(
+            "快照：已拍{}（{} 块磁盘）",
+            shown(label.as_deref(), ""),
+            images.len()
+        ),
+    );
     Ok(Snapshot {
         id,
         label,
@@ -314,11 +345,21 @@ pub async fn take(
 
 /// Puts the disks and firmware state back as they were in snapshot `id`.
 /// Everything written since is lost; the snapshot itself stays.
-pub async fn revert(d: &Daemon, vm: &str, id: &str) -> Result<Snapshot, SnapshotError> {
-    let vm_dir = vm_dir(d, vm)?;
+pub async fn revert(d: &Arc<Daemon>, vm: &str, id: &str) -> Result<Snapshot, SnapshotError> {
+    let (dd, name) = (d.clone(), vm.to_string());
+    let vm_id = crate::start::off_thread(move || crate::vms::id_of(&dd, &name))
+        .await
+        .map_err(SnapshotError::Config)?;
+    let _held = d
+        .machines
+        .hold_stopped(&vm_id)
+        .ok_or_else(|| SnapshotError::Busy(vm.to_string()))?;
+    let vm_dir = d.machines.layout().vm_state(&vm_id);
     let dir = vm_dir.join("snapshots").join(id);
-    let meta = read_meta(&dir).ok_or(SnapshotError::NotFound)?;
-    let _held = hold(d, vm)?;
+    let dir_for_meta = dir.clone();
+    let meta = crate::start::off_thread(move || read_meta(&dir_for_meta))
+        .await
+        .ok_or(SnapshotError::NotFound)?;
     // Check every image first, so a rollback is not left half done.
     for image in &meta.disks {
         if !tags_in(d, image).await?.contains(&tag(id)) {
@@ -328,24 +369,52 @@ pub async fn revert(d: &Daemon, vm: &str, id: &str) -> Result<Snapshot, Snapshot
     for image in &meta.disks {
         qemu_img(d, &["snapshot", "-a", &tag(id), image]).await?;
     }
-    restore_state(&dir.join("state"), &vm_dir).map_err(SnapshotError::RestoreState)?;
+    crate::start::off_thread(move || restore_state(&dir.join("state"), &vm_dir))
+        .await
+        .map_err(SnapshotError::RestoreState)?;
+    d.machines.log().warn(
+        Some((&vm_id, vm)),
+        format!("快照：已回滚到{}", shown(meta.label.as_deref(), "快照")),
+    );
     Ok(to_api(meta, Vec::new()))
 }
 
 /// Deletes snapshot `id` from the images and its record.
-pub async fn delete(d: &Daemon, vm: &str, id: &str) -> Result<(), SnapshotError> {
-    let dir = root(d, vm)?.join(id);
-    let meta = read_meta(&dir).ok_or(SnapshotError::NotFound)?;
-    let _held = hold(d, vm)?;
+pub async fn delete(d: &Arc<Daemon>, vm: &str, id: &str) -> Result<(), SnapshotError> {
+    let (dd, name) = (d.clone(), vm.to_string());
+    let vm_id = crate::start::off_thread(move || crate::vms::id_of(&dd, &name))
+        .await
+        .map_err(SnapshotError::Config)?;
+    let _held = d
+        .machines
+        .hold_stopped(&vm_id)
+        .ok_or_else(|| SnapshotError::Busy(vm.to_string()))?;
+    let dir = d
+        .machines
+        .layout()
+        .vm_state(&vm_id)
+        .join("snapshots")
+        .join(id);
+    let dir_for_meta = dir.clone();
+    let meta = crate::start::off_thread(move || read_meta(&dir_for_meta))
+        .await
+        .ok_or(SnapshotError::NotFound)?;
     for image in &meta.disks {
-        if std::fs::metadata(image).is_err() {
+        let img = image.clone();
+        if !crate::start::off_thread(move || std::fs::metadata(img).is_ok()).await {
             continue;
         }
         if tags_in(d, image).await?.contains(&tag(id)) {
             qemu_img(d, &["snapshot", "-d", &tag(id), image]).await?;
         }
     }
-    std::fs::remove_dir_all(&dir).map_err(SnapshotError::RemoveRecord)
+    crate::start::off_thread(move || std::fs::remove_dir_all(&dir))
+        .await
+        .map_err(SnapshotError::RemoveRecord)?;
+    d.machines
+        .log()
+        .info(Some((&vm_id, vm)), "快照：已删除一个");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -376,11 +445,12 @@ mod tests {
     #[tokio::test]
     async fn take_revert_and_delete() {
         let dir = tempfile::tempdir().unwrap();
-        let d =
-            Daemon::with_config_dir(dir.path().join("etc")).with_layout(crate::machines::Layout {
+        let d = Arc::new(Daemon::with_config_dir(dir.path().join("etc")).with_layout(
+            crate::machines::Layout {
                 state: dir.path().join("state"),
                 run: dir.path().join("run"),
-            });
+            },
+        ));
         if !d.qemu_img.exists() {
             eprintln!("skipped: no qemu-img here");
             return;
@@ -391,7 +461,10 @@ mod tests {
             .await
             .unwrap();
         let s = spec(&format!("[[disk]]\npath = \"{image_s}\"\n"));
-        crate::vms::write(&d, "s", &kiln_spec::to_toml(&s)).unwrap();
+        let s = crate::vms::write(&d, "s", &kiln_spec::to_toml(&s))
+            .unwrap()
+            .spec
+            .unwrap();
         let state = vm_dir(&d, "s").unwrap();
         let nvram = state.join(kiln_plan::NVRAM_FILE);
         std::fs::create_dir_all(&state).unwrap();

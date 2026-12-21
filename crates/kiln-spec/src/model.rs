@@ -22,7 +22,8 @@ pub struct VmSpec {
     /// Schema version of this file; see [`CURRENT_SCHEMA`].
     pub schema: u32,
     /// Name, also the file name: lower-case letters, digits, `-` and `_`.
-    pub name: String,
+    #[schema(value_type = String)]
+    pub name: crate::VmName,
     /// Kiln's own ID of the VM, written in when the file is first saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<crate::VmId>,
@@ -570,7 +571,8 @@ pub struct Network {
     pub tap: Option<String>,
     /// Port forwards for `mode = "user"`: `tcp:127.0.0.1:2222-22`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub forward: Vec<String>,
+    #[schema(value_type = Vec<String>)]
+    pub forward: Vec<crate::PortForward>,
     /// Leave the adapter out without deleting its settings.
     #[serde(default = "yes")]
     pub enable: bool,

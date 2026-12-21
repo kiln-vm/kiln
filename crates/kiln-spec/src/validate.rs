@@ -131,10 +131,7 @@ pub fn normalize_pci_address(s: &str) -> Option<String> {
 
 /// `258a`, `0x258A` → `0x258a`.
 pub fn normalize_usb_id(s: &str) -> Option<String> {
-    let t = s.trim().to_ascii_lowercase();
-    let t = t.strip_prefix("0x").unwrap_or(&t);
-    (!t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("0x{t:0>4}"))
+    s.parse::<crate::UsbId>().ok().map(String::from)
 }
 
 /// A MAC address in `aa:bb:cc:dd:ee:ff` form that a NIC may use.
@@ -163,6 +160,7 @@ pub enum Protocol {
 
 /// A parsed `user`-mode port forward.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(try_from = "String", into = "String")]
 pub struct PortForward {
     pub protocol: Protocol,
     /// Host address to listen on; `127.0.0.1` unless given, so a forward
@@ -170,6 +168,23 @@ pub struct PortForward {
     pub host_addr: String,
     pub host_port: u16,
     pub guest_port: u16,
+}
+
+impl TryFrom<String> for PortForward {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        parse_forward(&value)
+    }
+}
+
+impl From<PortForward> for String {
+    fn from(f: PortForward) -> String {
+        let proto = match f.protocol {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        };
+        format!("{proto}:{}:{}-{}", f.host_addr, f.host_port, f.guest_port)
+    }
 }
 
 /// `[tcp|udp:][addr:]host_port-guest_port`, e.g. `tcp:0.0.0.0:2222-22`.
@@ -212,13 +227,6 @@ pub fn parse_forward(s: &str) -> Result<PortForward, String> {
 pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
     let mut v = Vec::new();
     let mut err = |path: &str, msg: String| v.push(Issue::new(path, msg));
-
-    if !valid_name(&spec.name) {
-        err(
-            "name",
-            "名称只能用小写字母、数字、- 和 _，以字母或数字开头，最长 63 个字符".into(),
-        );
-    }
 
     // CPU
     let cpu = &spec.cpu;
@@ -352,7 +360,7 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
         if !d.path.starts_with('/') {
             v.push(Issue::new(&format!("{p}.path"), "应为绝对路径"));
         }
-        if d.format.is_none() && guess_format(&d.path).is_none() {
+        if d.effective_format().is_none() {
             v.push(Issue::new(
                 &format!("{p}.format"),
                 "无法从扩展名判断格式，请写 format = \"qcow2\" 或 \"raw\"",
@@ -419,11 +427,6 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
         }
         if n.mode != NetMode::Tap && n.tap.is_some() {
             v.push(Issue::new(&format!("{p}.tap"), "只用于 tap 模式"));
-        }
-        for (j, f) in n.forward.iter().enumerate() {
-            if let Err(e) = parse_forward(f) {
-                v.push(Issue::new(&format!("{p}.forward[{j}]"), e));
-            }
         }
     }
 
@@ -609,24 +612,24 @@ pub fn check_arg_edits(edits: &[ArgEdit], at: &str) -> Vec<Issue> {
         if e.set.values().any(|s| s.chars().any(char::is_control)) {
             v.push(Issue::new(&format!("{p}.set"), "不能含控制字符"));
         }
-        let changes = e.value.is_some() || !e.set.is_empty() || !e.unset.is_empty();
-        let problem = if e.flag.is_some() {
-            (e.remove || !e.set.is_empty() || !e.unset.is_empty())
-                .then_some("新加参数只写 flag、value 和可选的 id")
-        } else if e.id.is_none() {
-            Some("改已有参数要写 id，新加参数要写 flag")
-        } else if e.remove && changes {
-            Some("remove 不能和 value、set、unset 一起写")
-        } else if !e.remove && !changes {
-            Some("没写要改什么：写 value、set、unset 或 remove")
-        } else {
-            None
-        };
-        if let Some(msg) = problem {
+        if let Err(msg) = e.checked() {
             v.push(Issue::new(&p, msg));
         }
     }
     v
+}
+
+impl Disk {
+    pub fn effective_format(&self) -> Option<DiskFormat> {
+        self.format.or_else(|| guess_format(&self.path))
+    }
+    pub fn is_block_device(&self) -> bool {
+        is_device(&self.path)
+    }
+}
+
+fn is_device(path: &str) -> bool {
+    path.starts_with("/dev/")
 }
 
 /// The format implied by a path's extension.
@@ -637,7 +640,7 @@ pub fn guess_format(path: &str) -> Option<DiskFormat> {
     } else if lower.ends_with(".raw")
         || lower.ends_with(".img")
         || lower.ends_with(".iso")
-        || lower.starts_with("/dev/")
+        || is_device(path)
     {
         Some(DiskFormat::Raw)
     } else {

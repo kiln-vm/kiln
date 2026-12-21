@@ -34,8 +34,10 @@ pub struct Daemon {
     pub bench: Arc<tokio::sync::Mutex<()>>,
     /// `host.toml` as last read.
     pub host_config_cache: HostConfigCache,
-    /// Held while a configuration file (a VM's, `host.toml`) is written.
-    pub config_writes: Arc<Mutex<()>>,
+    /// VM index, locked during refresh and configuration writes (including `host.toml`).
+    pub config_writes: Arc<Mutex<crate::vms::Index>>,
+    /// Serialize lifecycle decisions per VM.
+    pub transitions: crate::lifecycle::Transitions,
     /// First line of `<qemu> --version`, per binary and its modification
     /// time; only answers that came.
     pub qemu_versions: Arc<Mutex<HashMap<(PathBuf, SystemTime), String>>>,
@@ -59,7 +61,8 @@ pub enum HostConfigError {
 
 /// What tells two versions of a file apart without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
+    changed: (i64, i64),
     modified: Option<SystemTime>,
     len: u64,
     inode: u64,
@@ -67,10 +70,11 @@ struct FileStamp {
 
 impl FileStamp {
     /// `None` when there is no file.
-    fn of(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    pub(crate) fn of(path: &Path) -> std::io::Result<Option<FileStamp>> {
         use std::os::unix::fs::MetadataExt;
         match std::fs::metadata(path) {
             Ok(m) => Ok(Some(FileStamp {
+                changed: (m.ctime(), m.ctime_nsec()),
                 modified: m.modified().ok(),
                 len: m.len(),
                 inode: m.ino(),
@@ -96,6 +100,7 @@ impl Default for Daemon {
             bench: Arc::default(),
             host_config_cache: HostConfigCache::default(),
             config_writes: Arc::default(),
+            transitions: Default::default(),
             qemu_versions: Arc::default(),
         }
     }

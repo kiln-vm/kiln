@@ -743,13 +743,52 @@ pub struct BenchRequest {
     pub priority: Option<u8>,
 }
 
+/// Effective scheduling policy, including fallback when FIFO was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Scheduling {
+    Normal,
+    Fifo { priority: u8 },
+}
+
+impl TryFrom<String> for Scheduling {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s == "normal" {
+            return Ok(Self::Normal);
+        }
+        let priority = s
+            .strip_prefix("fifo ")
+            .and_then(|p| p.parse().ok())
+            .filter(|p| (1..=99).contains(p))
+            .ok_or("expected normal or fifo 1–99")?;
+        Ok(Self::Fifo { priority })
+    }
+}
+
+impl std::fmt::Display for Scheduling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Normal => f.write_str("normal"),
+            Self::Fifo { priority } => write!(f, "fifo {priority}"),
+        }
+    }
+}
+
+impl From<Scheduling> for String {
+    fn from(s: Scheduling) -> String {
+        s.to_string()
+    }
+}
+
 /// Answer of `POST /v1/host/bench`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct BenchResult {
     pub seconds: u32,
     pub interval_us: u32,
     /// How the measuring threads were scheduled: `fifo 80` or `normal`.
-    pub scheduling: String,
+    #[schema(value_type = String)]
+    pub scheduling: Scheduling,
     /// The host's clock source while measuring, e.g. `tsc`.
     pub clocksource: String,
     /// One row per measured CPU.

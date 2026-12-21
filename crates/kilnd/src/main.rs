@@ -148,6 +148,7 @@ fn main() -> anyhow::Result<()> {
                 args.state_dir.join("journal"),
             ))
             .with_run_as(run_as)
+            .with_host_root(&args.host_root)
             .with_layout(kilnd::machines::Layout {
                 state: args.state_dir.clone(),
                 run: args.run_dir.clone(),
@@ -181,6 +182,9 @@ fn main() -> anyhow::Result<()> {
     let result = runtime.block_on(async {
         // VMs a previous kilnd left running.
         machines.recover(&ids).await;
+        // A USB device plugged in again gets a new device file; hand it to
+        // the QEMU waiting for it.
+        tokio::spawn(machines.clone().watch_usb());
         // Then the storage of the VMs that do not run moves to the ID
         // layout; the others move before their next start.
         for (vm, r) in kilnd::migrate::all(&daemon, &ids) {
@@ -230,10 +234,12 @@ fn main() -> anyhow::Result<()> {
 /// Whether systemd is shutting the host down (`systemctl is-system-running`
 /// says `stopping`). Without systemd the answer is no.
 fn host_is_stopping() -> bool {
-    std::process::Command::new("systemctl")
-        .arg("is-system-running")
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
+    kilnd::tool::run_sync(
+        std::path::Path::new("systemctl"),
+        ["is-system-running"],
+        std::time::Duration::from_secs(5),
+    )
+    .is_ok_and(|out| String::from_utf8_lossy(&out).trim() == "stopping")
 }
 
 async fn shutdown_signal() {

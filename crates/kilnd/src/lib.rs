@@ -17,6 +17,7 @@ pub mod machines;
 pub mod migrate;
 pub mod policy;
 pub mod snapshots;
+mod start;
 pub mod stats;
 pub mod tool;
 pub mod vms;

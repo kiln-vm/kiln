@@ -28,7 +28,9 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use kiln_plan::qemu::{Arg, Opts, render, render_opts};
 use kiln_plan::{Plan, RenderError, Resource, ResourceId};
 
-pub(in crate::machines) use device::{Grant, grant, restore_all, usb_nodes};
+pub(in crate::machines) use device::{
+    Grant, HostUsb, UsbMatch, find_usb, grant, restore_all, usb_places,
+};
 pub(in crate::machines) use socket::remove_stale;
 
 use super::*;
@@ -315,11 +317,12 @@ pub(in crate::machines) fn deliver(
     plan: &Plan,
     instance: &Instance,
     run_as: &RunAs,
+    host_root: &Path,
 ) -> Result<Delivered, DeliveryError> {
     instance.prepare(run_as)?;
     let mut d = Delivered::default();
     for r in &plan.resources {
-        if let Err(e) = deliver_one(plan, r, instance, run_as, &mut d) {
+        if let Err(e) = deliver_one(plan, r, instance, run_as, host_root, &mut d) {
             for w in d.release() {
                 tracing::warn!(vm = %plan.vm, warning = %w, "giving back resources");
             }
@@ -334,6 +337,7 @@ fn deliver_one(
     r: &Resource,
     instance: &Instance,
     run_as: &RunAs,
+    host_root: &Path,
     d: &mut Delivered,
 ) -> Result<(), DeliveryError> {
     match r {
@@ -426,18 +430,17 @@ fn deliver_one(
             let Some(ids) = run_as.ids() else {
                 return Ok(());
             };
-            let (Some(v), Some(p)) = (device::hex_id(vendor), device::hex_id(product)) else {
-                return Ok(());
+            let target = UsbTarget::Ids {
+                vendor: *vendor,
+                product: *product,
             };
-            // Absent devices are fine: QEMU connects them when plugged in,
-            // as kilnd's user then (see `usb` for hot-plugging).
-            for node in usb_nodes(&UsbTarget::Ids {
-                vendor: v,
-                product: p,
-            }) {
+            // An absent device is fine: it is handed over once plugged in
+            // (see `uevent`). Several alike are not handed over; the plan
+            // says so.
+            if let UsbMatch::One(u) = find_usb(host_root, &target) {
                 d.grants
-                    .extend(grant(&node, ids).map_err(|error| DeliveryError::Grant {
-                        path: node.clone(),
+                    .extend(grant(&u.node, ids).map_err(|error| DeliveryError::Grant {
+                        path: u.node.clone(),
                         error,
                     })?);
             }
@@ -554,7 +557,7 @@ mod tests {
             ],
         );
         let inst = instance(dir.path());
-        let d = deliver(&plan, &inst, &RunAs::Kilnd).unwrap();
+        let d = deliver(&plan, &inst, &RunAs::Kilnd, Path::new("/")).unwrap();
         let argv = d.qemu_argv(&plan).unwrap();
         let line = argv.join(" ");
         assert!(line.contains("filename=/dev/fdset/1"), "{line}");
@@ -590,11 +593,11 @@ mod tests {
             Vec::new(),
         );
         let inst = instance(dir.path());
-        drop(deliver(&plan, &inst, &RunAs::Kilnd).unwrap());
+        drop(deliver(&plan, &inst, &RunAs::Kilnd, Path::new("/")).unwrap());
         let vars = inst.state.join("VARS.fd");
         assert_eq!(fs::read(&vars).unwrap(), b"blank");
         fs::write(&vars, b"saved").unwrap();
-        drop(deliver(&plan, &inst, &RunAs::Kilnd).unwrap());
+        drop(deliver(&plan, &inst, &RunAs::Kilnd, Path::new("/")).unwrap());
         assert_eq!(fs::read(&vars).unwrap(), b"saved");
     }
 
@@ -605,7 +608,7 @@ mod tests {
             vec![image("image:gone", Path::new("/nonexistent/x.img"), true)],
             Vec::new(),
         );
-        let e = deliver(&plan, &instance(dir.path()), &RunAs::Kilnd).unwrap_err();
+        let e = deliver(&plan, &instance(dir.path()), &RunAs::Kilnd, Path::new("/")).unwrap_err();
         assert!(
             matches!(&e, DeliveryError::OpenImage { id, .. } if id == "image:gone"),
             "{e}"

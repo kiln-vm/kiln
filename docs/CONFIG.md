@@ -1,15 +1,19 @@
 # Kiln 虚拟机配置参考
 
+[文档导航](INDEX.md) · [完整示例](#完整示例) · [CPU](#cpupin) · [时钟](#clock) · [自启与重启](#lifecycle) · [USB](#usb-设备) · [宿主机配置](#宿主机配置hosttoml) · [格式版本](#格式版本)
+
 每台虚拟机一个 TOML 文件，存放在 `/etc/kiln/vms/<名称>.toml`。用 `kiln vm apply <文件>` 保存，用 `kiln plan <名称>` 查看启动计划。
 
 - **未知字段**：一律报错，拼错的字段不会被悄悄忽略。
 - **留空的字段**：取默认值。标为「随系统」的默认值由 `guest.os` 决定。
 - **校验失败**：Kiln 会逐项指出所有问题的位置，如 `disk[1].path`。
-- **保存时**：Kiln 只补上 `identity.seed`，其余内容和注释原样保留。
+- **保存时**：Kiln 补上缺少的 `id` 和 `identity.seed`，其余内容和注释原样保留。
 
 ---
 
 ## 完整示例
+
+下面展示 Win11 的配置写法。使用前请按宿主机实际情况修改磁盘路径、PCI 和 USB 标识，移除没有安装的 `my-plugin` 示例。只想验证配置和计划时，可先试 [README 的无磁盘示例](../README.md#开发运行无需-root)。
 
 ```toml
 schema = 2                 # 配置格式版本，必填
@@ -225,14 +229,14 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 
 ### 虚拟机 ID
 
-- `id` 是 Kiln 内部用来认这台虚拟机的 UUID，和给客户机看的 `identity.uuid` 无关。没有时 kilnd 第一次保存（或启动时）写进文件，注释和排版不变。
+- `id` 是 Kiln 内部用来认这台虚拟机的 UUID，和给客户机看的 `identity.uuid` 无关。首次保存、启动虚拟机或 kilnd 启动迁移时补写缺少的 ID，保留注释和排版。查看配置和状态不会改写文件。
 - 存储目录按它存放：`/var/lib/kiln/vms/<ID>/`（UEFI 变量 `nvram.fd`、TPM 状态、配置历史、快照、日志）。所以删掉后同名重建是一台新的虚拟机，不继承任何东西。
-- 保存时不能改 `id`。复制一份配置当新虚拟机时删掉 `id` 让它重新生成；两份配置的 `id` 相同时，后保存的被拒绝。
+- 保存时不能改 `id`。复制一份配置当新虚拟机时删掉 `id` 让它重新生成；手工复制文件造成 ID 重复时，已有归属的原机仍可管理，副本不能操作原机。冷启动时无法判断归属就拒绝两份配置，直到消除重复。
 
 ### lifecycle
 
 - **期望状态**：`kiln vm start` 之后这台「应该运行」，`shutdown`、`stop` 或客户机自己关机之后「应该停止」。kilnd 按它行事，记在存储目录的 `desired.json`。
-- **开机自启**：宿主机重新开机后，只有 `autostart = true` 的虚拟机会启动，关机前在运行、但没有设 `autostart` 的不会。按 `autostart_order` 从小到大启动，同序按名称，每台启动后等 `autostart_delay`。要 kilnd 开机就运行：`systemctl enable kilnd.service`。
+- **开机自启**：宿主机重新开机后，只有 `autostart = true` 的虚拟机会启动，关机前在运行、但没有设 `autostart` 的不会。按 `autostart_order` 从小到大启动，同序按名称，每台启动成功后等该台设置的 `autostart_delay` 再启动下一台。启动失败会记为停止，同一次开机内重启 kilnd 不会再自动尝试。要 kilnd 开机就运行：`systemctl enable kilnd.service`。
 - **崩溃**：客户机崩溃（需要 `pvpanic` 设备和客户机系统自带的驱动）、QEMU 异常退出，或者 kilnd 不在时虚拟机停了，都算崩溃。`on_crash = "stop"` 时保持停止；`"restart"` 时重新启动，在 `restart_limit` 的时间窗里超过次数就停下，并在事件日志里记一笔。
 - 每次运行怎么结束的，`kiln vm status <名称>` 和 `GET /v1/vms/{name}/status` 的 `last_exit` 能看到；QEMU 的日志用 `kiln vm logs <名称> latest` 看。
 
@@ -251,11 +255,12 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 
 ### USB 设备
 
-- **配置里的 `[[usb]]`**：开机时接入，按厂商和产品 ID 找设备；没插时 QEMU 等它出现再连接，`optional = true` 时直接跳过。
+- **配置里的 `[[usb]]`**：开机时接入，按厂商和产品 ID 找设备；没插时 QEMU 等它出现再连接，`optional = true` 时直接跳过。拔掉再插回会自动连回（见下）。宿主机上插着多个相同 ID 的设备时，Kiln 不知道该交哪个，一个都不交给虚拟机（生成计划时会提示）：拔掉多余的，或者启动后按总线和地址接入。
 - **运行中接入和移除**：只对这次运行生效，不改配置。
   - 按「总线和地址」接入（`lsusb` 显示的 Bus 和 Device）：只连这一个设备，拔掉再插回不会自动连回；
   - 按「厂商和产品 ID」接入：拔掉再插回会自动连回；宿主机上有多个相同 ID 的设备时要改用总线和地址。
   - 移除时等客户机里的设备真正消失才算完成；只能移除 USB 设备。
+- **拔掉再插回**：设备插回后是一个新的设备文件，归 root。kilnd 监听宿主机的 USB 插拔事件，等 udev 处理完，就把新的设备文件交给 QEMU 的用户，QEMU 几秒内自己连上；事件记录里会有一条「USB 设备 … 插回了」。插回时宿主机上有多个相同 ID 的设备，同样一个都不交，事件记录里给出警告。收不到插拔事件时（很少见）事件记录里也会说明，kilnd 会在 30 秒后尝试重新打开事件监听，恢复时重新核对设备。QMP 失联后每 10 秒尝试重连，连上后也会补查设备。适用于配置里的 `[[usb]]` 和按厂商和产品 ID 接入的设备。USB 转串口（CH340、CP210x 等）也是这样直接映射，客户机里装对应驱动就是一个串口。
 - **USB 控制器**：每台虚拟机默认都有，所以随时能接入。`[controllers] usb = false` 可以去掉它，这时不能有 `[[usb]]` 和 VNC 触控板。
 
 ### 磁盘镜像放在 btrfs 上
@@ -286,7 +291,7 @@ btrfs 默认给每个文件的数据算校验和（CachyOS、Arch 等默认就�
 
 - **安装位置**：插件装在 `/usr/lib/kiln/plugins/<名称>/`，用 `sudo kiln plugin install <目录>` 安装，`kiln plugin list` 查看。
 - **启用**：在配置里按顺序写 `[[plugin]]`，`config` 原样传给插件。
-- **执行**：插件在计划生成之后、启动之前运行。任何一个失败，计划就带上错误、不能启动。
+- **执行**：预览、启动和运行中调整都会重新生成计划并运行插件。任何一个失败，计划就带上错误。
 - **查看效果**：插件改了什么，在 `kiln plan` 里可以看到。
 
 插件的协议、隔离方式、限制、测试方法和示例，见 [PLUGINS.md](PLUGINS.md)。
@@ -295,14 +300,14 @@ btrfs 默认给每个文件的数据算校验和（CachyOS、Arch 等默认就�
 
 - **顺序**：Kiln 按配置生成参数（包括 `extra_args`）→ 这里的改动 → 只用这一次启动的改动 → 插件。插件最后执行，看得到你的改动。
 - **按 ID 找参数**：ID 就是计划里的 `id`，如 `cpu`、`rtc`、`net0`、`netdev:net0`、`extra:0`，用 `kiln plan <名称> --json` 查看。由配置字段决定的参数（核数、内存、磁盘、网卡、直通设备等）建议在对应的配置项里改，这里改的会覆盖它们。
-- **锁住的参数**：Kiln 必须用的参数（`name`、`S`、`nodefaults`、`no-user-config`、`qmp`、`vnc`、`sandbox`）不能改、不能删，也不能新加控制通道一类的选项（`-qmp`、`-monitor`、`-daemonize` 等），和插件是同一份清单（见 PLUGINS.md §12）。写了的话计划带错误、不能启动，并说明原因。`extra_args` 不受这个限制，作为兜底。
+- **锁住的参数**：Kiln 必须用的参数（`name`、`S`、`nodefaults`、`no-user-config`、`action`、`qmp`、`vnc`、`sandbox`）不能改、不能删，也不能新加控制通道一类的选项（`-qmp`、`-monitor`、`-daemonize` 等），和插件是同一份清单（见 PLUGINS.md §12）。写了的话计划带错误、不能启动，并说明原因。`extra_args` 同样受限。插件新增或修改参数还要通过 [选项白名单](PLUGINS.md#12-插件限制与如何修改)。
 - **没用上**：改动指向的参数已不在计划里（比如删了那块磁盘），或要去掉的选项本来就没有，计划里提示「没用上」，不阻止启动。
 - **插件改了你改的**：计划里标出「插件 X 把你改的参数 … 从 … 改成了 …」（`plugin.overrode_edit`）。
 - **只用这一次启动**：`kiln vm start <名称> --edit '{ id = "cpu", unset = ["invtsc"] }'`，写法和 `[[qemu.arg]]` 一样（TOML 行内表），可写多个；`--skip-plugin <名称>` 这次不跑某个插件。不改配置，事件日志里记一笔。`kiln plan <名称>` 带同样的选项可以先预览。
 
 ## 宿主机配置（host.toml）
 
-所有虚拟机共用的宿主机设置，写在 `/etc/kiln/host.toml`（kilnd 的配置目录下）。文件可以不存在，此时全部取默认值。kilnd 每次生成计划时读取，修改后不需要重启。
+所有虚拟机共用的宿主机设置，写在 `/etc/kiln/host.toml`（kilnd 的配置目录下）。文件可以不存在，此时全部取默认值。kilnd 缓存解析结果，在文件变化后重新读取，修改后不需要重启。
 
 ```toml
 schema = 1                 # 宿主机配置的格式版本，必填
@@ -319,7 +324,7 @@ binary = "/usr/bin/qemu-system-x86_64"   # 所有虚拟机默认用的 QEMU；�
 ```
 
 - **QEMU 的沙箱**：默认开着 QEMU 自带的 seccomp 沙箱，QEMU 不能改自己的身份、不能启动别的程序、不能改自己的调度和绑核；对性能没有可感知的影响。用到 QEMU 要启动别的程序的功能（用户网络的 `smb=`、tap 的 `script=`）时，或排查问题时，写 `sandbox = false` 关掉。
-- **QEMU 以谁运行**：kilnd 以 root 运行时，QEMU 和 swtpm 以专用用户 `kiln-qemu` 运行，磁盘、ISO、网桥的 tap 由 kilnd 打开后交给它，所以镜像放在哪、权限怎样都不用改。`extra_args` 或 `[[qemu.arg]]` 里自己写的文件路径（ROM、`-kernel` 等）要 `kiln-qemu` 能读。直通的 USB 设备重新插拔后，要在网页或 `kiln` 里重新接入。
+- **QEMU 以谁运行**：kilnd 以 root 运行时，QEMU 和 swtpm 以专用用户 `kiln-qemu` 运行，磁盘、ISO、网桥的 tap 由 kilnd 打开后交给它，所以镜像放在哪、权限怎样都不用改。`extra_args` 或 `[[qemu.arg]]` 里自己写的文件路径（ROM、`-kernel` 等）要 `kiln-qemu` 能读。按总线和地址接入的 USB 设备重新插拔后，要在网页或 `kiln` 里重新接入。
 - **用哪个 QEMU**：虚拟机自己的 `[qemu] binary` 优先；没写时用 `host.toml` 的 `[qemu] binary`；再没有就用 kilnd 启动参数 `--qemu`（默认 `/usr/bin/qemu-system-x86_64`）。都要写完整路径。网页「系统 → 设置」和虚拟机「配置 → QEMU」里能改，填路径时会显示这个程序的版本，不是 QEMU 时提示。
 
 - **`cpu.reserved = "auto"`**：每个 L3 缓存域留一个物理核（编号最小的那个，包括它的超线程兄弟）。例如 16 核 32 线程、两个缓存域的 Ryzen 9 7945HX，会留下 CPU 0-1 和 16-17。

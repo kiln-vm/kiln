@@ -127,26 +127,13 @@ pub(super) async fn host_bench(
         .filter(|c| c.online)
         .map(|c| c.id)
         .collect();
-    let mut busy = std::collections::BTreeMap::new();
-    for m in d.machines.up() {
-        let p = m.placement();
-        let cpus: Vec<u32> = match p.mode {
-            kiln_plan::PinMode::None => online.clone(),
-            kiln_plan::PinMode::Shared => p
-                .pool
-                .map(|c| c.cpus().to_vec())
-                .unwrap_or_else(|| online.clone()),
-            _ if !p.vcpus.is_empty() => p.vcpus.clone(),
-            _ => p
-                .held
-                .map(|c| c.cpus().to_vec())
-                .unwrap_or_else(|| online.clone()),
-        };
-        for cpu in cpus {
-            busy.entry(cpu)
-                .or_insert_with(|| format!("虚拟机 {} 的 vCPU 可以跑在这个核上", m.name));
-        }
-    }
+    let placements: Vec<_> = d
+        .machines
+        .up()
+        .into_iter()
+        .map(|m| (m.name.clone(), m.placement()))
+        .collect();
+    let busy = crate::bench::busy_cpus(&placements, &online);
     let (settings, skipped) = crate::bench::settings(&req, &online, &busy)
         .map_err(|e| Failure::new(ErrorCode::InvalidBench, e.to_string()))?;
     let root = d.host_root.clone();
@@ -197,7 +184,6 @@ pub(super) async fn put_host_config(
 ) -> Answer<Json<HostConfigDocument>> {
     let d2 = d.clone();
     let doc = blocking(move || crate::hostconf::write(&d2, &body, p.revision.as_deref())).await?;
-    d.machines.log().info(None, "设置：已保存 host.toml");
     Ok(Json(doc))
 }
 

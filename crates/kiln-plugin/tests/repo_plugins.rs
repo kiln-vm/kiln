@@ -165,7 +165,7 @@ fn installed_plugins_run_like_kilnd_runs_them() {
     let mut plan = kiln_plan::plan(&spec, &host, &PlanContext::default());
     runner.apply_all(&spec, &host, &mut plan);
     let arg = plan.arg("smbios-type3").unwrap();
-    assert_eq!(arg.source, "kiln+plugin:asset-tag");
+    assert_eq!(arg.source.to_string(), "kiln+plugin:asset-tag");
     assert!(
         plan.command_line()
             .iter()

@@ -6,8 +6,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use kiln_api::{ApiError, ErrorCode, Locked, Plan, QemuLocks, StartOptions};
 
-use super::{Failure, probe, read_vm};
+use super::{Failure, read_vm};
 use crate::daemon::Daemon;
+use crate::start::make_plan;
 
 /// The start plan for a stored VM, with its plugins applied.
 #[utoipa::path(get, path = "/v1/vms/{name}/plan", tag = "plan",
@@ -105,67 +106,4 @@ pub(super) fn check_start_options(once: &StartOptions) -> Result<(), Failure> {
             issues,
         ))
     }
-}
-
-/// For the event log: what a start changed for itself.
-pub(super) fn describe_once(o: &StartOptions) -> String {
-    let mut parts = Vec::new();
-    if !o.args.is_empty() {
-        let edits: Vec<String> = o
-            .args
-            .iter()
-            .map(|e| serde_json::to_string(e).unwrap_or_default())
-            .collect();
-        parts.push(format!("临时改了 QEMU 参数 {}", edits.join(" ")));
-    }
-    if !o.skip_plugins.is_empty() {
-        parts.push(format!("不跑插件 {}", o.skip_plugins.join("、")));
-    }
-    format!("这次启动{}（没写进配置）", parts.join("；"))
-}
-
-/// Plans `spec` and runs its plugins. `current` is where the VM runs now
-/// when it is being adjusted; `once` holds changes for one start, applied
-/// between the configuration's own edits and the plugins.
-pub(super) async fn make_plan(
-    d: &Daemon,
-    spec: &kiln_spec::VmSpec,
-    current: Option<kiln_plan::Placement>,
-    once: Option<StartOptions>,
-) -> Plan {
-    let host = probe(d).await;
-    let (runner, spec) = (d.plugin_runner(), spec.clone());
-    let mut ctx = d.plan.clone();
-    ctx.held = d.machines.held();
-    ctx.current = current;
-    let d = d.clone();
-    super::off_thread(move || {
-        // The plan names every layer of each disk image.
-        let mut host = host;
-        host.images =
-            kiln_hostinfo::probe_images(&d.host_root, spec.disks.iter().map(|x| x.path.as_str()));
-        let host_config = d.host_config();
-        if let Ok(config) = &host_config {
-            ctx.host_config = config.clone();
-        }
-        let mut plan = kiln_plan::plan(&spec, &host, &ctx);
-        if let Some(tz) = plan.qemu.env.tz.clone()
-            && !kiln_hostinfo::has_timezone(&d.host_root, &tz)
-        {
-            plan.reject(
-                "clock.timezone_unknown",
-                format!("宿主机上没有时区 {tz}（/usr/share/zoneinfo/{tz}），QEMU 会悄悄改用 UTC"),
-            );
-        }
-        if let Err(e) = host_config {
-            plan.reject("host.invalid_config", e.to_string());
-        }
-        if let Some(o) = once {
-            kiln_plan::apply_arg_edits(&mut plan, &o.args, kiln_plan::SOURCE_ONCE);
-            kiln_plan::skip_plugins(&mut plan, &o.skip_plugins);
-        }
-        runner.apply_all(&spec, &host, &mut plan);
-        plan
-    })
-    .await
 }

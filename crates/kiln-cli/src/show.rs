@@ -168,12 +168,19 @@ pub fn host(h: &HostInfo) -> String {
 }
 
 /// `kiln+plugin:a+plugin:b` → `  (changed by a, b)`; nothing for Kiln's own.
-fn by_plugin(source: &str) -> String {
-    let plugins: Vec<&str> = source
-        .split('+')
-        .filter_map(|s| s.strip_prefix("plugin:"))
+fn by_plugin(source: &kiln_plan::Sources) -> String {
+    use kiln_plan::ArgSource;
+    let plugins: Vec<_> = source
+        .iter()
+        .filter_map(|s| match s {
+            ArgSource::Plugin(name) => Some(name.as_str()),
+            _ => None,
+        })
         .collect();
-    match (plugins.is_empty(), source.starts_with("plugin:")) {
+    match (
+        plugins.is_empty(),
+        matches!(source.iter().next(), Some(ArgSource::Plugin(_))),
+    ) {
         (true, _) => String::new(),
         (false, true) => format!("  (added by {})", plugins.join(", ")),
         (false, false) => format!("  (changed by {})", plugins.join(", ")),
@@ -195,7 +202,11 @@ pub fn plan(p: &Plan) -> String {
         .qemu
         .args
         .iter()
-        .filter(|a| a.source.contains("plugin:"))
+        .filter(|a| {
+            a.source
+                .iter()
+                .any(|s| matches!(s, kiln_plan::ArgSource::Plugin(_)))
+        })
         .collect();
     if !from_plugins.is_empty() {
         let _ = writeln!(o, "set by plugins");

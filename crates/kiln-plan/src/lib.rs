@@ -38,11 +38,32 @@ pub use plugin::{
 pub use resources::{ImageFormat, InvalidResourceId, Resource, ResourceId};
 
 mod resources;
+mod source;
+pub use source::{ArgSource, Sources};
 
 /// Version of the plan format. Changes within a version only add optional
 /// fields; anything incompatible becomes the next version.
 pub const PLAN_VERSION: u32 = 2;
 pub use qemu::{Arg, BadReference, OptValue, Opts, RenderError};
+
+/// The controller and bus used both at boot and for QMP hotplug.
+#[derive(Clone, Copy, Debug)]
+pub enum UsbBus {
+    Xhci,
+}
+
+impl UsbBus {
+    pub const fn controller(self) -> &'static str {
+        match self {
+            Self::Xhci => "kiln-xhci",
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Xhci => "kiln-xhci.0",
+        }
+    }
+}
 
 /// The UEFI variables in a VM's storage directory.
 pub const NVRAM_FILE: &str = "nvram.fd";
@@ -62,11 +83,11 @@ pub struct PlanContext {
     #[serde(default)]
     #[schema(value_type = Object)]
     pub host_config: kiln_spec::HostConfig,
-    /// CPUs held by running VMs, by VM name; a VM's own entry is ignored
+    /// CPUs held by running VMs, by ID with a display name; a VM's own entry is ignored
     /// when planning it.
     #[serde(default)]
-    #[schema(value_type = BTreeMap<String, String>)]
-    pub held: BTreeMap<String, kiln_spec::CpuList>,
+    #[schema(value_type = Object)]
+    pub held: BTreeMap<kiln_spec::VmId, (String, CpuList)>,
     /// Where the VM runs now, when it is being adjusted while it runs: an
     /// exclusive VM keeps its cores while they stay free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,7 +198,8 @@ pub struct HostChangeEntry {
     /// plugin changed Kiln's. Kilnd works this out by comparing plans, so a
     /// plugin may leave it out or empty.
     #[serde(default)]
-    pub source: String,
+    #[schema(value_type = String)]
+    pub source: Sources,
     pub change: HostChange,
 }
 

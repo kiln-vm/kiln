@@ -38,49 +38,60 @@ use crate::{HostChangeEntry, Level, Note, PLAN_VERSION, Plan, Resource, Resource
 // against the path rules: paths are the user's to write. docs/PLUGINS.md,
 // section 「插件限制与如何修改」, explains each one and how to lift it.
 
-/// Arguments kilnd relies on, with why. A plugin must return them unchanged.
-pub const PROTECTED_ARGS: &[(&str, &str)] = &[
+// The ID of each Kiln-owned argument is its flag without the dash.
+// Generate both views from the same declaration, including /qemu/locks.
+macro_rules! exclusive {
+    (owned: [$(($id:literal, $why:literal)),* $(,)?],
+     forbidden: [$(($flag:literal, $reason:literal)),* $(,)?]) => {
+        pub const PROTECTED_ARGS: &[(&str,&str)] = &[$(($id,$why)),*];
+        pub const FORBIDDEN_FLAGS: &[(&str,&str)] = &[
+            $((concat!("-", $id),$why),)* $(($flag,$reason)),*
+        ];
+    };
+}
+
+exclusive! {
+    owned: [
     ("name", "线程命名依赖它，kilnd 按线程名绑核"),
     ("S", "kilnd 要在 vCPU 运行前绑核，必须暂停启动"),
     ("nodefaults", "去掉 QEMU 默认设备，设备布局才可预测"),
     ("no-user-config", "不读取宿主机上的 QEMU 默认配置文件"),
-    (
-        "action",
-        "客户机关机或崩溃时 QEMU 只暂停，kilnd 读出原因后再让它退出；kilnd 不在时原因也不会丢",
-    ),
+    ("action", "客户机关机或崩溃时暂停，让 kilnd 读取原因"),
     ("qmp", "kilnd 控制虚拟机的唯一通道"),
     ("vnc", "kilnd 和网页控制台使用的画面通道"),
-    (
-        "sandbox",
-        "QEMU 的 seccomp 沙箱；要关只能在 host.toml 里关（[qemu] sandbox = false）",
-    ),
-];
-
-/// Flags a plugin may not use, with why.
-pub const FORBIDDEN_FLAGS: &[(&str, &str)] = &[
-    ("-qmp", "会多开一条控制通道，绕过 kilnd"),
+    ("sandbox", "QEMU 的 seccomp 沙箱只能在 host.toml 里关"),
+    ],
+    forbidden: [
     ("-monitor", "会多开一条控制通道，绕过 kilnd"),
-    (
-        "-action",
-        "会改变客户机关机或崩溃时 QEMU 的反应，kilnd 就分不清运行是怎么结束的",
-    ),
     ("-mon", "会多开一条控制通道，绕过 kilnd"),
-    (
-        "-daemonize",
-        "QEMU 会脱离 kilnd 的跟踪，停止时无法还原宿主机改动",
-    ),
+    ("-daemonize", "QEMU 会脱离 kilnd 的跟踪，停止时无法还原宿主机改动"),
     ("-pidfile", "能让 QEMU 写任意文件"),
     ("-runas", "会改变 QEMU 的运行身份"),
     ("-run-with", "会改变 QEMU 的运行身份或根目录"),
     ("-chroot", "会改变 QEMU 的根目录"),
-    ("-sandbox", "能关闭 QEMU 的 seccomp 沙箱"),
     ("-plugin", "能让 QEMU 加载任意代码"),
     ("-readconfig", "能从文件读入参数，绕过这里的检查"),
     ("-writeconfig", "能让 QEMU 写任意文件"),
     ("-set", "能改写任何已有参数（包括受保护的），绕过这里的检查"),
-    ("-S", "启动流程依赖它，由 kilnd 管理"),
-    ("-name", "启动流程依赖它，由 kilnd 管理"),
     ("-incoming", "会让虚拟机等待迁移数据而不是正常启动"),
+    ]
+}
+
+/// Only these flags can be introduced or edited by a plugin.
+const PLUGIN_FLAGS: &[&str] = &[
+    "-smbios",
+    "-acpitable",
+    "-fw_cfg",
+    "-device",
+    "-global",
+    "-cpu",
+    "-machine",
+    "-smp",
+    "-m",
+    "-rtc",
+    "-msg",
+    "-uuid",
+    "-boot",
 ];
 
 /// Option keys whose values are file paths; a plugin sets them to a
@@ -177,7 +188,7 @@ pub fn merge_plugin_output(
     plugin: &str,
     resolve_path: &mut dyn FnMut(&str) -> Result<String, String>,
 ) -> Result<Plan, String> {
-    let source = format!("plugin:{plugin}");
+    let source = crate::ArgSource::Plugin(plugin.into());
     let mut after = output.plan;
     if after.plan_version != PLAN_VERSION {
         return Err(format!(
@@ -187,8 +198,9 @@ pub fn merge_plugin_output(
     }
 
     // Parts that are not the plugin's to change.
-    let fixed: [(&str, bool); 10] = [
+    let fixed: [(&str, bool); 11] = [
         ("vm", after.vm == before.vm),
+        ("vm_id", after.vm_id == before.vm_id),
         ("placement", after.placement == before.placement),
         ("identity", after.identity == before.identity),
         ("helpers", after.helpers == before.helpers),
@@ -207,6 +219,7 @@ pub fn merge_plugin_output(
     let files: BTreeSet<ResourceId> = after
         .resources
         .iter()
+        .skip(before.resources.len())
         .filter(|r| matches!(r, Resource::File { .. }))
         .map(|r| r.id().clone())
         .collect();
@@ -233,7 +246,7 @@ pub fn merge_plugin_output(
             level: Level::Warn,
             code: "plugin.warning".into(),
             message: w,
-            source: source.clone(),
+            source: source.to_string(),
         });
     }
     // The user's edits come before plugins; say when a plugin undid one.
@@ -242,7 +255,7 @@ pub fn merge_plugin_output(
             level: Level::Warn,
             code: "plugin.overrode_edit".into(),
             message: format!("插件 {plugin} {message}"),
-            source: source.clone(),
+            source: source.to_string(),
         });
     }
     if !removed.is_empty() {
@@ -250,7 +263,7 @@ pub fn merge_plugin_output(
             level: Level::Info,
             code: "plugin.removed".into(),
             message: format!("插件 {plugin} 删除了：{}", removed.join("、")),
-            source: source.clone(),
+            source: source.to_string(),
         });
     }
     after.notes = notes;
@@ -301,7 +314,7 @@ fn merge_resources(
 fn merge_args(
     before: &[Arg],
     after: Vec<Arg>,
-    source: &str,
+    source: &crate::ArgSource,
     files: &BTreeSet<ResourceId>,
     removed: &mut Vec<String>,
     overrode: &mut Vec<String>,
@@ -327,16 +340,15 @@ fn merge_args(
                     return Err(format!("参数 {} 由 Kiln 管理，插件不能修改（{why}）", a.id));
                 }
                 check_json(&a)?;
-                if prev.flag != a.flag {
-                    check_flag(&a.flag)?;
-                }
+                check_flag(&a.flag)?;
                 let known: BTreeSet<(Option<String>, OptValue)> = normalized(&prev.value)
+                    .filter(|_| a.flag == prev.flag)
                     .into_iter()
                     .flat_map(|v| v.0)
                     .map(|o| (o.key, o.value))
                     .collect();
                 check_new_values(&a.flag, &a.value, &known, files)?;
-                if crate::edits::user_touched(&prev.source) {
+                if prev.source.user_touched() {
                     overrode.push(format!(
                         "把你改的参数 {} 从「{}」改成了「{}」",
                         a.id,
@@ -344,13 +356,14 @@ fn merge_args(
                         shown(&a)
                     ));
                 }
-                a.source = tagged(&prev.source, source);
+                a.source = prev.source.clone();
+                a.source.add(source);
             }
             None => {
-                check_flag(&a.flag)?;
                 check_json(&a)?;
                 check_new_values(&a.flag, &a.value, &BTreeSet::new(), files)?;
-                a.source = source.to_string();
+                check_flag(&a.flag)?;
+                a.source = source.clone().into();
             }
         }
         out.push(a);
@@ -361,7 +374,7 @@ fn merge_args(
         }
     }
     for a in before.iter().filter(|a| !seen.contains(&a.id)) {
-        if crate::edits::user_touched(&a.source) {
+        if a.source.user_touched() {
             overrode.push(format!("删掉了你改过的参数 {}（{}）", a.id, shown(a)));
         }
         removed.push(format!("参数 {}", a.id));
@@ -380,7 +393,7 @@ fn shown(a: &Arg) -> String {
 fn merge_host_changes(
     before: &[HostChangeEntry],
     after: Vec<HostChangeEntry>,
-    source: &str,
+    source: &crate::ArgSource,
     removed: &mut Vec<String>,
 ) -> Result<Vec<HostChangeEntry>, String> {
     let old: BTreeMap<&str, &HostChangeEntry> = before.iter().map(|h| (h.id.as_str(), h)).collect();
@@ -392,8 +405,12 @@ fn merge_host_changes(
         }
         h.source = match old.get(h.id.as_str()) {
             Some(prev) if prev.change == h.change => prev.source.clone(),
-            Some(prev) => tagged(&prev.source, source),
-            None => source.to_string(),
+            Some(prev) => {
+                let mut sources = prev.source.clone();
+                sources.add(source);
+                sources
+            }
+            None => source.clone().into(),
         };
         out.push(h);
     }
@@ -416,7 +433,8 @@ fn normalized(v: &Option<Opts>) -> Option<Opts> {
 fn check_flag(flag: &str) -> Result<(), String> {
     match FORBIDDEN_FLAGS.iter().find(|(f, _)| *f == flag) {
         Some((_, why)) => Err(format!("插件不能使用 {flag}（{why}）")),
-        None => Ok(()),
+        None if PLUGIN_FLAGS.contains(&flag) => Ok(()),
+        None => Err(format!("插件不能使用 {flag}（不在允许的选项清单内）")),
     }
 }
 
@@ -429,15 +447,6 @@ fn check_json(a: &Arg) -> Result<(), String> {
             a.id
         )),
         _ => Ok(()),
-    }
-}
-
-/// `kiln` + `plugin:a` → `kiln+plugin:a`; never the same plugin twice.
-fn tagged(prev: &str, source: &str) -> String {
-    if prev.split('+').any(|s| s == source) {
-        prev.to_string()
-    } else {
-        format!("{prev}+{source}")
     }
 }
 
@@ -464,7 +473,7 @@ fn check_new_values(
             OptValue::Resource(id) if files.contains(id) => {}
             OptValue::Resource(id) => {
                 return Err(format!(
-                    "{flag} 里的 {shown}：插件只能引用 file 资源，{id} 不是"
+                    "{flag} 里的 {shown}：插件只能引用 file 资源，{id} 不在本次新增的文件中"
                 ));
             }
             OptValue::Text(t) => {

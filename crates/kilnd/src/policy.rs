@@ -60,7 +60,7 @@ impl AccessPolicy {
 }
 
 fn read_proc_groups(pid: i32) -> Vec<u32> {
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
+    kiln_hostinfo::runtime::process_status(std::path::Path::new("/"), pid)
         .map(|s| parse_groups_line(&s))
         .unwrap_or_default()
 }

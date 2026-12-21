@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use kiln_api::{ApiError, ErrorCode, HostInfo};
+use kiln_api::{ApiError, ErrorCode};
 use serde::de::DeserializeOwned;
 use utoipa::OpenApi;
 
@@ -28,8 +28,8 @@ mod usb;
 mod vms;
 mod vnc;
 
+use crate::start::{off_thread, probe};
 pub use error::{Answer, Failure};
-pub(crate) use machines::start;
 
 /// The daemon's OpenAPI document. `api/openapi.json` is generated from it.
 #[derive(OpenApi)]
@@ -329,24 +329,11 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for OptionalJson<T> {
     }
 }
 
-/// Runs blocking work (files, `/sys`, `/proc`) off the async threads.
-async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    tokio::task::spawn_blocking(f)
-        .await
-        .expect("blocking task panicked")
-}
-
 /// [`off_thread`] for work that can fail.
 async fn blocking<T: Send + 'static, E: Send + 'static>(
     f: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E> {
     off_thread(f).await
-}
-
-/// What the host looks like now.
-async fn probe(d: &Daemon) -> HostInfo {
-    let root = d.host_root.clone();
-    off_thread(move || kiln_hostinfo::probe(&root)).await
 }
 
 /// `host.toml`, read off the async threads.

@@ -43,7 +43,7 @@ pub fn ids(d: &Daemon) -> BTreeMap<VmId, String> {
         return out;
     };
     for vm in list {
-        match crate::vms::id_of(d, &vm.name) {
+        match crate::vms::ensure_id(d, &vm.name) {
             Ok(id) => {
                 out.insert(id, vm.name);
             }
@@ -51,7 +51,7 @@ pub fn ids(d: &Daemon) -> BTreeMap<VmId, String> {
                 tracing::warn!(vm = %vm.name, error = %e, "VM has no usable ID");
                 d.machines
                     .log()
-                    .warn(Some(&vm.name), format!("没有可用的虚拟机 ID：{e}"));
+                    .warn(None, format!("{} 没有可用的虚拟机 ID：{e}", vm.name));
             }
         }
     }
@@ -88,14 +88,14 @@ pub fn vm(d: &Daemon, name: &str, id: &VmId) -> Result<usize, MigrateError> {
         Ok(n) if *n > 0 => {
             tracing::info!(vm = %name, %id, entries = n, "moved storage to the ID layout");
             log.info(
-                Some(name),
+                Some((id, name)),
                 format!("存储目录已迁移到 {}（{n} 项）", to.display()),
             );
         }
         Ok(_) => {}
         Err(e) => {
             tracing::warn!(vm = %name, error = %e, "storage migration stopped");
-            log.warn(Some(name), format!("存储目录迁移没有做完：{e}"));
+            log.warn(Some((id, name)), format!("存储目录迁移没有做完：{e}"));
         }
     }
     moved

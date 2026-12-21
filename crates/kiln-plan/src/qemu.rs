@@ -33,7 +33,8 @@ pub struct Arg {
     /// or e.g. `kiln+plugin:<name>` when a plugin changed it. Kilnd works
     /// this out by comparing plans, so a plugin may leave it out or empty.
     #[serde(default)]
-    pub source: String,
+    #[schema(value_type = String)]
+    pub source: crate::Sources,
 }
 
 impl Arg {
@@ -48,7 +49,7 @@ impl Arg {
             id: id.into(),
             flag,
             value,
-            source: "kiln".into(),
+            source: crate::ArgSource::Kiln.into(),
         }
     }
 }

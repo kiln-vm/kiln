@@ -2,29 +2,14 @@
 
 use super::*;
 
-/// When process `pid` started, or `None` when there is no such process or
-/// it has already exited (a zombie waiting to be reaped).
-pub(super) fn start_time(pid: Pid) -> Option<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, in parentheses, may contain spaces.
-    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
-    if matches!(fields.next()?, "Z" | "X") {
-        return None;
-    }
-    fields.nth(18)?.parse().ok()
+// A PID used with pidfd_open and signals must identify a real process.
+pub(super) fn start_time(pid: Pid) -> io::Result<Option<u64>> {
+    kiln_hostinfo::runtime::start_time(Path::new("/"), pid.as_raw())
 }
 
-/// How many seconds process `pid` has been running.
-pub(crate) fn running_secs(pid: Pid) -> Option<u64> {
+pub(crate) fn running_secs(root: &Path, pid: i32) -> Option<u64> {
     let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK).ok()??;
-    let up: f64 = fs::read_to_string("/proc/uptime")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    let started = start_time(pid)? as f64 / ticks as f64;
-    Some((up - started).max(0.0) as u64)
+    kiln_hostinfo::runtime::running_secs(root, pid, ticks as u64)
 }
 
 /// A process kilnd watches: one it started, or one it took over.
@@ -49,7 +34,7 @@ impl Process {
         // SAFETY: the fd was just created and is owned by nobody else.
         let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         // The PID may have been reused between the check and pidfd_open.
-        if !rec.alive() {
+        if !rec.alive()? {
             return Err(io::Error::new(io::ErrorKind::NotFound, "进程已经退出"));
         }
         Ok(Process::Adopted {
@@ -71,21 +56,44 @@ impl Process {
     /// process taken over is not kilnd's child, so its status is not
     /// known).
     pub(super) async fn wait(&mut self) -> Option<ExitStatus> {
-        match self {
-            Process::Own(p) => p.child.wait().await.ok(),
-            Process::Adopted { exit, .. } => {
-                drop(exit.readable().await);
-                None
+        loop {
+            let result = match self {
+                Process::Own(p) => p.child.wait().await.map(Some),
+                Process::Adopted { exit, .. } => exit.readable().await.map(|_| None),
+            };
+            match result {
+                Ok(status) => return status,
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot confirm process exit, retrying");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
             }
         }
     }
 
     /// Kills the process and its group and waits for it.
-    pub(super) async fn kill(&mut self) {
-        if let Some(pid) = self.pid() {
-            let _ = killpg(pid, Signal::SIGKILL);
+    pub(super) async fn kill(&mut self) -> Option<ExitStatus> {
+        match self {
+            Process::Own(p) => {
+                if let Some(pid) = p.pid() {
+                    let _ = killpg(pid, Signal::SIGKILL);
+                }
+            }
+            Process::Adopted { exit, .. } => {
+                use std::os::fd::AsRawFd;
+                // SAFETY: the pidfd stays open and the optional siginfo is null.
+                unsafe {
+                    nix::libc::syscall(
+                        nix::libc::SYS_pidfd_send_signal,
+                        exit.get_ref().as_raw_fd(),
+                        nix::libc::SIGKILL,
+                        std::ptr::null::<nix::libc::siginfo_t>(),
+                        0,
+                    );
+                }
+            }
         }
-        self.wait().await;
+        self.wait().await
     }
 }
 

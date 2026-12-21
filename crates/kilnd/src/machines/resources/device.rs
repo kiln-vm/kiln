@@ -69,23 +69,57 @@ pub(in crate::machines) fn restore_all(grants: &[Grant]) -> Vec<String> {
     grants.iter().rev().filter_map(restore).collect()
 }
 
-/// `0x258a` → 0x258a.
-pub(super) fn hex_id(s: &str) -> Option<u16> {
-    u16::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()
+/// A host USB device and its device file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::machines) struct HostUsb {
+    pub(in crate::machines) bus: u32,
+    pub(in crate::machines) addr: u32,
+    pub(in crate::machines) node: String,
 }
 
-/// The device files of the host USB devices `target` matches now.
-pub(in crate::machines) fn usb_nodes(target: &UsbTarget) -> Vec<String> {
-    let mut out: Vec<String> = kiln_hostinfo::usb_devices(Path::new("/"))
+/// Which host USB device a target names now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::machines) enum UsbMatch {
+    None,
+    One(HostUsb),
+    /// Several devices have the IDs. None of them is handed to QEMU: it
+    /// would take one, and the others would be taken from the host for
+    /// nothing.
+    Several(Vec<HostUsb>),
+}
+
+/// Which host USB device `target` names now, on the host at `root`. Every
+/// path that hands a USB device to QEMU's user goes by this.
+pub(in crate::machines) fn find_usb(root: &Path, target: &UsbTarget) -> UsbMatch {
+    let mut found: Vec<HostUsb> = kiln_hostinfo::usb_devices(root)
         .into_iter()
         .filter(|d| match target {
             UsbTarget::Address { bus, addr } => d.bus == *bus && d.device == *addr,
             UsbTarget::Ids { vendor, product } => {
-                hex_id(&d.vendor) == Some(*vendor) && hex_id(&d.product) == Some(*product)
+                d.vendor.parse() == Ok(*vendor) && d.product.parse() == Ok(*product)
             }
         })
-        .map(|d| format!("/dev/bus/usb/{:03}/{:03}", d.bus, d.device))
+        .map(|d| HostUsb {
+            bus: d.bus,
+            addr: d.device,
+            node: root
+                .join(format!("dev/bus/usb/{:03}/{:03}", d.bus, d.device))
+                .display()
+                .to_string(),
+        })
         .collect();
-    out.sort();
-    out
+    found.sort_by_key(|u| (u.bus, u.addr));
+    match found.len() {
+        0 => UsbMatch::None,
+        1 => UsbMatch::One(found.remove(0)),
+        _ => UsbMatch::Several(found),
+    }
+}
+
+/// `总线 3 地址 9、总线 3 地址 10`.
+pub(in crate::machines) fn usb_places(all: &[HostUsb]) -> String {
+    all.iter()
+        .map(|u| format!("总线 {} 地址 {}", u.bus, u.addr))
+        .collect::<Vec<_>>()
+        .join("、")
 }

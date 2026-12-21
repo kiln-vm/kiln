@@ -149,9 +149,9 @@ impl Builder<'_> {
         }
         let rp = self.root_port();
         self.device(
-            "kiln-xhci",
+            UsbBus::Xhci.controller(),
             Opts::head("qemu-xhci")
-                .kv("id", "kiln-xhci")
+                .kv("id", UsbBus::Xhci.controller())
                 .kv("p2", 8)
                 .kv("p3", 8)
                 .kv("bus", rp),
@@ -162,8 +162,7 @@ impl Builder<'_> {
         let mut ports = BTreeMap::new();
         for (i, u) in self.spec.usb.iter().enumerate() {
             let id = usb_id(u, i);
-            let (Some(vendor), Some(product)) =
-                (normalize_usb_id(&u.vendor), normalize_usb_id(&u.product))
+            let (Ok(vendor), Ok(product)) = (u.vendor.parse::<UsbId>(), u.product.parse::<UsbId>())
             else {
                 continue;
             };
@@ -171,7 +170,7 @@ impl Builder<'_> {
                 .host
                 .usb
                 .iter()
-                .filter(|h| h.vendor == vendor && h.product == product)
+                .filter(|h| h.vendor.parse() == Ok(vendor) && h.product.parse() == Ok(product))
                 .count();
             if present == 0 {
                 if u.optional {
@@ -189,7 +188,7 @@ impl Builder<'_> {
                 self.notes.warn(
                     "usb.ambiguous",
                     format!(
-                        "宿主机上有 {present} 个 {vendor}:{product} 设备，QEMU 只会连接其中一个"
+                        "宿主机上有 {present} 个 {vendor}:{product} 设备，不知道该交哪个，一个都不会交给虚拟机：拔掉多余的再启动，或者启动后按总线和地址接入"
                     ),
                 );
             }
@@ -203,12 +202,12 @@ impl Builder<'_> {
             }
             self.resource(Resource::UsbDevice {
                 id: ResourceId::kiln(format!("usb:{id}")),
-                vendor: vendor.clone(),
-                product: product.clone(),
+                vendor,
+                product,
             });
             let o = Opts::head("usb-host")
                 .kv("id", &id)
-                .kv("bus", "kiln-xhci.0")
+                .kv("bus", UsbBus::Xhci.name())
                 .kv("vendorid", vendor)
                 .kv("productid", product)
                 .kv_opt("port", u.port.clone());
@@ -219,7 +218,7 @@ impl Builder<'_> {
                 "kiln-tablet",
                 Opts::head("usb-tablet")
                     .kv("id", "kiln-tablet")
-                    .kv("bus", "kiln-xhci.0"),
+                    .kv("bus", UsbBus::Xhci.name()),
             );
         }
     }

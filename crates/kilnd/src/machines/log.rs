@@ -4,10 +4,12 @@
 //! systemd journal), and a VM's entries to `events.jsonl` in its storage
 //! directory, rotated at [`EVENTS_MAX`] bytes.
 
-use std::collections::{HashMap, VecDeque};
+use kiln_spec::VmId;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_api::{Level, LogEntry, VmState};
@@ -20,18 +22,82 @@ pub const EVENTS_MAX: u64 = 1 << 20;
 /// A VM's event file in its storage directory.
 pub const EVENTS_FILE: &str = "events.jsonl";
 
+enum WriteMsg {
+    Append(PathBuf, LogEntry),
+    #[cfg(test)]
+    Flush(mpsc::Sender<()>),
+}
+
+struct Writer {
+    tx: mpsc::Sender<WriteMsg>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Writer").finish_non_exhaustive()
+    }
+}
+
+impl Writer {
+    fn start() -> Self {
+        let (tx, rx) = mpsc::channel::<WriteMsg>();
+        let thread = std::thread::Builder::new()
+            .name("kiln-events".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        WriteMsg::Append(dir, entry) => {
+                            if let Err(e) = append(&dir, &entry) {
+                                tracing::debug!(
+                                    dir = %dir.display(),
+                                    error = %e,
+                                    "event not written"
+                                );
+                            }
+                        }
+                        #[cfg(test)]
+                        WriteMsg::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .expect("starting the event writer thread");
+        Self {
+            tx,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Replace `tx` with a dummy dropped channel so the worker drains
+        // queued entries and exits before we join.
+        let (closed, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.tx, closed));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct EventLog {
     inner: Mutex<Inner>,
     tx: broadcast::Sender<LogEntry>,
     /// Each VM's storage directory, where its entries are written too.
-    places: Mutex<HashMap<String, PathBuf>>,
+    root: Option<PathBuf>,
+    /// Single background writer so disk IO stays off async threads and
+    /// entries land in sequence order.
+    writer: Mutex<Option<Writer>>,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     next: u64,
-    entries: VecDeque<LogEntry>,
+    entries: VecDeque<(Option<VmId>, LogEntry)>,
 }
 
 impl Default for EventLog {
@@ -39,35 +105,48 @@ impl Default for EventLog {
         EventLog {
             inner: Mutex::default(),
             tx: broadcast::channel(256).0,
-            places: Mutex::default(),
+            root: None,
+            writer: Mutex::new(None),
         }
     }
 }
 
 impl EventLog {
-    /// VM `vm`'s entries go to `dir/events.jsonl` from now on.
-    pub fn place(&self, vm: &str, dir: PathBuf) {
-        self.places.lock().unwrap().insert(vm.to_string(), dir);
+    pub(super) fn at(root: PathBuf) -> Self {
+        Self {
+            root: Some(root),
+            writer: Mutex::new(Some(Writer::start())),
+            ..Default::default()
+        }
     }
 
-    pub fn record(&self, vm: Option<&str>, level: Level, message: impl Into<String>) {
+    pub fn record(&self, vm: Option<(&VmId, &str)>, level: Level, message: impl Into<String>) {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
+        let dir = vm.and_then(|(id, _)| self.root.as_ref().map(|r| r.join(id.as_str())));
         let entry = {
             let mut inner = self.inner.lock().unwrap();
             inner.next += 1;
             let entry = LogEntry {
                 seq: inner.next,
                 time,
-                vm: vm.map(str::to_owned),
+                vm: vm.map(|(_, name)| name.to_owned()),
                 level,
                 message: message.into(),
             };
             if inner.entries.len() == CAPACITY {
                 inner.entries.pop_front();
             }
-            inner.entries.push_back(entry.clone());
+            inner
+                .entries
+                .push_back((vm.map(|(id, _)| id.clone()), entry.clone()));
+            if let Some(dir) = dir
+                && let Some(writer) = self.writer.lock().unwrap().as_ref()
+            {
+                // Enqueue while holding `inner` so file order matches `seq`.
+                let _ = writer.tx.send(WriteMsg::Append(dir, entry.clone()));
+            }
             entry
         };
         let vm = entry.vm.as_deref().unwrap_or("");
@@ -76,32 +155,32 @@ impl EventLog {
             Level::Warn => tracing::warn!(target: "kiln::event", vm, "{}", entry.message),
             Level::Error => tracing::error!(target: "kiln::event", vm, "{}", entry.message),
         }
-        let dir = entry
-            .vm
-            .as_deref()
-            .and_then(|v| self.places.lock().unwrap().get(v).cloned());
-        if let Some(dir) = dir
-            && let Err(e) = append(&dir, &entry)
-        {
-            tracing::debug!(dir = %dir.display(), error = %e, "event not written");
-        }
         let _ = self.tx.send(entry);
     }
 
-    pub fn info(&self, vm: Option<&str>, message: impl Into<String>) {
+    #[cfg(test)]
+    fn flush(&self) {
+        let (done, wait) = mpsc::channel();
+        if let Some(writer) = self.writer.lock().unwrap().as_ref() {
+            let _ = writer.tx.send(WriteMsg::Flush(done));
+            let _ = wait.recv();
+        }
+    }
+
+    pub fn info(&self, vm: Option<(&VmId, &str)>, message: impl Into<String>) {
         self.record(vm, Level::Info, message);
     }
 
-    pub fn warn(&self, vm: Option<&str>, message: impl Into<String>) {
+    pub fn warn(&self, vm: Option<(&VmId, &str)>, message: impl Into<String>) {
         self.record(vm, Level::Warn, message);
     }
 
-    pub fn error(&self, vm: Option<&str>, message: impl Into<String>) {
+    pub fn error(&self, vm: Option<(&VmId, &str)>, message: impl Into<String>) {
         self.record(vm, Level::Error, message);
     }
 
     /// A VM's state changed.
-    pub fn state(&self, vm: &str, state: VmState) {
+    pub fn state(&self, vm: (&VmId, &str), state: VmState) {
         let what = match state {
             VmState::Stopped => "已停止",
             VmState::Starting => "启动中",
@@ -115,13 +194,14 @@ impl EventLog {
     }
 
     /// The newest `limit` entries, oldest first; only `vm`'s when given.
-    pub fn recent(&self, vm: Option<&str>, limit: usize) -> Vec<LogEntry> {
+    pub fn recent(&self, vm: Option<&VmId>, limit: usize) -> Vec<LogEntry> {
         let inner = self.inner.lock().unwrap();
         let mut out: Vec<LogEntry> = inner
             .entries
             .iter()
             .rev()
-            .filter(|e| vm.is_none_or(|v| e.vm.as_deref() == Some(v)))
+            .filter(|(id, _)| vm.is_none_or(|v| id.as_ref() == Some(v)))
+            .map(|(_, entry)| entry)
             .take(limit)
             .cloned()
             .collect();
@@ -158,15 +238,20 @@ mod tests {
     #[test]
     fn keeps_the_newest_and_filters() {
         let log = EventLog::default();
+        let a = VmId::from_random([1; 16]);
+        let b = VmId::from_random([2; 16]);
         for i in 0..CAPACITY + 5 {
-            log.info(Some(if i % 2 == 0 { "a" } else { "b" }), format!("{i}"));
+            log.info(
+                Some(if i % 2 == 0 { (&a, "a") } else { (&b, "b") }),
+                format!("{i}"),
+            );
         }
         log.warn(None, "host");
         let all = log.recent(None, usize::MAX);
         assert_eq!(all.len(), CAPACITY);
         assert_eq!(all.last().unwrap().message, "host");
         assert_eq!(all.last().unwrap().seq, CAPACITY as u64 + 6);
-        let a = log.recent(Some("a"), 3);
+        let a = log.recent(Some(&a), 3);
         assert_eq!(
             a.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(),
             ["1000", "1002", "1004"]
@@ -177,13 +262,16 @@ mod tests {
     #[test]
     fn a_vms_entries_go_to_its_storage_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let log = EventLog::default();
-        log.info(Some("a"), "before");
-        log.place("a", dir.path().to_owned());
-        log.info(Some("a"), "one");
-        log.info(Some("b"), "other");
+        let a = VmId::from_random([1; 16]);
+        let b = VmId::from_random([2; 16]);
+        let log = EventLog::at(dir.path().to_owned());
+        log.info(Some((&a, "a")), "one");
+        log.info(Some((&b, "a")), "other");
+        assert_eq!(log.recent(Some(&a), 10).len(), 1);
+        let path = dir.path().join(a.as_str());
         log.warn(None, "host");
-        let text = std::fs::read_to_string(dir.path().join(EVENTS_FILE)).unwrap();
+        log.flush();
+        let text = std::fs::read_to_string(path.join(EVENTS_FILE)).unwrap();
         let lines: Vec<LogEntry> = text
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -193,20 +281,33 @@ mod tests {
         // Full: rotated.
         let f = std::fs::File::options()
             .append(true)
-            .open(dir.path().join(EVENTS_FILE))
+            .open(path.join(EVENTS_FILE))
             .unwrap();
         f.set_len(EVENTS_MAX).unwrap();
-        log.info(Some("a"), "two");
-        assert!(dir.path().join("events.1.jsonl").exists());
-        let text = std::fs::read_to_string(dir.path().join(EVENTS_FILE)).unwrap();
-        assert_eq!(text.lines().count(), 1);
+        log.info(Some((&a, "renamed")), "two");
+        log.info(Some((&a, "renamed")), "three");
+        log.flush();
+        assert!(path.join("events.1.jsonl").exists());
+        let text = std::fs::read_to_string(path.join(EVENTS_FILE)).unwrap();
+        let rotated: Vec<LogEntry> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            rotated
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>(),
+            ["two", "three"]
+        );
+        assert!(rotated[0].seq < rotated[1].seq);
     }
 
     #[tokio::test]
     async fn new_entries_are_sent() {
         let log = EventLog::default();
         let mut rx = log.subscribe();
-        log.state("win11", VmState::Running);
+        log.state((&VmId::from_random([1; 16]), "win11"), VmState::Running);
         let e = rx.recv().await.unwrap();
         assert_eq!(e.vm.as_deref(), Some("win11"));
         assert_eq!(e.message, "状态：运行中");

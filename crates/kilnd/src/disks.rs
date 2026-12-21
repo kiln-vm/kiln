@@ -141,10 +141,19 @@ pub async fn create(d: &Daemon, req: &NewDisk) -> Result<CreatedDisk, DiskError>
     }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(DiskError::Permissions)?;
-    Ok(CreatedDisk {
+    let made = CreatedDisk {
         path: path.display().to_string(),
         size_mib: mib,
-    })
+    };
+    d.machines.log().info(
+        None,
+        format!(
+            "建了磁盘镜像 {}（{}）",
+            made.path,
+            MemSize::from_mib(made.size_mib)
+        ),
+    );
+    Ok(made)
 }
 
 #[cfg(test)]

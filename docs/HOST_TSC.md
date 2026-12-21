@@ -1,5 +1,7 @@
 # 宿主机 TSC 不同步：确认与修复
 
+[文档导航](INDEX.md) · [确认问题](#2-确认是不是这个问题) · [处理步骤](#3-修复tscsync) · [时钟配置](CONFIG.md#clock)
+
 Kiln 在宿主机检查（`kiln host --advice`、`GET /v1/host/advice`，提示代码 `bios.tsc_unstable`）和虚拟机计划的时钟说明（`clock.invtsc_off`、`clock.tsc_unstable`）里发现宿主机 TSC 不稳定时，会指向这份文档。
 
 Kiln 只负责检测和提示，不安装、不下载任何修复工具，也不改启动配置。下面的修复都在 Kiln 之外，由你自己决定、自己执行。

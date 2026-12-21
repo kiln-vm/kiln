@@ -73,7 +73,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
 fn entry(id: &str, change: HostChange) -> HostChangeEntry {
     HostChangeEntry {
         id: id.into(),
-        source: "kiln".into(),
+        source: kiln_plan::ArgSource::Kiln.into(),
         change,
     }
 }

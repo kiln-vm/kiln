@@ -66,6 +66,7 @@ pub fn write(d: &Daemon, text: &str, want: Option<&str>) -> Result<HostConfigDoc
     }
     std::fs::rename(&tmp, &path)?;
     drop(_guard);
+    d.machines.log().info(None, "设置：已保存 host.toml");
     read(d)
 }
 

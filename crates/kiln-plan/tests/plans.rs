@@ -325,17 +325,17 @@ fn win11_matches_old_vm_studio() {
     // halt_poll_ns and the governor are listed even though the host has
     // the values already (VMs running together share them); the GPU is
     // already bound to vfio-pci, so nothing to change there.
-    let changes: Vec<(&str, &str, &HostChange)> = p
+    let changes: Vec<(&str, String, &HostChange)> = p
         .host_changes
         .iter()
-        .map(|h| (h.id.as_str(), h.source.as_str(), &h.change))
+        .map(|h| (h.id.as_str(), h.source.to_string(), &h.change))
         .collect();
     assert_eq!(
         changes,
         [
             (
                 "isolate-host",
-                "kiln",
+                "kiln".into(),
                 &HostChange::IsolateHost {
                     allowed_cpus: "16-31".parse().unwrap(),
                     units: vec![
@@ -347,14 +347,14 @@ fn win11_matches_old_vm_studio() {
             ),
             (
                 "irq-affinity",
-                "kiln",
+                "kiln".into(),
                 &HostChange::IrqAffinity {
                     cpus: "16-31".parse().unwrap()
                 }
             ),
             (
                 "cpu-governor",
-                "kiln",
+                "kiln".into(),
                 &HostChange::CpuGovernor {
                     cpus: "0-15".parse().unwrap(),
                     from: Some("performance".into()),
@@ -363,7 +363,7 @@ fn win11_matches_old_vm_studio() {
             ),
             (
                 "kvm:halt_poll_ns",
-                "kiln",
+                "kiln".into(),
                 &HostChange::KvmParam {
                     name: "halt_poll_ns".into(),
                     from: Some("50000".into()),
@@ -423,18 +423,24 @@ fn plugin_results_are_diffed_and_tagged() {
     .unwrap();
 
     assert!(arg(&out, "cpu").ends_with("pmu=off"));
-    assert_eq!(out.arg("cpu").unwrap().source, "kiln+plugin:demo");
-    assert_eq!(out.arg("rtc").unwrap().source, "kiln");
+    assert_eq!(
+        out.arg("cpu").unwrap().source.to_string(),
+        "kiln+plugin:demo"
+    );
+    assert_eq!(out.arg("rtc").unwrap().source.to_string(), "kiln");
     // Sources come from the diff, never from what the plugin wrote.
-    assert_eq!(out.arg("tag").unwrap().source, "plugin:demo");
-    assert_eq!(out.arg("table").unwrap().source, "plugin:demo");
+    assert_eq!(out.arg("tag").unwrap().source.to_string(), "plugin:demo");
+    assert_eq!(out.arg("table").unwrap().source.to_string(), "plugin:demo");
     let pos = |id: &str| out.qemu.args.iter().position(|a| a.id == id).unwrap();
     assert_eq!(pos("table"), pos("net0") + 1);
     assert!(out.command_line().contains(&"type=3,asset=A-1".to_string()));
     assert_eq!(arg(&out, "table"), "file=@{demo:t}");
     assert!(matches!(out.resources.last(), Some(Resource::File { id, .. }) if id == "demo:t"));
     assert!(out.arg("kiln-tablet").is_none());
-    assert_eq!(out.host_changes.last().unwrap().source, "plugin:demo");
+    assert_eq!(
+        out.host_changes.last().unwrap().source.to_string(),
+        "plugin:demo"
+    );
     assert!(
         out.notes
             .iter()
@@ -654,11 +660,14 @@ fn plans_are_deterministic() {
 #[test]
 fn cpus_are_allocated_by_the_host() {
     let host = ryzen();
+    let id = |n: &str| kiln_spec::VmId::from_random([n.as_bytes()[0]; 16]);
     let vm = |name: &str, pin: &str, cores: u32| {
-        kiln_spec::parse(&format!(
+        let mut spec = kiln_spec::parse(&format!(
             "schema = 2\nname = \"{name}\"\n[cpu]\ncores = {cores}\npin = \"{pin}\"\n[memory]\nsize = \"1G\"\n"
         ))
-        .unwrap()
+        .unwrap();
+        spec.id = Some(id(name));
+        spec
     };
     let mut ctx = PlanContext::default();
 
@@ -677,10 +686,14 @@ fn cpus_are_allocated_by_the_host() {
     assert!(emu.len() == 2 && emu.cpus().iter().all(|c| a.placement.reserved.contains(*c)));
 
     // A second exclusive VM never gets the first one's cores.
-    ctx.held.insert("a".into(), a_held.clone());
+    ctx.held.insert(id("a"), ("a".into(), a_held.clone()));
     let b = plan(&vm("b", "exclusive", 4), &host, &ctx);
     assert!(b.ok);
     assert!(!b.placement.held.as_ref().unwrap().intersects(&a_held));
+    let mut replacement = vm("a", "exclusive", 4);
+    replacement.id = Some(id("z"));
+    let held = plan(&replacement, &host, &ctx).placement.held.unwrap();
+    assert!(!held.intersects(&a_held));
     // Planning `a` again ignores its own entry.
     assert_eq!(
         plan(&vm("a", "exclusive", 4), &host, &ctx).placement.held,
@@ -690,14 +703,15 @@ fn cpus_are_allocated_by_the_host() {
     // `b`, adjusted while it runs, keeps its cores (though `a`'s ordering
     // would now give it others), unless another VM took them meanwhile.
     let b_now = b.placement.clone();
-    ctx.held.remove("a");
+    ctx.held.remove(&id("a"));
     let fresh = plan(&vm("b", "exclusive", 4), &host, &ctx);
     assert_ne!(fresh.placement.held, b_now.held);
     ctx.current = Some(b_now.clone());
     let kept = plan(&vm("b", "exclusive", 4), &host, &ctx);
     assert_eq!(kept.placement.vcpus, b_now.vcpus);
     assert_eq!(kept.placement.held, b_now.held);
-    ctx.held.insert("x".into(), b_now.held.clone().unwrap());
+    ctx.held
+        .insert(id("x"), ("x".into(), b_now.held.clone().unwrap()));
     let moved = plan(&vm("b", "exclusive", 4), &host, &ctx);
     assert!(
         !moved
@@ -706,9 +720,9 @@ fn cpus_are_allocated_by_the_host() {
             .unwrap()
             .intersects(b_now.held.as_ref().unwrap())
     );
-    ctx.held.remove("x");
+    ctx.held.remove(&id("x"));
     ctx.current = None;
-    ctx.held.insert("a".into(), a_held.clone());
+    ctx.held.insert(id("a"), ("a".into(), a_held.clone()));
 
     // A shared VM floats on everything neither reserved nor held.
     let s = plan(&vm("s", "shared", 4), &host, &ctx);
@@ -1134,7 +1148,7 @@ fn arg_edits_in_the_configuration_change_the_plan() {
         rtc.value.as_ref().unwrap().to_string(),
         "base=localtime,driftfix=none,clock=host"
     );
-    assert_eq!(rtc.source, "kiln+config");
+    assert_eq!(rtc.source.to_string(), "kiln+config");
     let cpu = p.arg("cpu").unwrap().value.as_ref().unwrap();
     assert!(cpu.get("invtsc").is_none() && cpu.get("topoext").is_some());
     assert!(p.arg("msg").is_none());
@@ -1149,7 +1163,7 @@ fn arg_edits_in_the_configuration_change_the_plan() {
     );
     let rng = p.arg("user:4").unwrap();
     assert_eq!(
-        (rng.flag.as_str(), rng.source.as_str()),
+        (rng.flag.as_str(), rng.source.to_string().as_str()),
         ("-device", "config")
     );
     assert_eq!(p.command_line().last().unwrap(), "virtio-rng-pci,id=rng0");
@@ -1235,12 +1249,12 @@ fn one_start_can_edit_args_and_skip_plugins() {
     kiln_plan::skip_plugins(&mut p, &["other".into(), "nope".into()]);
     assert!(p.ok);
     assert_eq!(p.plugins, ["demo"]);
-    assert_eq!(p.arg("msg").unwrap().source, "kiln+once");
+    assert_eq!(p.arg("msg").unwrap().source.to_string(), "kiln+once");
     assert_eq!(
-        codes(&p, "plugin.skipped"),
+        codes(&p, "plugin.skip"),
         [
             (Level::Info, "plugin.skipped".into()),
-            (Level::Warn, "plugin.skipped".into()),
+            (Level::Warn, "plugin.skip_unused".into()),
         ]
     );
 }
@@ -1276,7 +1290,10 @@ fn a_plugin_changing_your_edit_is_reported() {
             "插件 demo 删掉了你改过的参数 mine（-global x.y=1）",
         ]
     );
-    assert_eq!(after.arg("msg").unwrap().source, "kiln+config+plugin:demo");
+    assert_eq!(
+        after.arg("msg").unwrap().source.to_string(),
+        "kiln+config+plugin:demo"
+    );
 }
 
 /// A qcow2 overlay: every layer below is a read-only image resource and a
@@ -1347,8 +1364,8 @@ fn device_resources_are_not_values() {
     );
     p.resources.push(Resource::UsbDevice {
         id: kiln_plan::ResourceId::new("usb:x").unwrap(),
-        vendor: "0x1234".into(),
-        product: "0x5678".into(),
+        vendor: kiln_spec::UsbId(0x1234),
+        product: kiln_spec::UsbId(0x5678),
     });
     p.qemu.args.push(kiln_plan::Arg::new(
         "x",
@@ -1390,5 +1407,36 @@ fn extra_args_cannot_take_qemu_away_from_kilnd() {
     assert_eq!(
         p.arg("action").unwrap().value.as_ref().unwrap().to_string(),
         "shutdown=pause,panic=pause"
+    );
+}
+
+#[test]
+fn plugins_may_only_introduce_reviewed_flags_and_cannot_switch_vm() {
+    let p = plan(&spec("linux-minimal"), &ryzen(), &PlanContext::default());
+    for flag in [
+        "-vnc",
+        "--vnc",
+        "-s",
+        "-gdb",
+        "-serial",
+        "-qtest",
+        "-future-flag",
+        "-display",
+    ] {
+        assert!(
+            run_plugin(&p, |v| args(v)
+                .push(serde_json::json!({"id":"demo:new","flag":flag,"value":"x"})))
+            .is_err(),
+            "{flag}"
+        );
+        assert!(
+            run_plugin(&p, |v| find(v, "cpu")["flag"] = flag.into()).is_err(),
+            "{flag}"
+        );
+    }
+    assert!(
+        run_plugin(&p, |v| v["vm_id"] =
+            "00000000-0000-4000-8000-000000000000".into())
+        .is_err()
     );
 }

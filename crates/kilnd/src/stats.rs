@@ -159,11 +159,7 @@ impl Sampler {
         let root = self.root.clone();
         let (host, vms) = tokio::task::spawn_blocking(move || {
             let host = read_host_cpus(&root);
-            let clocksource = std::fs::read_to_string(
-                root.join("sys/devices/system/clocksource/clocksource0/current_clocksource"),
-            )
-            .ok()
-            .map(|s| s.trim().to_string());
+            let clocksource = kiln_hostinfo::runtime::clocksource(&root);
             let vms: Vec<(String, VmRaw)> = asked
                 .into_iter()
                 .map(|(name, pid, vcpus, kvm)| {
@@ -230,8 +226,7 @@ impl Sampler {
 
 /// `/proc/stat`: per CPU, (busy, total) in clock ticks.
 fn read_host_cpus(root: &Path) -> BTreeMap<u32, (u64, u64)> {
-    let text = std::fs::read_to_string(root.join("proc/stat")).unwrap_or_default();
-    parse_proc_stat(&text)
+    parse_proc_stat(&kiln_hostinfo::runtime::proc_stat(root))
 }
 
 fn parse_proc_stat(text: &str) -> BTreeMap<u32, (u64, u64)> {

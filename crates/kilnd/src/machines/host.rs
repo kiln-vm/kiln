@@ -53,10 +53,10 @@ struct State {
     /// Each VM's own changes.
     own: HashMap<String, Applied>,
     /// Shared owner → VM → the change it asked for.
-    wants: BTreeMap<String, BTreeMap<String, HostChange>>,
+    wants: BTreeMap<SharedOwner, BTreeMap<String, HostChange>>,
     /// Shared owner → the merged change in effect (`None`: taken over from
     /// a journal, contents unknown) and its journal.
-    applied: BTreeMap<String, (Option<HostChange>, Applied)>,
+    applied: BTreeMap<SharedOwner, (Option<HostChange>, Applied)>,
     /// Running VMs whose plan is not known (taken over degraded, or lost):
     /// they may rely on any shared change in effect, so while there are
     /// any, shared changes are only added, never changed or undone.
@@ -75,13 +75,50 @@ fn name_of<'a>(st: &'a State, key: &'a str) -> &'a str {
     st.names.get(key).map_or(key, String::as_str)
 }
 
-/// The shared owner of a change; `None` for a VM's own changes.
-fn shared_owner(change: &HostChange) -> Option<String> {
+/// Serialized only at the journal and API boundaries. Unknown journals
+/// from earlier versions must still be adopted and rolled back.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum SharedOwner {
+    Governor,
+    Irqs,
+    Isolate,
+    Kvm(String),
+    Legacy(String),
+}
+
+impl SharedOwner {
+    fn from_journal(s: &str) -> Self {
+        match s {
+            "_governor" => Self::Governor,
+            "_irqs" => Self::Irqs,
+            "_isolate" => Self::Isolate,
+            _ => match s.strip_prefix("_kvm-") {
+                Some(name) => Self::Kvm(name.into()),
+                None => Self::Legacy(s.into()),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for SharedOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Governor => f.write_str("_governor"),
+            Self::Irqs => f.write_str("_irqs"),
+            Self::Isolate => f.write_str("_isolate"),
+            Self::Kvm(name) => write!(f, "_kvm-{name}"),
+            Self::Legacy(s) => f.write_str(s),
+        }
+    }
+}
+
+/// None means the change belongs exclusively to this VM.
+fn shared_owner(change: &HostChange) -> Option<SharedOwner> {
     match change {
-        HostChange::IsolateHost { .. } => Some("_isolate".into()),
-        HostChange::IrqAffinity { .. } => Some("_irqs".into()),
-        HostChange::KvmParam { name, .. } => Some(format!("_kvm-{name}")),
-        HostChange::CpuGovernor { .. } => Some("_governor".into()),
+        HostChange::IsolateHost { .. } => Some(SharedOwner::Isolate),
+        HostChange::IrqAffinity { .. } => Some(SharedOwner::Irqs),
+        HostChange::KvmParam { name, .. } => Some(SharedOwner::Kvm(name.clone())),
+        HostChange::CpuGovernor { .. } => Some(SharedOwner::Governor),
         HostChange::VfioBind { .. } => None,
     }
 }
@@ -92,7 +129,7 @@ fn clashes(st: &State, plan: &Plan) -> Result<(), AcquireError> {
     let me = key(plan);
     for entry in &plan.host_changes {
         if let HostChange::KvmParam { name, to, .. } = &entry.change
-            && let Some(others) = st.wants.get(&format!("_kvm-{name}"))
+            && let Some(others) = st.wants.get(&SharedOwner::Kvm(name.clone()))
         {
             for (other, c) in others {
                 if let HostChange::KvmParam { to: theirs, .. } = c
@@ -212,8 +249,7 @@ impl HostChanges {
         let name = format!("kiln-{}.scope", key(plan));
         // Already in it (a VM adjusted while it runs).
         if let Some(pid) = pids.first()
-            && std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
-                .is_ok_and(|c| c.lines().any(|l| l.ends_with(&format!("/{name}"))))
+            && kiln_hostinfo::runtime::in_scope(std::path::Path::new("/"), *pid, &name)
         {
             return Ok(());
         }
@@ -282,25 +318,25 @@ impl HostChanges {
         let mut st = self.state.lock().unwrap();
         clashes(&st, new)?;
         let vm = &key(new);
-        let shared = |p: &Plan| -> BTreeMap<String, HostChange> {
+        let shared = |p: &Plan| -> BTreeMap<SharedOwner, HostChange> {
             p.host_changes
                 .iter()
                 .filter_map(|e| Some((shared_owner(&e.change)?, e.change.clone())))
                 .collect()
         };
         let after = shared(new);
-        let owners: BTreeSet<String> = shared(old)
+        let owners: BTreeSet<SharedOwner> = shared(old)
             .into_keys()
             .chain(after.keys().cloned())
             .collect();
-        let before: BTreeMap<String, Option<HostChange>> = owners
+        let before: BTreeMap<SharedOwner, Option<HostChange>> = owners
             .iter()
             .map(|o| (o.clone(), st.wants.get(o).and_then(|w| w.get(vm)).cloned()))
             .collect();
-        let want = |st: &mut State, owner: &str, change: Option<HostChange>| match change {
+        let want = |st: &mut State, owner: &SharedOwner, change: Option<HostChange>| match change {
             Some(c) => {
                 st.wants
-                    .entry(owner.to_string())
+                    .entry(owner.clone())
                     .or_default()
                     .insert(vm.clone(), c);
             }
@@ -326,7 +362,7 @@ impl HostChanges {
                     }
                     for owner in &owners {
                         if let Err(e) = self.settle(&mut st, owner) {
-                            tracing::warn!(vm = %vm, owner, error = %e, "restoring a shared host change");
+                            tracing::warn!(vm = %vm, %owner, error = %e, "restoring a shared host change");
                         }
                     }
                     return Err(AcquireError::Failed(e));
@@ -352,7 +388,7 @@ impl HostChanges {
             .collect();
         for (owner, (_, applied)) in &st.applied {
             out.push(kiln_api::HostChangeGroup {
-                owner: owner.clone(),
+                owner: owner.to_string(),
                 vms: st
                     .wants
                     .get(owner)
@@ -375,7 +411,7 @@ impl HostChanges {
 
     fn release_locked(&self, st: &mut State, vm: &str) -> Vec<String> {
         let mut warnings = Vec::new();
-        let owners: Vec<String> = st
+        let owners: Vec<SharedOwner> = st
             .wants
             .iter_mut()
             .filter_map(|(o, w)| w.remove(vm).map(|_| o.clone()))
@@ -401,7 +437,8 @@ impl HostChanges {
     }
 
     fn settle_all(&self, st: &mut State) -> Vec<String> {
-        let owners: BTreeSet<String> = st.applied.keys().chain(st.wants.keys()).cloned().collect();
+        let owners: BTreeSet<SharedOwner> =
+            st.applied.keys().chain(st.wants.keys()).cloned().collect();
         owners
             .into_iter()
             .filter_map(|owner| self.settle(st, &owner).err())
@@ -409,7 +446,7 @@ impl HostChanges {
     }
 
     /// Brings the shared change of `owner` in line with who wants it.
-    fn settle(&self, st: &mut State, owner: &str) -> Result<Vec<String>, String> {
+    fn settle(&self, st: &mut State, owner: &SharedOwner) -> Result<Vec<String>, String> {
         let desired = merge(st.wants.get(owner));
         if let Some((current, _)) = st.applied.get(owner) {
             if current.is_some() && *current == desired {
@@ -431,7 +468,7 @@ impl HostChanges {
         }
         if let Some((_, applied)) = st.applied.remove(owner) {
             for w in applied.rollback(&self.host).warnings {
-                tracing::warn!(owner, warning = %w, "undoing a shared host change");
+                tracing::warn!(%owner, warning = %w, "undoing a shared host change");
             }
         }
         let Some(change) = desired else {
@@ -439,14 +476,13 @@ impl HostChanges {
         };
         let entry = HostChangeEntry {
             id: owner.to_string(),
-            source: "kiln".into(),
+            source: kiln_plan::ArgSource::Kiln.into(),
             change: change.clone(),
         };
-        let applied =
-            kiln_exec::apply(&self.host, &self.dir, owner, &[entry]).map_err(|f| f.to_string())?;
+        let applied = kiln_exec::apply(&self.host, &self.dir, &owner.to_string(), &[entry])
+            .map_err(|f| f.to_string())?;
         let notes = applied.notes.clone();
-        st.applied
-            .insert(owner.to_string(), (Some(change), applied));
+        st.applied.insert(owner.clone(), (Some(change), applied));
         Ok(notes)
     }
 
@@ -508,7 +544,8 @@ impl HostChanges {
         for owner in &shared {
             match kiln_exec::adopt(&self.host, &self.dir, owner) {
                 Ok(Some(a)) => {
-                    st.applied.insert(owner.clone(), (None, a));
+                    st.applied
+                        .insert(SharedOwner::from_journal(owner), (None, a));
                 }
                 Ok(None) => {}
                 Err(e) => warnings.push(e.to_string()),

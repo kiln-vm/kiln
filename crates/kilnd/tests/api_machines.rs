@@ -137,6 +137,23 @@ async fn runs_a_vm_through_the_api() {
     let listed = client.list_vms().await.unwrap();
     assert_eq!(listed[0].state, VmState::Running);
 
+    // A hand-made copy sorting before the original must never resolve
+    // to its process or change its desired state.
+    let copy = client
+        .get_vm("api")
+        .await
+        .unwrap()
+        .text
+        .replace("name = \"api\"", "name = \"alias\"");
+    let alias = dir.path().join("etc/vms/alias.toml");
+    std::fs::write(&alias, copy).unwrap();
+    assert_eq!(
+        api_code(client.stop_vm("alias").await.unwrap_err()),
+        (422, "invalid_config".into())
+    );
+    assert_eq!(client.vm_status("api").await.unwrap().pid, st.pid);
+    std::fs::remove_file(alias).unwrap();
+
     // A new subscriber first hears about every VM that runs.
     let mut late = client.events().await.unwrap();
     assert_eq!(next(&mut late).await, VmState::Running);

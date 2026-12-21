@@ -147,12 +147,21 @@ pub(super) struct LogParams {
 pub(super) async fn event_log(
     State(d): State<Arc<Daemon>>,
     Query(p): Query<LogParams>,
-) -> Json<Vec<LogEntry>> {
-    Json(
-        d.machines
-            .log()
-            .recent(p.vm.as_deref(), p.limit.unwrap_or(200)),
-    )
+) -> Answer<Json<Vec<LogEntry>>> {
+    let id = match p.vm {
+        Some(name) => {
+            let dd = d.clone();
+            match blocking(move || crate::vms::stored_id_of(&dd, &name)).await {
+                Ok(Some(id)) => Some(id),
+                Ok(None) | Err(crate::vms::StoreError::NotFound) => return Ok(Json(Vec::new())),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        None => None,
+    };
+    Ok(Json(
+        d.machines.log().recent(id.as_ref(), p.limit.unwrap_or(200)),
+    ))
 }
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]

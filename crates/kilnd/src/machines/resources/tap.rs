@@ -84,15 +84,17 @@ fn open(want: &str) -> Result<(OwnedFd, String), String> {
     Ok((OwnedFd::from(f), String::from_utf8_lossy(&got).into_owned()))
 }
 
+const IP_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn attach(tap: &str, bridge: &str) -> Result<(), String> {
-    let out = std::process::Command::new("ip")
-        .args(["link", "set", "dev", tap, "master", bridge, "up"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("无法运行 ip：{e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    crate::tool::run_sync(
+        Path::new("ip"),
+        ["link", "set", "dev", tap, "master", bridge, "up"],
+        IP_TIMEOUT,
+    )
+    .map(|_| ())
+    .map_err(|e| match e {
+        crate::tool::ToolError::Failed { stderr, .. } => stderr,
+        other => other.to_string(),
+    })
 }

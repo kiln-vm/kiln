@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kiln_api::{DirEntry, DirListing, EntryKind};
 
@@ -89,17 +89,11 @@ fn entry(path: &Path, name: String, sys: &Path) -> DirEntry {
 /// A block device's capacity from `/sys/dev/block/<major>:<minor>/size`
 /// (in 512-byte sectors).
 fn block_size(sys: &Path, rdev: u64) -> Option<u64> {
-    let p: PathBuf = sys.join(format!(
-        "sys/dev/block/{}:{}/size",
+    kiln_hostinfo::runtime::block_size(
+        sys,
         nix::sys::stat::major(rdev),
-        nix::sys::stat::minor(rdev)
-    ));
-    fs::read_to_string(p)
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|s| s * 512)
+        nix::sys::stat::minor(rdev),
+    )
 }
 
 #[cfg(test)]

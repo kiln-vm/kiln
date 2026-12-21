@@ -69,14 +69,5 @@ pub(super) async fn create_disk(
     State(d): State<Arc<Daemon>>,
     Json(req): Json<NewDisk>,
 ) -> Answer<Json<CreatedDisk>> {
-    let made = crate::disks::create(&d, &req).await?;
-    d.machines.log().info(
-        None,
-        format!(
-            "建了磁盘镜像 {}（{}）",
-            made.path,
-            kiln_spec::MemSize::from_mib(made.size_mib)
-        ),
-    );
-    Ok(Json(made))
+    Ok(Json(crate::disks::create(&d, &req).await?))
 }

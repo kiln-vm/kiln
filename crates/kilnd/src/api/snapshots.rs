@@ -26,10 +26,6 @@ fn check(name: &str, id: &str) -> Result<(), Failure> {
     }
 }
 
-fn shown(label: Option<&str>, otherwise: &str) -> String {
-    label.map_or_else(|| otherwise.to_string(), |l| format!("「{l}」"))
-}
-
 /// A stopped VM's snapshots, newest first.
 #[utoipa::path(get, path = "/v1/vms/{name}/snapshots", tag = "vms",
     params(("name" = String, Path, description = "VM name")),
@@ -71,14 +67,6 @@ pub(super) async fn take_snapshot(
         ));
     };
     let s = snapshots::take(&d, &name, &spec, req.label).await?;
-    d.machines.log().info(
-        Some(&name),
-        format!(
-            "快照：已拍{}（{} 块磁盘）",
-            shown(s.label.as_deref(), ""),
-            s.disks.len()
-        ),
-    );
     Ok((StatusCode::CREATED, Json(s)))
 }
 
@@ -97,10 +85,6 @@ pub(super) async fn revert_snapshot(
 ) -> Answer<Json<Snapshot>> {
     check(&name, &id)?;
     let s = snapshots::revert(&d, &name, &id).await?;
-    d.machines.log().warn(
-        Some(&name),
-        format!("快照：已回滚到{}", shown(s.label.as_deref(), "快照")),
-    );
     Ok(Json(s))
 }
 
@@ -118,6 +102,5 @@ pub(super) async fn delete_snapshot(
 ) -> Answer<StatusCode> {
     check(&name, &id)?;
     snapshots::delete(&d, &name, &id).await?;
-    d.machines.log().info(Some(&name), "快照：已删除一个");
     Ok(StatusCode::NO_CONTENT)
 }

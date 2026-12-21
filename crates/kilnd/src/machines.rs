@@ -12,9 +12,8 @@
 //!    the plan's placement says, then let the guest run.
 //!
 //! Any failure on the way kills what was started and undoes the host
-//! changes, so nothing is left behind. A supervisor task then follows QMP events until the connection
-//! ends, which means QEMU exited; it reaps QEMU and the helpers and marks
-//! the VM stopped.
+//! changes, so nothing is left behind. A supervisor task then follows QMP events, reconnecting if needed.
+//! Only process exit releases the resources of the run.
 //!
 //! Taking over ([`Machines::recover`]): QEMU and the helpers run in their
 //! own sessions, so they outlive kilnd. Each running VM keeps a record,
@@ -44,6 +43,7 @@ mod placement;
 mod process;
 mod recover;
 mod resources;
+mod uevent;
 mod usb;
 
 pub use access::RunAs;
@@ -258,6 +258,7 @@ impl Layout {
 /// A run that ended.
 #[derive(Debug, Clone)]
 pub struct Exited {
+    pub id: VmId,
     pub vm: String,
     pub info: ExitInfo,
 }
@@ -276,6 +277,8 @@ pub struct Machines {
     /// By VM ID: two VMs may share a name for a while (one deleted while
     /// lost, a new one made under its name).
     slots: Mutex<HashMap<VmId, Slot>>,
+    // Serialize takeover retries and forced removal of the same record.
+    recovery: crate::lifecycle::Transitions,
     changes: broadcast::Sender<StateChange>,
     /// Set when kilnd exits, so long-lived event streams end.
     closing: watch::Sender<bool>,
@@ -292,6 +295,9 @@ pub struct Machines {
     run_as: RunAs,
     /// Where VMs keep their files.
     layout: Layout,
+    /// Where the host's `/dev`, `/sys` and `/run` are read: `/` but in
+    /// tests.
+    host_root: PathBuf,
 }
 
 /// Keeps a stopped VM from starting until it is dropped.
@@ -324,6 +330,7 @@ impl Machines {
     pub fn with_host_changes(host_changes: HostChanges) -> Machines {
         Machines {
             slots: Mutex::new(HashMap::new()),
+            recovery: Default::default(),
             changes: broadcast::channel(256).0,
             exits: broadcast::channel(64).0,
             closing: watch::channel(false).0,
@@ -332,11 +339,19 @@ impl Machines {
             held_off: Mutex::default(),
             run_as: RunAs::default(),
             layout: Layout::default(),
+            host_root: PathBuf::from("/"),
         }
+    }
+
+    /// Reads the host's files below `root` from now on.
+    pub fn with_host_root(mut self, root: &Path) -> Machines {
+        self.host_root = root.to_owned();
+        self
     }
 
     /// Keeps VMs' files in `layout` from now on.
     pub fn with_layout(mut self, layout: Layout) -> Machines {
+        self.log = Arc::new(EventLog::at(layout.state.join("vms")));
         self.layout = layout;
         self
     }
@@ -381,7 +396,7 @@ impl Machines {
 
     /// Undoes the host changes VM `vm` needed, journaled under `journal`,
     /// in the background of the caller.
-    async fn release_host(&self, vm: &str, journal: &str) {
+    async fn release_host(&self, id: &VmId, vm: &str, journal: &str) {
         let hc = self.host_changes.clone();
         let key = journal.to_string();
         let warnings = tokio::task::spawn_blocking(move || hc.release(&key))
@@ -389,7 +404,8 @@ impl Machines {
             .unwrap_or_else(|e| vec![e.to_string()]);
         for w in warnings {
             tracing::warn!(vm = %vm, warning = %w, "undoing host changes");
-            self.log.warn(Some(vm), format!("还原宿主机改动：{w}"));
+            self.log
+                .warn(Some((id, vm)), format!("还原宿主机改动：{w}"));
         }
     }
 }
@@ -414,8 +430,9 @@ pub struct Machine {
     helpers: Vec<i32>,
     /// Its control and screen sockets.
     sockets: Sockets,
-    /// Its runtime record.
-    record: PathBuf,
+    /// Its runtime record, with the device files handed to the QEMU user
+    /// while it runs.
+    record: Mutex<RunRecord>,
     /// Its storage directory, where how the run ended is kept; unknown for
     /// a VM kilnd 0.7 started.
     storage: Option<PathBuf>,
@@ -428,7 +445,9 @@ pub struct Machine {
     exits: broadcast::Sender<Exited>,
     /// Held while it is being adjusted.
     adjusting: tokio::sync::Mutex<()>,
-    qmp: Qmp,
+    qmp: Mutex<Arc<Qmp>>,
+    /// An explicit stop request, handled by the task owning the process.
+    kill: tokio::sync::Notify,
     state: watch::Sender<State>,
     changes: broadcast::Sender<StateChange>,
     log: Arc<EventLog>,
@@ -436,13 +455,21 @@ pub struct Machine {
     supervisor: Mutex<Option<JoinHandle<()>>>,
     /// IDs of devices QEMU reports deleted (`DEVICE_DELETED`).
     deleted: broadcast::Sender<String>,
-    /// Device files handed to the QEMU user while it runs.
-    grants: Mutex<Vec<Grant>>,
     /// Who its QEMU runs as.
     run_as: RunAs,
+    /// Where the host's files are read (see [`Machines::with_host_root`]).
+    host_root: PathBuf,
 }
 
 impl Machines {
+    pub(crate) fn run_name(&self, id: &VmId) -> Option<String> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.name().to_owned())
+    }
+
     /// The state of `vm`: `Stopped` when kilnd does not run it.
     pub fn state(&self, vm: &VmId) -> State {
         self.slots
@@ -488,25 +515,14 @@ impl Machines {
         all
     }
 
-    /// CPUs held by each running (or starting) VM, by name.
-    pub fn held(&self) -> BTreeMap<String, CpuList> {
-        self.held_by_others(None)
-    }
-
-    /// CPUs held by the VMs other than `me`, by name (a name two of them
-    /// share gets the ID added).
-    pub fn held_by_others(&self, me: Option<&VmId>) -> BTreeMap<String, CpuList> {
-        let slots = self.slots.lock().unwrap();
-        let mut out = BTreeMap::new();
-        for (id, slot) in slots.iter().filter(|(id, _)| Some(*id) != me) {
-            let Some(held) = slot.held() else { continue };
-            let mut name = slot.name().to_string();
-            if out.contains_key(&name) {
-                name = format!("{name}（{id}）");
-            }
-            out.insert(name, held);
-        }
-        out
+    /// Only the ID identifies an owner; the name is for diagnostics.
+    pub fn held(&self) -> BTreeMap<VmId, (String, CpuList)> {
+        self.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, s)| Some((id.clone(), (s.name().to_owned(), s.held()?))))
+            .collect()
     }
 
     /// Moves every running shared VM onto the current shared pool: online
@@ -534,7 +550,7 @@ impl Machines {
         for m in shared {
             let busy = CpuList::new(
                 held.values()
-                    .flat_map(|l| l.cpus().iter().copied())
+                    .flat_map(|(_, l)| l.cpus().iter().copied())
                     .chain(m.placement().reserved.cpus().iter().copied()),
             );
             let pool = online.difference(&busy);
@@ -569,8 +585,8 @@ impl Machines {
         self.changes.subscribe()
     }
 
-    fn announce(&self, vm: &str, state: State) {
-        self.log.state(vm, state);
+    fn announce(&self, id: &VmId, vm: &str, state: State) {
+        self.log.state((id, vm), state);
         let _ = self.changes.send(StateChange {
             vm: vm.to_owned(),
             state,
@@ -619,6 +635,12 @@ impl Machines {
                         why: l.why.clone(),
                     });
                 }
+                Some(Slot::Up(m)) if m.state() == State::Lost => {
+                    return Err(StartError::Lost {
+                        vm: m.name.clone(),
+                        why: "QMP 连接已断开".into(),
+                    });
+                }
                 Some(_) => return Err(StartError::AlreadyRunning(plan.vm.clone())),
                 None => {}
             }
@@ -627,18 +649,12 @@ impl Machines {
             }
             // The plan was made with the CPUs held at that time; another VM
             // may have started since.
-            if let Some(want) = &plan.placement.held {
-                for slot in slots.values() {
-                    if let Some(theirs) = slot.held()
-                        && want.intersects(&theirs)
-                    {
-                        return Err(StartError::CpuClash {
-                            want: want.clone(),
-                            other: slot.name().to_string(),
-                            theirs,
-                        });
-                    }
-                }
+            if let Some((want, other, theirs)) = cpu_clash(&slots, plan) {
+                return Err(StartError::CpuClash {
+                    want,
+                    other,
+                    theirs,
+                });
             }
             slots.insert(
                 id.clone(),
@@ -648,7 +664,7 @@ impl Machines {
                 },
             );
         }
-        self.announce(&plan.vm, State::Starting);
+        self.announce(&id, &plan.vm, State::Starting);
 
         let hc = self.host_changes.clone();
         let p = plan.clone();
@@ -659,22 +675,23 @@ impl Machines {
             Ok(notes) => {
                 if !plan.host_changes.is_empty() {
                     self.log.info(
-                        Some(&plan.vm),
+                        Some((&id, &plan.vm)),
                         format!("宿主机改动已完成：{} 项", plan.host_changes.len()),
                     );
                 }
                 for n in notes {
                     tracing::info!(vm = %plan.vm, "{n}");
-                    self.log.info(Some(&plan.vm), n);
+                    self.log.info(Some((&id, &plan.vm)), n);
                 }
             }
             Err(e) => {
                 self.slots.lock().unwrap().remove(&id);
-                self.announce(&plan.vm, State::Stopped);
+                self.announce(&id, &plan.vm, State::Stopped);
                 let msg = match &e {
                     AcquireError::Clash(m) | AcquireError::Failed(m) => m.clone(),
                 };
-                self.log.error(Some(&plan.vm), format!("启动失败：{msg}"));
+                self.log
+                    .error(Some((&id, &plan.vm)), format!("启动失败：{msg}"));
                 return Err(match e {
                     AcquireError::Clash(m) => StartError::HostClash(m),
                     AcquireError::Failed(m) => StartError::HostChangeFailed(m),
@@ -683,7 +700,15 @@ impl Machines {
         }
 
         let instance = self.layout.instance(&id);
-        match launch(plan, &instance, &self.host_changes, &self.run_as).await {
+        match launch(
+            plan,
+            &instance,
+            &self.host_changes,
+            &self.run_as,
+            &self.host_root,
+        )
+        .await
+        {
             Ok(Launched {
                 qmp,
                 events,
@@ -695,27 +720,26 @@ impl Machines {
                 notes,
             }) => {
                 for n in notes {
-                    self.log.info(Some(&plan.vm), n);
+                    self.log.info(Some((&id, &plan.vm)), n);
                 }
-                let record = instance.record();
-                let written = write_record(
-                    &record,
-                    Started {
-                        plan,
-                        vm_id: &id,
-                        spec,
-                        qemu: &qemu,
-                        helpers: &helpers,
-                        argv,
-                        sockets: sockets.clone(),
-                        grants: &grants,
-                        qemu_log: &qemu.log,
-                    },
-                );
-                if let Err(e) = written {
-                    // Only a later takeover suffers; the VM itself is fine.
-                    tracing::warn!(vm = %plan.vm, error = %e, "cannot write the runtime record");
-                }
+                let started = new_record(Started {
+                    plan,
+                    vm_id: &id,
+                    spec,
+                    qemu: &qemu,
+                    helpers: &helpers,
+                    argv,
+                    sockets: sockets.clone(),
+                    qemu_log: &qemu.log,
+                });
+                let kept = started
+                    .inspect_err(|e| {
+                        // Only a later takeover suffers; the VM itself is fine.
+                        tracing::warn!(vm = %plan.vm, error = %e, "cannot make the runtime record");
+                    })
+                    .ok();
+                let mut record = RunRecord::new(instance.record(), kept, grants);
+                record.write();
                 let machine = Arc::new(Machine {
                     name: plan.vm.clone(),
                     id: id.clone(),
@@ -727,28 +751,32 @@ impl Machines {
                         .filter_map(|h| h.pid().map(Pid::as_raw))
                         .collect(),
                     sockets,
-                    record: record.clone(),
+                    record: Mutex::new(record),
                     storage: Some(instance.state.clone()),
                     qemu_log: Some(qemu.log.clone()),
                     ending: Mutex::new(None),
                     seen: Mutex::new(None),
                     exits: self.exits.clone(),
                     adjusting: tokio::sync::Mutex::new(()),
-                    pid: qemu.pid().map_or(0, Pid::as_raw),
-                    qmp,
+                    pid: qemu
+                        .pid()
+                        .expect("launched child has not been reaped")
+                        .as_raw(),
+                    qmp: Mutex::new(Arc::new(qmp)),
+                    kill: Default::default(),
                     state: watch::channel(State::Running).0,
                     changes: self.changes.clone(),
                     log: self.log.clone(),
                     supervisor: Mutex::new(None),
                     deleted: broadcast::channel(16).0,
-                    grants: Mutex::new(grants),
                     run_as: self.run_as.clone(),
+                    host_root: self.host_root.clone(),
                 });
                 self.slots
                     .lock()
                     .unwrap()
                     .insert(id.clone(), Slot::Up(machine.clone()));
-                self.announce(&plan.vm, State::Running);
+                self.announce(&id, &plan.vm, State::Running);
                 self.rebalance();
                 let task = tokio::spawn(supervise(
                     self.clone(),
@@ -759,18 +787,31 @@ impl Machines {
                         .into_iter()
                         .map(|h| Process::Own(Box::new(h)))
                         .collect(),
-                    record,
                 ));
                 *machine.supervisor.lock().unwrap() = Some(task);
                 Ok(machine)
             }
             Err(e) => {
-                self.log.error(Some(&plan.vm), format!("启动失败：{e}"));
-                self.release_host(&plan.vm, id.as_str()).await;
+                self.log
+                    .error(Some((&id, &plan.vm)), format!("启动失败：{e}"));
+                self.release_host(&id, &plan.vm, id.as_str()).await;
                 self.slots.lock().unwrap().remove(&id);
-                self.announce(&plan.vm, State::Stopped);
+                self.announce(&id, &plan.vm, State::Stopped);
                 Err(e)
             }
         }
     }
+}
+
+/// Called under the same slot lock as the reservation itself.
+fn cpu_clash(slots: &HashMap<VmId, Slot>, plan: &Plan) -> Option<(CpuList, String, CpuList)> {
+    let want = plan.placement.held.as_ref()?;
+    slots
+        .iter()
+        .filter(|(id, _)| Some(*id) != plan.vm_id.as_ref())
+        .find_map(|(_, slot)| {
+            let theirs = slot.held()?;
+            want.intersects(&theirs)
+                .then(|| (want.clone(), slot.name().to_owned(), theirs))
+        })
 }

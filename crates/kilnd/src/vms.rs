@@ -1,12 +1,12 @@
 //! VM configuration files: `<config_dir>/vms/<name>.toml`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-
 use std::path::PathBuf;
 
 use kiln_api::{ConfigVersion, ConfigVersionText, VmDocument, VmSummary};
-use kiln_spec::{Issue, Seed, SpecError, VmId};
+use kiln_spec::{Issue, Seed, SpecError, VmId, VmName};
 
 use crate::daemon::Daemon;
 
@@ -65,85 +65,195 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
-/// Every VM file, sorted by name. Files whose names are not valid VM names
-/// are ignored.
-pub fn list(d: &Daemon) -> Result<Vec<VmSummary>, StoreError> {
-    let rd = match std::fs::read_dir(d.vms_dir()) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut out = Vec::new();
-    for entry in rd {
-        let entry = entry?;
-        let file = entry.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_suffix(".toml") else {
-            continue;
-        };
-        if !kiln_spec::valid_name(name) {
-            continue;
-        }
-        let doc = read(d, name)?;
-        out.push(VmSummary {
-            state: stored_id(&doc.text)
-                .map_or(kiln_api::VmState::Stopped, |id| d.machines.state(&id)),
-            name: doc.name,
-            description: doc
-                .spec
-                .as_ref()
-                .map(|s| s.description.clone())
-                .unwrap_or_default(),
-            valid: doc.spec.is_some(),
-            os: doc.spec.as_ref().map(|s| s.guest.os),
-        });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+#[derive(Debug)]
+struct Entry {
+    stamp: crate::daemon::FileStamp,
+    text: String,
+    id: Option<VmId>,
 }
 
-pub fn read(d: &Daemon, name: &str) -> Result<VmDocument, StoreError> {
-    if !kiln_spec::valid_name(name) {
-        return Err(StoreError::NotFound);
+/// One owner per ID. Refresh under the configuration write lock so a
+/// hand-copied TOML cannot become an alias between API calls.
+#[derive(Debug, Default)]
+pub struct Index {
+    files: BTreeMap<VmName, Entry>,
+    owners: BTreeMap<VmId, String>,
+}
+
+fn index(d: &Daemon) -> Result<std::sync::MutexGuard<'_, Index>, StoreError> {
+    let mut idx = d.config_writes.lock().unwrap_or_else(|e| e.into_inner());
+    idx.refresh(d)?;
+    Ok(idx)
+}
+
+impl Index {
+    fn refresh(&mut self, d: &Daemon) -> Result<(), StoreError> {
+        let rd = match std::fs::read_dir(d.vms_dir()) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *self = Self::default();
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut files = BTreeMap::new();
+        let mut candidates: BTreeMap<VmId, Vec<String>> = BTreeMap::new();
+        for entry in rd {
+            let entry = entry?;
+            let file = entry.file_name();
+            let Some(name) = file
+                .to_str()
+                .and_then(|f| f.strip_suffix(".toml"))
+                .and_then(|n| VmName::try_from(n.to_owned()).ok())
+            else {
+                continue;
+            };
+            let path = entry.path();
+            let Some(stamp) = crate::daemon::FileStamp::of(&path)? else {
+                continue;
+            };
+            let file = match self.files.remove(&name) {
+                Some(f) if f.stamp == stamp => f,
+                _ => {
+                    let text = std::fs::read_to_string(&path)?;
+                    Entry {
+                        stamp,
+                        id: stored_id(&text),
+                        text,
+                    }
+                }
+            };
+            if let Some(id) = &file.id {
+                candidates
+                    .entry(id.clone())
+                    .or_default()
+                    .push(name.to_string());
+            }
+            files.insert(name, file);
+        }
+        let mut owners = BTreeMap::new();
+        for (id, names) in candidates {
+            // A live run and then an already established owner take precedence.
+            // On a cold start with ambiguous files, neither wins by sort order.
+            let owner = d
+                .machines
+                .run_name(&id)
+                .or_else(|| self.owners.get(&id).filter(|n| names.contains(n)).cloned())
+                .or_else(|| (names.len() == 1).then(|| names[0].clone()));
+            if let Some(owner) = owner {
+                owners.insert(id, owner);
+            }
+        }
+        self.owners = owners;
+        self.files = files;
+        Ok(())
     }
-    let text = match std::fs::read_to_string(d.vm_path(name)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NotFound),
-        Err(e) => return Err(e.into()),
-    };
-    let (mut spec, mut issues) = match kiln_spec::parse(&text) {
-        Ok(s) => (Some(s), Vec::new()),
-        Err(SpecError { issues }) => (None, issues),
-    };
-    // Of two files with one ID, the first by name keeps it.
-    if let Some(id) = spec.as_ref().and_then(|s| s.id.clone())
-        && let Some(first) = other_with_id(d, name, &id)?
-        && first.as_str() < name
-    {
-        issues.push(duplicate(&first));
-        spec = None;
+
+    fn check(&self, name: &str, id: &VmId) -> Result<(), StoreError> {
+        let other = match self.owners.get(id) {
+            Some(owner) if owner == name => None,
+            Some(owner) => Some(owner.as_str()),
+            None => self
+                .files
+                .iter()
+                .find(|(n, f)| n.as_str() != name && f.id.as_ref() == Some(id))
+                .map(|(n, _)| n.as_str()),
+        };
+        if let Some(other) = other {
+            return Err(StoreError::Invalid(vec![duplicate(other)]));
+        }
+        Ok(())
     }
-    if let Some(s) = &spec
-        && s.name != name
-    {
-        issues.push(Issue::new(
-            "name",
-            format!("文件名是 {name}.toml，但 name 写的是「{}」", s.name),
-        ));
-        return Ok(VmDocument {
+
+    fn lookup(&self, name: &str) -> Result<Option<VmId>, StoreError> {
+        let f = self.files.get(name).ok_or(StoreError::NotFound)?;
+        if let Some(id) = &f.id {
+            self.check(name, id)?;
+        }
+        Ok(f.id.clone())
+    }
+
+    fn document(&self, name: &str) -> Result<VmDocument, StoreError> {
+        let text = self
+            .files
+            .get(name)
+            .ok_or(StoreError::NotFound)?
+            .text
+            .clone();
+        let (mut spec, mut issues) = match kiln_spec::parse(&text) {
+            Ok(s) => (Some(s), Vec::new()),
+            Err(SpecError { issues }) => (None, issues),
+        };
+        if let Err(StoreError::Invalid(errors)) = self.lookup(name) {
+            issues.extend(errors);
+            spec = None;
+        }
+        if let Some(s) = &spec
+            && s.name.as_str() != name
+        {
+            issues.push(Issue::new(
+                "name",
+                format!("文件名是 {name}.toml，但 name 写的是「{}」", s.name),
+            ));
+            return Ok(VmDocument {
+                name: name.into(),
+                revision: revision(&text),
+                text,
+                spec: None,
+                issues,
+            });
+        }
+        Ok(VmDocument {
             name: name.into(),
             revision: revision(&text),
             text,
-            spec: None,
+            spec,
             issues,
-        });
+        })
     }
-    Ok(VmDocument {
-        name: name.into(),
-        revision: revision(&text),
-        text,
-        spec,
-        issues,
-    })
+}
+
+pub fn list(d: &Daemon) -> Result<Vec<VmSummary>, StoreError> {
+    let idx = index(d)?;
+    idx.files
+        .keys()
+        .map(|name| {
+            let name = name.as_str();
+            let doc = idx.document(name)?;
+            Ok(VmSummary {
+                state: idx
+                    .lookup(name)
+                    .ok()
+                    .flatten()
+                    .map_or(kiln_api::VmState::Stopped, |id| d.machines.state(&id)),
+                name: doc.name,
+                description: doc
+                    .spec
+                    .as_ref()
+                    .map(|s| s.description.clone())
+                    .unwrap_or_default(),
+                valid: doc.spec.is_some(),
+                os: doc.spec.as_ref().map(|s| s.guest.os),
+            })
+        })
+        .collect()
+}
+
+pub fn read(d: &Daemon, name: &str) -> Result<VmDocument, StoreError> {
+    index(d)?.document(name)
+}
+
+pub(crate) fn id_owner(d: &Daemon, id: &VmId) -> Option<String> {
+    index(d).ok()?.owners.get(id).cloned()
+}
+
+pub fn name_of(d: &Daemon, id: &VmId) -> Result<String, StoreError> {
+    let idx = index(d)?;
+    idx.owners
+        .get(id)
+        .filter(|name| idx.files.get(name.as_str()).and_then(|e| e.id.as_ref()) == Some(id))
+        .cloned()
+        .ok_or(StoreError::NotFound)
 }
 
 /// Validates and stores a configuration. A missing identity seed is
@@ -160,28 +270,18 @@ pub fn write_checked(
     text: &str,
     check: &WriteCheck,
 ) -> Result<VmDocument, StoreError> {
-    if !kiln_spec::valid_name(name) {
-        return Err(StoreError::Invalid(vec![Issue::new(
-            "name",
-            "名称只能用小写字母、数字、- 和 _",
-        )]));
-    }
     let spec = kiln_spec::parse(text).map_err(|e| StoreError::Invalid(e.issues))?;
-    if spec.name != name {
+    if spec.name.as_str() != name {
         return Err(StoreError::Invalid(vec![Issue::new(
             "name",
             format!("地址里的名称是 {name}，文件里写的是「{}」", spec.name),
         )]));
     }
-    let _guard = d.config_writes.lock().unwrap_or_else(|e| e.into_inner());
-    let old = match std::fs::read_to_string(d.vm_path(name)) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
+    let mut idx = index(d)?;
+    let old = idx.files.get(name).map(|f| f.text.clone());
     // The VM keeps its ID; a file without one (a new VM, a version from
     // before IDs) gets the stored one or a new one.
-    let old_id = old.as_deref().and_then(stored_id);
+    let old_id = idx.files.get(name).and_then(|f| f.id.clone());
     let id = match (&spec.id, old_id) {
         (Some(new), Some(old)) if *new != old => {
             return Err(StoreError::Invalid(vec![Issue::new(
@@ -190,11 +290,17 @@ pub fn write_checked(
             )]));
         }
         (Some(id), _) => id.clone(),
+        // Removing the id from a hand-copied file repairs the copy.
+        // An established owner always keeps its id, even on older input.
+        (None, Some(old)) if idx.owners.get(&old).is_some_and(|owner| owner != name) => new_id()?,
         (None, Some(old)) => old,
         (None, None) => new_id()?,
     };
-    if let Some(other) = other_with_id(d, name, &id)? {
-        return Err(StoreError::Invalid(vec![duplicate(&other)]));
+    idx.check(name, &id)?;
+    if let Some(owner) = d.machines.run_name(&id)
+        && owner != name
+    {
+        return Err(StoreError::Invalid(vec![duplicate(&owner)]));
     }
 
     // An older file is stored upgraded, with the user's comments kept.
@@ -231,90 +337,67 @@ pub fn write_checked(
     }
 
     store(d, name, &stored)?;
-    read(d, name)
+    idx.refresh(d)?;
+    let running = d.machines.state(&id) != kiln_api::VmState::Stopped;
+    d.machines.log().info(
+        Some((&id, name)),
+        if old.is_none() {
+            "配置：新建"
+        } else if running {
+            "配置：已保存，下次启动时生效"
+        } else {
+            "配置：已保存"
+        },
+    );
+    idx.document(name)
 }
 
 /// Removes a stopped VM's configuration. The file goes into the history,
 /// so it can be brought back; disks and UEFI / TPM state stay where they
 /// are.
 pub fn delete(d: &Daemon, name: &str) -> Result<(), StoreError> {
-    if !kiln_spec::valid_name(name) {
-        return Err(StoreError::NotFound);
+    let mut idx = index(d)?;
+    if let Some(id) = idx.lookup(name)? {
+        let _held = d.machines.hold_stopped(&id).ok_or(StoreError::Running)?;
+        keep_version(&history_dir(d, &id), &idx.files[name].text)?;
+        std::fs::remove_file(d.vm_path(name))?;
+        d.machines
+            .log()
+            .warn(Some((&id, name)), "配置：已删除（旧配置留在历史里）");
+    } else {
+        std::fs::remove_file(d.vm_path(name))?;
     }
-    let _guard = d.config_writes.lock().unwrap_or_else(|e| e.into_inner());
-    if state(d, name) != kiln_api::VmState::Stopped {
-        return Err(StoreError::Running);
-    }
-    let text = match std::fs::read_to_string(d.vm_path(name)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NotFound),
-        Err(e) => return Err(e.into()),
-    };
-    if let Some(id) = stored_id(&text) {
-        keep_version(&history_dir(d, &id), &text)?;
-    }
-    std::fs::remove_file(d.vm_path(name))?;
-    Ok(())
+    idx.refresh(d)
 }
 
-/// The ID of VM `name`. A file without one gets one written in now,
-/// comments and layout kept.
+/// A read-only lookup. In particular GETs never assign a fresh identity.
+pub fn stored_id_of(d: &Daemon, name: &str) -> Result<Option<VmId>, StoreError> {
+    index(d)?.lookup(name)
+}
+
 pub fn id_of(d: &Daemon, name: &str) -> Result<VmId, StoreError> {
-    if !kiln_spec::valid_name(name) {
-        return Err(StoreError::NotFound);
-    }
-    let _guard = d.config_writes.lock().unwrap_or_else(|e| e.into_inner());
-    let text = match std::fs::read_to_string(d.vm_path(name)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NotFound),
-        Err(e) => return Err(e.into()),
-    };
-    let id = match stored_id(&text) {
-        Some(id) => id,
-        None => {
-            let id = new_id()?;
-            let with_id =
-                kiln_spec::ensure_id(&text, &id).map_err(|e| StoreError::Invalid(e.issues))?;
-            if let Some(with_id) = with_id {
-                store(d, name, &with_id)?;
-            }
-            id
-        }
-    };
-    match other_with_id(d, name, &id)? {
-        Some(first) if first.as_str() < name => Err(StoreError::Invalid(vec![duplicate(&first)])),
-        _ => {
-            // Its events go to its storage directory too.
-            d.machines
-                .log()
-                .place(name, d.machines.layout().vm_state(&id));
-            Ok(id)
-        }
-    }
+    stored_id_of(d, name)?
+        .ok_or_else(|| StoreError::Invalid(vec![Issue::new("id", "配置还没有 ID，请先保存一次")]))
 }
 
-/// Another VM file that has ID `id`.
-fn other_with_id(d: &Daemon, name: &str, id: &VmId) -> Result<Option<String>, StoreError> {
-    let rd = match std::fs::read_dir(d.vms_dir()) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut names: Vec<String> = rd
-        .flatten()
-        .filter_map(|e| {
-            let f = e.file_name().to_string_lossy().into_owned();
-            f.strip_suffix(".toml").map(str::to_string)
-        })
-        .filter(|n| n != name && kiln_spec::valid_name(n))
-        .collect();
-    names.sort();
-    Ok(names.into_iter().find(|n| {
-        std::fs::read_to_string(d.vm_path(n))
-            .ok()
-            .and_then(|t| stored_id(&t))
-            .is_some_and(|other| other == *id)
-    }))
+/// Only migration and an explicit start may upgrade a file in place.
+pub fn ensure_id(d: &Daemon, name: &str) -> Result<VmId, StoreError> {
+    let mut idx = index(d)?;
+    if let Some(id) = idx.lookup(name)? {
+        return Ok(id);
+    }
+    let doc = idx.document(name)?;
+    if doc.spec.is_none() {
+        return Err(StoreError::Invalid(doc.issues));
+    }
+    let id = new_id()?;
+    if let Some(text) =
+        kiln_spec::ensure_id(&doc.text, &id).map_err(|e| StoreError::Invalid(e.issues))?
+    {
+        store(d, name, &text)?;
+        idx.refresh(d)?;
+    }
+    idx.lookup(name)?.ok_or(StoreError::Changed)
 }
 
 fn duplicate(first: &str) -> Issue {
@@ -423,22 +506,6 @@ pub fn history_version(d: &Daemon, name: &str, id: &str) -> Result<ConfigVersion
     }
 }
 
-/// The ID a stored file sets, if any. Read from the TOML alone, so a file
-/// that is otherwise invalid still has its ID.
-/// The ID VM `name`'s stored file has, without writing one in: kilnd gives
-/// every file one when it starts, so a file without one has no VM running.
-pub fn stored_id_of(d: &Daemon, name: &str) -> Option<VmId> {
-    if !kiln_spec::valid_name(name) {
-        return None;
-    }
-    stored_id(&std::fs::read_to_string(d.vm_path(name)).ok()?)
-}
-
-/// The state of VM `name`: that of the VM with its ID.
-pub fn state(d: &Daemon, name: &str) -> kiln_api::VmState {
-    stored_id_of(d, name).map_or(kiln_api::VmState::Stopped, |id| d.machines.state(&id))
-}
-
 fn stored_id(text: &str) -> Option<VmId> {
     let doc: toml::Table = text.parse().ok()?;
     doc.get("id")?.as_str()?.parse().ok()
@@ -527,9 +594,25 @@ mod tests {
         assert!(matches!(id_of(&d, "b"), Err(StoreError::Invalid(_))));
         assert_eq!(id_of(&d, "a").unwrap(), id, "the first keeps it");
 
+        let earlier = a.text.replace("name = \"a\"", "name = \"0copy\"");
+        std::fs::write(d.vm_path("0copy"), earlier).unwrap();
+        assert!(stored_id_of(&d, "0copy").is_err());
+        assert!(delete(&d, "b").is_err());
+        assert_eq!(name_of(&d, &id).unwrap(), "a");
+        let cold = Daemon::with_config_dir(dir.path());
+        assert!(id_of(&cold, "a").is_err());
+        assert!(id_of(&cold, "b").is_err());
+        // Dropping the duplicate ID through the editor repairs only that copy.
+        let repaired = write(&d, "b", &VM.replace("name = \"a\"", "name = \"b\"")).unwrap();
+        assert_ne!(repaired.spec.unwrap().id.unwrap(), id);
+        assert_eq!(id_of(&d, "a").unwrap(), id);
         // A file from before IDs gets one written in when first used.
         std::fs::write(d.vm_path("c"), VM.replace("name = \"a\"", "name = \"c\"")).unwrap();
-        let c = id_of(&d, "c").unwrap();
+        let before = std::fs::read(d.vm_path("c")).unwrap();
+        assert!(id_of(&d, "c").is_err());
+        assert!(history(&d, "c").is_err());
+        assert_eq!(std::fs::read(d.vm_path("c")).unwrap(), before);
+        let c = ensure_id(&d, "c").unwrap();
         assert_ne!(c, id);
         let text = std::fs::read_to_string(d.vm_path("c")).unwrap();
         assert!(text.starts_with("# keep me\n") && text.contains(c.as_str()));

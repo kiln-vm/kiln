@@ -151,8 +151,10 @@ pub enum Resource {
     /// (`0x258a`).
     UsbDevice {
         id: ResourceId,
-        vendor: String,
-        product: String,
+        #[schema(value_type = String)]
+        vendor: kiln_spec::UsbId,
+        #[schema(value_type = String)]
+        product: kiln_spec::UsbId,
     },
     /// A Unix socket QEMU or a helper listens on.
     Socket {

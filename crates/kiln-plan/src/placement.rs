@@ -160,7 +160,8 @@ pub(crate) fn place(
     let others: Vec<(&String, &CpuList)> = ctx
         .held
         .iter()
-        .filter(|(vm, _)| **vm != spec.name)
+        .filter(|(id, _)| Some(*id) != spec.id.as_ref())
+        .map(|(_, (name, cpus))| (name, cpus))
         .collect();
     let taken = union(others.iter().map(|(_, l)| *l));
 

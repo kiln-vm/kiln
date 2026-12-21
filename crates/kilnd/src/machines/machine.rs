@@ -8,6 +8,8 @@ pub enum MachineError {
     /// QEMU refused or the QMP connection failed.
     #[error(transparent)]
     Qmp(#[from] kiln_qmp::Error),
+    #[error("QEMU 在 {secs} 秒内没有确认状态 {want:?}")]
+    StateTimeout { want: State, secs: u64 },
     /// QEMU still runs after SIGKILL.
     #[error("QEMU（进程 {0}）在强制结束后仍未退出")]
     Unkillable(i32),
@@ -20,6 +22,10 @@ pub enum MachineError {
 }
 
 impl Machine {
+    pub(super) fn qmp(&self) -> Arc<Qmp> {
+        self.qmp.lock().unwrap().clone()
+    }
+
     /// Its VNC socket, when it has a virtual display.
     pub fn vnc_socket(&self) -> Option<&Path> {
         self.sockets.vnc.as_deref()
@@ -38,7 +44,7 @@ impl Machine {
             changed
         });
         if changed {
-            self.log.state(&self.name, state);
+            self.log.state((&self.id, &self.name), state);
             let _ = self.changes.send(StateChange {
                 vm: self.name.clone(),
                 state,
@@ -65,7 +71,9 @@ impl Machine {
     pub async fn shutdown(&self, grace: Duration) -> Result<Stopped, MachineError> {
         self.ending(ExitReason::UserShutdown);
         self.set(State::ShuttingDown);
-        if let Err(e) = self.qmp.system_powerdown().await {
+        self.log
+            .info(Some((&self.id, &self.name)), "关机：按下电源键");
+        if let Err(e) = self.qmp().system_powerdown().await {
             if self.state() == State::Stopped {
                 return Ok(Stopped::Graceful);
             }
@@ -74,18 +82,26 @@ impl Machine {
         if self.wait_stopped(grace).await {
             return Ok(Stopped::Graceful);
         }
-        self.force_stop().await.map(|_| Stopped::Forced)
+        let how = self.force_stop().await.map(|_| Stopped::Forced)?;
+        self.log.warn(
+            Some((&self.id, &self.name)),
+            "客户机在限定时间内没有关机，已强制停止。常见原因：还没开机完成或卡住了；或者客户机里电源按钮设成了「睡眠」或「不执行任何操作」（Windows 在 电源选项 → 选择电源按钮的功能 里改成「关机」）",
+        );
+        Ok(how)
     }
 
     /// Stops QEMU at once, without asking the guest: like pulling the plug.
     pub async fn force_stop(&self) -> Result<Stopped, MachineError> {
         self.ending(ExitReason::Forced);
-        self.set(State::Stopping);
-        let _ = timeout(QUIT_GRACE, self.qmp.quit()).await;
-        if self.wait_stopped(QUIT_GRACE).await {
-            return Ok(Stopped::Forced);
+        self.log.warn(Some((&self.id, &self.name)), "强制停止");
+        if self.state() != State::Lost {
+            self.set(State::Stopping);
+            let _ = timeout(QUIT_GRACE, self.qmp().quit()).await;
+            if self.wait_stopped(QUIT_GRACE).await {
+                return Ok(Stopped::Forced);
+            }
         }
-        let _ = killpg(Pid::from_raw(self.pid), Signal::SIGKILL);
+        self.kill.notify_one();
         if self.wait_stopped(QUIT_GRACE).await {
             Ok(Stopped::Forced)
         } else {
@@ -99,7 +115,7 @@ impl Machine {
         self.set(State::Stopping);
         let machine = self.clone();
         tokio::spawn(async move {
-            let _ = timeout(QUIT_GRACE, machine.qmp.quit()).await;
+            let _ = timeout(QUIT_GRACE, machine.qmp().quit()).await;
         });
     }
 
@@ -136,7 +152,7 @@ impl Machine {
 
     /// The vCPUs and the host threads that run them.
     pub async fn vcpus(&self) -> Result<Vec<Vcpu>, MachineError> {
-        Ok(self.qmp.vcpus().await?)
+        Ok(self.qmp().vcpus().await?)
     }
 
     /// KVM's per-vCPU counters, keyed by the vCPU's QOM path.
@@ -147,38 +163,68 @@ impl Machine {
         std::collections::HashMap<String, std::collections::HashMap<String, u64>>,
         MachineError,
     > {
-        Ok(self.qmp.vcpu_stats(names).await?)
+        Ok(self.qmp().vcpu_stats(names).await?)
     }
 
     /// The IO threads and their host threads.
     pub async fn iothreads(&self) -> Result<Vec<kiln_qmp::IoThread>, MachineError> {
-        Ok(self.qmp.iothreads().await?)
+        Ok(self.qmp().iothreads().await?)
     }
 
     /// Resets the guest, like the reset button.
     pub async fn reset(&self) -> Result<(), MachineError> {
-        Ok(self.qmp.system_reset().await?)
+        self.qmp().system_reset().await?;
+        self.log.warn(Some((&self.id, &self.name)), "重启（复位）");
+        Ok(())
     }
 
     pub async fn pause(&self) -> Result<(), MachineError> {
-        Ok(self.qmp.stop().await?)
+        confirm(&self.state, State::Paused, self.qmp().stop(), CONFIRM).await
     }
 
     pub async fn resume(&self) -> Result<(), MachineError> {
-        Ok(self.qmp.cont().await?)
+        confirm(&self.state, State::Running, self.qmp().cont(), CONFIRM).await
+    }
+
+    /// Works on the runtime record, off the async threads: it writes the
+    /// file.
+    pub(super) async fn edit_record<R: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&mut RunRecord) -> R + Send + 'static,
+    ) -> R {
+        let m = self.clone();
+        tokio::task::spawn_blocking(move || f(&mut m.record.lock().unwrap()))
+            .await
+            .expect("working on the runtime record does not panic")
     }
 }
 
-/// Follows QMP events until the connection ends, then reaps QEMU and the
-/// helpers and marks the VM stopped.
-pub(super) async fn supervise(
-    machines: Arc<Machines>,
-    machine: Arc<Machine>,
-    mut events: Events,
-    mut qemu: Process,
-    mut helpers: Vec<Process>,
-    record: PathBuf,
-) {
+const CONFIRM: Duration = Duration::from_secs(5);
+
+/// One deadline for the QMP reply and the resulting state change, which
+/// may arrive in either order.
+async fn confirm(
+    state: &watch::Sender<State>,
+    want: State,
+    command: impl Future<Output = Result<(), kiln_qmp::Error>>,
+    limit: Duration,
+) -> Result<(), MachineError> {
+    let mut rx = state.subscribe();
+    let expired = || MachineError::StateTimeout {
+        want,
+        secs: limit.as_secs(),
+    };
+    timeout(limit, async {
+        command.await?;
+        rx.wait_for(|s| *s == want).await.map_err(|_| expired())?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| expired())?
+}
+
+/// Drains the events on one connection before interpreting an exit.
+async fn follow(machine: &Arc<Machine>, mut events: Events) {
     while let Some(event) = events.recv().await {
         let current = machine.state();
         let busy = matches!(current, State::Stopping | State::ShuttingDown);
@@ -216,16 +262,77 @@ pub(super) async fn supervise(
             _ => {}
         }
     }
-
-    // The connection ends when QEMU exits.
-    let status = match timeout(QUIT_GRACE * 2, qemu.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            tracing::warn!(vm = %machine.name, "QMP closed but QEMU still runs; killing it");
-            qemu.kill().await;
-            None
+}
+/// Keep the original child/pidfd, helpers, grants and record across QMP
+/// outages. Only the owner of this run may reap it or act on a forced stop.
+async fn watch_run(
+    machine: &Arc<Machine>,
+    mut events: Events,
+    qemu: &mut Process,
+) -> Option<ExitStatus> {
+    loop {
+        let drain = follow(machine, events);
+        tokio::pin!(drain);
+        tokio::select! {
+            _ = &mut drain => {}
+            status = qemu.wait() => {
+                // Let already queued SHUTDOWN events supply the exit reason.
+                let _ = timeout(Duration::from_millis(250), drain).await;
+                return status;
+            }
+            _ = machine.kill.notified() => return qemu.kill().await,
         }
-    };
+        // A normal exit closes QMP just before the process disappears.
+        if let Ok(status) = timeout(Duration::from_millis(250), qemu.wait()).await {
+            return status;
+        }
+        let mut ticks = lost_ticks();
+        machine.set(State::Lost);
+        // A protocol error can end the reader while the write half still
+        // holds QEMU's only client connection.
+        let _ = timeout(Duration::from_millis(250), machine.qmp().close()).await;
+        machine.log.warn(
+            Some((&machine.id, &machine.name)),
+            "QMP 连接断开，保留资源并重试连接",
+        );
+        let retry = async {
+            loop {
+                ticks.tick().await;
+                if let Ok(c) = reconnect(&machine.sockets.qmp).await {
+                    break c;
+                }
+            }
+        };
+        let (qmp, next, state, ended) = tokio::select! {
+            biased;
+            status = qemu.wait() => return status,
+            _ = machine.kill.notified() => return qemu.kill().await,
+            c = retry => c,
+        };
+        *machine.qmp.lock().unwrap() = Arc::new(qmp);
+        events = next;
+        machine.set(state);
+        machine.log.info(
+            Some((&machine.id, &machine.name)),
+            "重新连上了 QMP，恢复正常管理",
+        );
+        if let Some(reason) = ended {
+            machine.seen.lock().unwrap().get_or_insert(reason);
+            machine.quit_after_end();
+        } else {
+            machine.check_usb_after_reconnect();
+        }
+    }
+}
+
+pub(super) async fn supervise(
+    machines: Arc<Machines>,
+    machine: Arc<Machine>,
+    events: Events,
+    mut qemu: Process,
+    mut helpers: Vec<Process>,
+) {
+    let status = watch_run(&machine, events, &mut qemu).await;
     let info = machine.exit_info(status);
     // swtpm exits by itself once QEMU is gone (--terminate).
     for h in helpers.iter_mut() {
@@ -233,25 +340,26 @@ pub(super) async fn supervise(
             h.kill().await;
         }
     }
-    let _ = fs::remove_file(&record);
     // Before the host changes: undoing a VFIO binding removes its node.
-    let grants = std::mem::take(&mut *machine.grants.lock().unwrap());
+    let grants = machine.edit_record(RunRecord::end).await;
     for w in restore_all(&grants) {
-        machines.log.warn(Some(&machine.name), w);
+        machines.log.warn(Some((&machine.id, &machine.name)), w);
     }
-    machines.release_host(&machine.name, &machine.journal).await;
+    machines
+        .release_host(&machine.id, &machine.name, &machine.journal)
+        .await;
 
     machines.slots.lock().unwrap().remove(&machine.id);
-    machine.state.send_replace(State::Stopped);
-    machines.announce(&machine.name, State::Stopped);
     machines.rebalance();
+    machine.state.send_replace(State::Stopped);
+    machines.announce(&machine.id, &machine.name, State::Stopped);
 
     let level_crash = info.reason.is_crash();
     let text = describe_exit(&info);
     if level_crash {
-        machines.log.error(Some(&machine.name), text);
+        machines.log.error(Some((&machine.id, &machine.name)), text);
     } else {
-        machines.log.info(Some(&machine.name), text);
+        machines.log.info(Some((&machine.id, &machine.name)), text);
     }
     if let Some(dir) = &machine.storage
         && let Err(e) = write_atomic(&dir.join(LAST_EXIT), &info)
@@ -259,6 +367,7 @@ pub(super) async fn supervise(
         tracing::warn!(vm = %machine.name, error = %e, "cannot keep how the run ended");
     }
     let _ = machine.exits.send(Exited {
+        id: machine.id.clone(),
         vm: machine.name.clone(),
         info,
     });
@@ -310,4 +419,29 @@ pub(super) fn write_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<(
         serde_json::to_vec_pretty(value).map_err(io::Error::other)?,
     )?;
     fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pause_and_resume_require_both_reply_and_state() {
+        let (state, _) = watch::channel(State::Running);
+        let limit = Duration::from_millis(10);
+        assert!(matches!(
+            confirm(&state, State::Paused, async { Ok(()) }, limit).await,
+            Err(MachineError::StateTimeout {
+                want: State::Paused,
+                ..
+            })
+        ));
+        assert!(matches!(
+            confirm(&state, State::Running, std::future::pending(), limit).await,
+            Err(MachineError::StateTimeout {
+                want: State::Running,
+                ..
+            })
+        ));
+    }
 }

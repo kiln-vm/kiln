@@ -15,6 +15,28 @@ use kiln_spec::{Lifecycle, OnCrash, VmId};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::Daemon;
+use crate::start::{Origin, off_thread, start};
+
+type Locks = BTreeMap<VmId, std::sync::Weak<tokio::sync::Mutex<()>>>;
+
+#[derive(Debug, Clone, Default)]
+pub struct Transitions(Arc<std::sync::Mutex<Locks>>);
+
+impl Transitions {
+    pub(crate) async fn lock(&self, id: &VmId) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.0.lock().unwrap();
+            locks.retain(|_, v| v.strong_count() != 0);
+            let slot = locks.entry(id.clone()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let m = Arc::new(tokio::sync::Mutex::new(()));
+                *slot = Arc::downgrade(&m);
+                m
+            })
+        };
+        lock.lock_owned().await
+    }
+}
 
 /// A VM's desired state in its storage directory.
 pub const DESIRED: &str = "desired.json";
@@ -42,9 +64,10 @@ pub struct Desired {
 
 /// This boot of the host.
 pub fn boot_id(host_root: &Path) -> String {
-    std::fs::read_to_string(host_root.join("proc/sys/kernel/random/boot_id"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+    kiln_hostinfo::runtime::boot_id(host_root).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "cannot read boot_id, host reboots may go undetected");
+        String::new()
+    })
 }
 
 fn read(dir: &Path) -> Option<Desired> {
@@ -61,39 +84,30 @@ fn write(dir: &Path, desired: &Desired) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(DESIRED))
 }
 
-/// VM `name`'s storage directory.
-fn storage(d: &Daemon, name: &str) -> Option<PathBuf> {
-    let id = crate::vms::id_of(d, name).ok()?;
-    Some(d.machines.layout().vm_state(&id))
+fn storage(d: &Daemon, id: &VmId) -> PathBuf {
+    d.machines.layout().vm_state(id)
 }
 
-/// VM `name`'s `[lifecycle]`; the defaults when its file is not valid.
-fn lifecycle(d: &Daemon, name: &str) -> Lifecycle {
-    crate::vms::read(d, name)
-        .ok()
-        .and_then(|doc| doc.spec)
-        .map(|s| s.lifecycle)
-        .unwrap_or_default()
+fn lifecycle(d: &Daemon, id: &VmId) -> Option<(String, Lifecycle)> {
+    let name = crate::vms::name_of(d, id).ok()?;
+    let spec = crate::vms::read(d, &name).ok()?.spec?;
+    (spec.id.as_ref() == Some(id)).then_some((name, spec.lifecycle))
 }
 
-/// Sets what VM `name` should be, as asked by its user; a new start also
-/// forgets earlier restarts.
-pub async fn want(d: &Arc<Daemon>, name: &str, state: Want) {
-    let (d, name) = (d.clone(), name.to_string());
-    let _ = tokio::task::spawn_blocking(move || {
-        let Some(dir) = storage(&d, &name) else {
-            return;
-        };
+/// A manual request clears the previous restart window.
+pub async fn want(d: &Arc<Daemon>, id: &VmId, state: Want) {
+    let (d, id) = (d.clone(), id.clone());
+    off_thread(move || {
         let desired = Desired {
             state,
             boot_id: boot_id(&d.host_root),
             restarts: Vec::new(),
         };
-        if let Err(e) = write(&dir, &desired) {
-            tracing::warn!(vm = %name, error = %e, "cannot keep the desired state");
+        if let Err(e) = write(&storage(&d, &id), &desired) {
+            tracing::warn!(%id, error = %e, "cannot keep the desired state");
         }
     })
-    .await;
+    .await
 }
 
 /// What kilnd found to do when it started.
@@ -101,16 +115,16 @@ pub async fn want(d: &Arc<Daemon>, name: &str, state: Want) {
 pub struct Plan {
     /// To start because the host booted, in this order, each with the
     /// delay after it.
-    pub autostart: Vec<(String, std::time::Duration)>,
+    pub autostart: Vec<(VmId, std::time::Duration)>,
     /// Should run but do not: they ended while kilnd was away.
-    pub ended: Vec<String>,
+    pub ended: Vec<VmId>,
 }
 
 /// Brings every VM's desired state up to date with this boot, after the
 /// running VMs were taken over, and says what to do.
 pub fn on_start(d: &Daemon, ids: &BTreeMap<VmId, String>) -> Plan {
     let boot = boot_id(&d.host_root);
-    let mut autostart: Vec<(i32, String, std::time::Duration)> = Vec::new();
+    let mut autostart: Vec<(i32, String, VmId, std::time::Duration)> = Vec::new();
     let mut ended = Vec::new();
     for (id, name) in ids {
         let dir = d.machines.layout().vm_state(id);
@@ -118,12 +132,14 @@ pub fn on_start(d: &Daemon, ids: &BTreeMap<VmId, String>) -> Plan {
         match read(&dir) {
             Some(desired) if desired.boot_id == boot => {
                 if desired.state == Want::Running && !runs {
-                    ended.push(name.clone());
+                    ended.push(id.clone());
                 }
             }
             // A new boot, or nothing kept yet.
             _ => {
-                let lc = lifecycle(d, name);
+                let Some((_, lc)) = lifecycle(d, id) else {
+                    continue;
+                };
                 let state = if lc.autostart || runs {
                     Want::Running
                 } else {
@@ -135,10 +151,15 @@ pub fn on_start(d: &Daemon, ids: &BTreeMap<VmId, String>) -> Plan {
                     restarts: Vec::new(),
                 };
                 if let Err(e) = write(&dir, &desired) {
-                    tracing::warn!(vm = %name, error = %e, "cannot keep the desired state");
+                    tracing::warn!(%id, error = %e, "cannot keep the desired state");
                 }
                 if lc.autostart && !runs {
-                    autostart.push((lc.autostart_order, name.clone(), lc.autostart_delay.0));
+                    autostart.push((
+                        lc.autostart_order,
+                        name.clone(),
+                        id.clone(),
+                        lc.autostart_delay.0,
+                    ));
                 }
             }
         }
@@ -148,7 +169,7 @@ pub fn on_start(d: &Daemon, ids: &BTreeMap<VmId, String>) -> Plan {
     Plan {
         autostart: autostart
             .into_iter()
-            .map(|(_, n, delay)| (n, delay))
+            .map(|(_, _, id, delay)| (id, delay))
             .collect(),
         ended,
     }
@@ -158,71 +179,89 @@ pub fn on_start(d: &Daemon, ids: &BTreeMap<VmId, String>) -> Plan {
 /// Runs until kilnd exits.
 pub async fn run(d: Arc<Daemon>, plan: Plan) {
     let mut exits = d.machines.exits();
-    for name in plan.ended {
-        d.machines
-            .log()
-            .warn(Some(&name), "kilnd 不在时它停止了，原因不明");
-        after_crash(&d, &name).await;
+    for id in plan.ended {
+        after_crash(&d, &id).await;
     }
     let follow = {
         let d = d.clone();
         tokio::spawn(async move {
             loop {
                 match exits.recv().await {
-                    Ok(e) => after_exit(&d, &e.vm, e.info.reason).await,
+                    Ok(e) => after_exit(&d, &e.id, e.info.reason).await,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
         })
     };
-    for (name, delay) in plan.autostart {
-        let (dd, n) = (d.clone(), name.clone());
-        let state = tokio::task::spawn_blocking(move || crate::vms::state(&dd, &n))
-            .await
-            .unwrap_or(VmState::Stopped);
-        if state != VmState::Stopped {
+    for (id, delay) in plan.autostart {
+        if d.machines.state(&id) != VmState::Stopped {
             continue;
         }
-        d.machines.log().info(Some(&name), "开机自启");
-        match crate::api::start(&d, &name, None).await {
-            Ok(_) => tokio::time::sleep(delay).await,
-            Err(e) => d
-                .machines
-                .log()
-                .error(Some(&name), format!("开机自启失败：{}", e.message())),
+        if automatic(&d, &id, "开机自启").await {
+            tokio::time::sleep(delay).await;
         }
     }
     let _ = follow.await;
 }
 
-/// A run of VM `name` ended for `reason`.
-pub async fn after_exit(d: &Arc<Daemon>, name: &str, reason: ExitReason) {
-    if reason.is_crash() {
-        after_crash(d, name).await;
-    } else if matches!(reason, ExitReason::GuestShutdown | ExitReason::ExternalStop) {
-        // What the person in the guest, or whoever sent the signal, meant.
-        want(d, name, Want::Stopped).await;
+async fn automatic(d: &Arc<Daemon>, id: &VmId, action: &str) -> bool {
+    let (dd, key) = (d.clone(), id.clone());
+    let guard = d.transitions.lock(id).await;
+    if d.machines.state(id) != VmState::Stopped {
+        return false;
+    }
+    // A stop while waiting for an earlier VM's autostart delay wins.
+    let Some(name) = off_thread(move || {
+        let desired = read(&storage(&dd, &key))?;
+        (desired.state == Want::Running)
+            .then(|| crate::vms::name_of(&dd, &key).unwrap_or_else(|_| key.to_string()))
+    })
+    .await
+    else {
+        return false;
+    };
+    let log = d.machines.log();
+    log.info(Some((id, &name)), action);
+    match start(d, id, Origin::Automatic, guard).await {
+        Ok(_) => true,
+        Err(e) => {
+            log.error(Some((id, &name)), format!("{action}失败：{e}"));
+            false
+        }
     }
 }
 
-/// VM `name` ended without being asked: restarts it when it should run,
-/// `on_crash` says so and the restart limit allows.
-async fn after_crash(d: &Arc<Daemon>, name: &str) {
-    let (dd, n) = (d.clone(), name.to_string());
-    let decided = tokio::task::spawn_blocking(move || decide(&dd, &n))
-        .await
-        .unwrap_or(Decision::Keep);
-    let log = d.machines.log();
-    match decided {
+pub async fn after_exit(d: &Arc<Daemon>, id: &VmId, reason: ExitReason) {
+    if reason.is_crash() {
+        after_crash(d, id).await;
+    } else if matches!(reason, ExitReason::GuestShutdown | ExitReason::ExternalStop) {
+        let _guard = d.transitions.lock(id).await;
+        if d.machines.state(id) == VmState::Stopped {
+            want(d, id, Want::Stopped).await;
+        }
+    }
+}
+
+async fn after_crash(d: &Arc<Daemon>, id: &VmId) {
+    let guard = d.transitions.lock(id).await;
+    if d.machines.state(id) != VmState::Stopped {
+        return;
+    }
+    let (dd, key) = (d.clone(), id.clone());
+    let (decision, name) = off_thread(move || {
+        (
+            decide(&dd, &key),
+            crate::vms::name_of(&dd, &key).unwrap_or_else(|_| key.to_string()),
+        )
+    })
+    .await;
+    drop(guard);
+    match decision {
         Decision::Keep => {}
-        Decision::Stop(why) => log.warn(Some(name), why),
+        Decision::Stop(why) => d.machines.log().warn(Some((id, &name)), why),
         Decision::Restart => {
-            log.warn(Some(name), "按 on_crash = \"restart\" 重新启动");
-            if let Err(e) = crate::api::start(d, name, None).await {
-                log.error(Some(name), format!("重新启动失败：{}", e.message()));
-                want(d, name, Want::Stopped).await;
-            }
+            automatic(d, id, "崩溃后重新启动").await;
         }
     }
 }
@@ -236,17 +275,17 @@ enum Decision {
     Restart,
 }
 
-fn decide(d: &Daemon, name: &str) -> Decision {
-    let Some(dir) = storage(d, name) else {
-        return Decision::Keep;
-    };
+fn decide(d: &Daemon, id: &VmId) -> Decision {
+    let dir = storage(d, id);
     let Some(mut desired) = read(&dir) else {
         return Decision::Keep;
     };
     if desired.state != Want::Running {
         return Decision::Keep;
     }
-    let lc = lifecycle(d, name);
+    let Some((_, lc)) = lifecycle(d, id) else {
+        return Decision::Keep;
+    };
     let decision = match lc.on_crash {
         OnCrash::Stop => Decision::Stop("按 on_crash = \"stop\" 保持停止".into()),
         OnCrash::Restart => {
@@ -271,7 +310,7 @@ fn decide(d: &Daemon, name: &str) -> Decision {
         desired.restarts.clear();
     }
     if let Err(e) = write(&dir, &desired) {
-        tracing::warn!(vm = %name, error = %e, "cannot keep the desired state");
+        tracing::warn!(%id, error = %e, "cannot keep the desired state");
     }
     decision
 }
@@ -337,16 +376,19 @@ mod tests {
             (vm(&d, "manual", ""), "manual".into()),
         ]
         .into();
+        let early = crate::vms::id_of(&d, "early").unwrap();
+        let late = crate::vms::id_of(&d, "late").unwrap();
+        let manual_id = crate::vms::id_of(&d, "manual").unwrap();
         let plan = on_start(&d, &ids);
         assert_eq!(
             plan.autostart,
             vec![
-                ("early".to_string(), std::time::Duration::from_secs(30)),
-                ("late".to_string(), std::time::Duration::ZERO),
+                (early.clone(), std::time::Duration::from_secs(30)),
+                (late.clone(), std::time::Duration::ZERO),
             ]
         );
         assert!(plan.ended.is_empty());
-        let manual = read(&storage(&d, "manual").unwrap()).unwrap();
+        let manual = read(&storage(&d, &manual_id)).unwrap();
         assert_eq!(manual.state, Want::Stopped);
         assert_eq!(manual.boot_id, "boot-1");
 
@@ -354,22 +396,19 @@ mod tests {
         // the VMs that should run but do not ended while it was away.
         let plan = on_start(&d, &ids);
         assert!(plan.autostart.is_empty());
-        assert_eq!(plan.ended, vec!["early".to_string(), "late".to_string()]);
+        assert!(plan.ended.contains(&early) && plan.ended.contains(&late));
 
         // The manual VM was started by hand, then the host rebooted: it
         // stays stopped.
         tokio::runtime::Runtime::new().unwrap().block_on(want(
             &Arc::new(daemon(dir.path())),
-            "manual",
+            &manual_id,
             Want::Running,
         ));
         boot(&d, "boot-2");
         let plan = on_start(&d, &ids);
         assert_eq!(plan.autostart.len(), 2);
-        assert_eq!(
-            read(&storage(&d, "manual").unwrap()).unwrap().state,
-            Want::Stopped
-        );
+        assert_eq!(read(&storage(&d, &manual_id)).unwrap().state, Want::Stopped);
     }
 
     #[test]
@@ -377,11 +416,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = daemon(dir.path());
         boot(&d, "b");
-        vm(&d, "r", "on_crash = \"restart\"\nrestart_limit = \"2/10m\"");
-        vm(&d, "s", "");
+        let r = vm(&d, "r", "on_crash = \"restart\"\nrestart_limit = \"2/10m\"");
+        let s = vm(&d, "s", "");
         let set = |name: &str| {
             write(
-                &storage(&d, name).unwrap(),
+                &storage(&d, &crate::vms::id_of(&d, name).unwrap()),
                 &Desired {
                     state: Want::Running,
                     boot_id: "b".into(),
@@ -392,18 +431,41 @@ mod tests {
         };
         set("r");
         set("s");
-        assert_eq!(decide(&d, "r"), Decision::Restart);
-        assert_eq!(decide(&d, "r"), Decision::Restart);
+        assert_eq!(decide(&d, &r), Decision::Restart);
+        assert_eq!(decide(&d, &r), Decision::Restart);
         assert!(
-            matches!(decide(&d, "r"), Decision::Stop(m) if m.contains("10 分钟内已经重启了 2 次"))
+            matches!(decide(&d,&r), Decision::Stop(m) if m.contains("10 分钟内已经重启了 2 次"))
         );
-        assert_eq!(
-            read(&storage(&d, "r").unwrap()).unwrap().state,
-            Want::Stopped
-        );
+        assert_eq!(read(&storage(&d, &r)).unwrap().state, Want::Stopped);
         // Stopped now: a later exit changes nothing.
-        assert_eq!(decide(&d, "r"), Decision::Keep);
+        assert_eq!(decide(&d, &r), Decision::Keep);
         // on_crash = "stop" (the default).
-        assert!(matches!(decide(&d, "s"), Decision::Stop(_)));
+        assert!(matches!(decide(&d, &s), Decision::Stop(_)));
+    }
+
+    #[tokio::test]
+    async fn failed_autostart_is_not_a_crash_on_the_next_daemon_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Arc::new(daemon(dir.path()));
+        boot(&d, "boot");
+        let id = vm(&d, "bad", "autostart = true\non_crash = 'restart'");
+        let ids = [(id.clone(), "bad".to_owned())].into();
+        assert_eq!(on_start(&d, &ids).autostart.len(), 1);
+        assert!(!automatic(&d, &id, "开机自启").await);
+        assert_eq!(read(&storage(&d, &id)).unwrap().state, Want::Stopped);
+        assert_eq!(on_start(&d, &ids), Plan::default());
+    }
+
+    #[tokio::test]
+    async fn stale_exit_cannot_stop_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Arc::new(daemon(dir.path()));
+        boot(&d, "boot");
+        let old = vm(&d, "a", "");
+        crate::vms::delete(&d, "a").unwrap();
+        let new = vm(&d, "a", "");
+        want(&d, &new, Want::Running).await;
+        after_exit(&d, &old, ExitReason::GuestShutdown).await;
+        assert_eq!(read(&storage(&d, &new)).unwrap().state, Want::Running);
     }
 }

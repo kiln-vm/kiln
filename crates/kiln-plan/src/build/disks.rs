@@ -8,10 +8,7 @@ impl Builder<'_> {
         for (i, d) in self.spec.disks.iter().enumerate() {
             let id = disk_id(d, i);
             let cdrom = d.media == DiskMedia::Cdrom;
-            let format = d
-                .format
-                .or_else(|| guess_format(&d.path))
-                .unwrap_or(DiskFormat::Raw);
+            let format = d.effective_format().unwrap_or(DiskFormat::Raw);
             let readonly = d.readonly || cdrom;
             let bus = if cdrom {
                 DiskBus::Sata
@@ -34,7 +31,7 @@ impl Builder<'_> {
             };
             let file_node = format!("{id}-file");
             let fmt_node = format!("{id}-fmt");
-            let protocol = if d.path.starts_with("/dev/") {
+            let protocol = if d.is_block_device() {
                 "host_device"
             } else {
                 "file"

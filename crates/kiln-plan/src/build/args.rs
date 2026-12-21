@@ -6,7 +6,7 @@ impl Builder<'_> {
     pub(super) fn host_change(&mut self, id: impl Into<String>, change: HostChange) {
         self.host_changes.push(HostChangeEntry {
             id: id.into(),
-            source: "kiln".into(),
+            source: crate::ArgSource::Kiln.into(),
             change,
         });
     }
@@ -105,7 +105,7 @@ impl Builder<'_> {
                 continue;
             }
             let mut a = Arg::with_flag(format!("extra:{n}"), flag, value);
-            a.source = "config".into();
+            a.source = crate::ArgSource::Config.into();
             self.tail.push(a);
             n += 1;
         }

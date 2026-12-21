@@ -148,6 +148,51 @@ impl From<BrowseError> for Failure {
     }
 }
 
+impl From<crate::start::Error> for Failure {
+    fn from(e: crate::start::Error) -> Self {
+        use crate::start::Error;
+        match e {
+            Error::Config(e) => e.into(),
+            Error::Migrate(e) => e.into(),
+            Error::Start(e) => e.into(),
+            Error::Options(issues) => Failure::with_issues(
+                ErrorCode::InvalidStartOptions,
+                "the one-time changes are not valid",
+                issues,
+            ),
+        }
+    }
+}
+
+impl From<crate::start::ControlError> for Failure {
+    fn from(e: crate::start::ControlError) -> Self {
+        use crate::start::ControlError;
+        match e {
+            ControlError::Config(e) => e.into(),
+            ControlError::Lost(_) => Failure::new(ErrorCode::VmLost, e.to_string()),
+            ControlError::NotRunning(_) => Failure::new(ErrorCode::VmNotRunning, e.to_string()),
+            ControlError::Machine(e) => e.into(),
+        }
+    }
+}
+
+impl From<crate::start::AdjustCallError> for Failure {
+    fn from(e: crate::start::AdjustCallError) -> Self {
+        use crate::start::AdjustCallError;
+        match e {
+            AdjustCallError::Control(e) => e.into(),
+            AdjustCallError::Config(e) => e.into(),
+            AdjustCallError::Invalid(e) => Failure::with_issues(
+                ErrorCode::InvalidConfig,
+                "the configuration is not valid",
+                e.issues,
+            ),
+            AdjustCallError::Adjust(e) => e.into(),
+            AdjustCallError::SaveFailed(_) => Failure::new(ErrorCode::SaveFailed, e.to_string()),
+        }
+    }
+}
+
 impl From<StartError> for Failure {
     fn from(e: StartError) -> Self {
         let code = match &e {
@@ -203,6 +248,7 @@ impl From<MachineError> for Failure {
     fn from(e: MachineError) -> Self {
         let code = match &e {
             MachineError::Qmp(_) => ErrorCode::QmpError,
+            MachineError::StateTimeout { .. } => ErrorCode::StateTimeout,
             MachineError::Unkillable(_) => ErrorCode::StopFailed,
             MachineError::Unidentified(_) => {
                 return Failure::new(ErrorCode::VmLost, e.to_string());
@@ -225,7 +271,8 @@ impl From<UsbError> for Failure {
     fn from(e: UsbError) -> Self {
         let code = match &e {
             UsbError::AlreadyAttached(_) => ErrorCode::UsbAttached,
-            UsbError::NotAttached(_) => ErrorCode::UsbNotFound,
+            UsbError::NotAttached(_) | UsbError::NotFound(_) => ErrorCode::UsbNotFound,
+            UsbError::Ambiguous { .. } => ErrorCode::UsbAmbiguous,
             UsbError::NoController => ErrorCode::NoUsbController,
             UsbError::Stopped => ErrorCode::VmNotRunning,
             UsbError::Grant(_) | UsbError::NotRemoved { .. } => ErrorCode::UsbFailed,

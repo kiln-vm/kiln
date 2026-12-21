@@ -196,7 +196,10 @@ async fn vm_configurations_round_trip_and_plan() {
 
     let doc = client.put_vm("demo", VM).await.unwrap();
     assert!(doc.text.starts_with("# demo\n"), "comments are kept");
-    assert!(doc.spec.unwrap().identity.seed.is_some(), "a seed is added");
+    assert!(
+        doc.spec.as_ref().unwrap().identity.seed.is_some(),
+        "a seed is added"
+    );
     let stored = std::fs::read_to_string(dir.path().join("etc/vms/demo.toml")).unwrap();
     assert_eq!(stored, doc.text);
     assert_eq!(client.list_vms().await.unwrap()[0].name, "demo");
@@ -230,7 +233,7 @@ async fn vm_configurations_round_trip_and_plan() {
         preview.command_line().last().unwrap(),
         "virtio-rng-pci,id=rng0"
     );
-    assert!(preview.notes.iter().any(|n| n.code == "plugin.skipped"));
+    assert!(preview.notes.iter().any(|n| n.code == "plugin.skip_unused"));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("etc/vms/demo.toml")).unwrap(),
         stored
@@ -247,6 +250,34 @@ async fn vm_configurations_round_trip_and_plan() {
         }
         other => panic!("{other:?}"),
     }
+
+    let bad_tz =
+        format!("{VM}\n[clock]\nrtc_base = \"localtime\"\nrtc_timezone = \"No/SuchZone\"\n");
+    let tz_plan = client.plan_toml(&bad_tz).await.unwrap();
+    assert!(!tz_plan.ok);
+    assert!(
+        tz_plan
+            .notes
+            .iter()
+            .any(|n| n.code == "clock.timezone_unknown"),
+        "{:?}",
+        tz_plan.notes
+    );
+    let id = doc.spec.unwrap().id.unwrap();
+    let dup = format!(
+        "id = \"{id}\"\n{}",
+        VM.replace("name = \"demo\"", "name = \"copy\"")
+    );
+    let dup_plan = client.plan_toml(&dup).await.unwrap();
+    assert!(!dup_plan.ok);
+    assert!(
+        dup_plan
+            .notes
+            .iter()
+            .any(|n| n.code == "config.duplicate_id"),
+        "{:?}",
+        dup_plan.notes
+    );
 
     let host = client.host().await.unwrap();
     assert!(!host.cpu.cpus.is_empty());

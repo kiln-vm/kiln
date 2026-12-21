@@ -5,10 +5,13 @@
 //! the schema version, migrates older files, deserializes (rejecting unknown
 //! keys) and validates.
 
+pub mod checked;
 mod cpulist;
 mod edit;
 mod flag;
 mod host;
+mod ids;
+pub use ids::{UsbId, VmName};
 mod lifecycle;
 mod migrate;
 mod model;

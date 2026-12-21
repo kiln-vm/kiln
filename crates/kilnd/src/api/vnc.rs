@@ -86,7 +86,7 @@ pub(super) async fn vm_vnc(
         if p.control {
             log.machines
                 .log()
-                .warn(Some(&name), "远程画面：有人接管了键鼠");
+                .warn(Some((&m.id, &name)), "远程画面：有人接管了键鼠");
         }
         match crate::vnc::pipe(viewer, qemu, p.control).await {
             Ok(f) if f.dropped > 0 => {
@@ -98,7 +98,7 @@ pub(super) async fn vm_vnc(
         if p.control {
             log.machines
                 .log()
-                .info(Some(&name), "远程画面：键鼠接管结束");
+                .info(Some((&m.id, &name)), "远程画面：键鼠接管结束");
         }
     });
     Ok(Response::builder()

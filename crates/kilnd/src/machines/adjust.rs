@@ -127,12 +127,12 @@ impl Machine {
             float_all(pid, &online)?;
         }
         if placement.nice.is_none() {
-            for v in self.qmp.vcpus().await.map_err(|e| e.to_string())? {
+            for v in self.qmp().vcpus().await.map_err(|e| e.to_string())? {
                 set_nice(v.thread_id, 0)
                     .map_err(|e| format!("无法恢复 vCPU {} 的优先级：{e}", v.cpu_index))?;
             }
         }
-        place_threads(&self.qmp, pid, placement).await
+        place_threads(&self.qmp(), pid, placement).await
     }
 }
 
@@ -162,18 +162,16 @@ impl Machines {
         // Claim the new CPUs.
         {
             let slots = self.slots.lock().unwrap();
-            if let Some(want) = &plan.placement.held {
-                for (_, slot) in slots.iter().filter(|(id, _)| **id != m.id) {
-                    if let Some(theirs) = slot.held()
-                        && want.intersects(&theirs)
-                    {
-                        return Err(AdjustError::CpuClash {
-                            want: want.clone(),
-                            other: slot.name().to_string(),
-                            theirs,
-                        });
-                    }
-                }
+            if !matches!(slots.get(&m.id), Some(Slot::Up(current)) if Arc::ptr_eq(current,&m) && matches!(current.state(), State::Running | State::Paused))
+            {
+                return Err(AdjustError::NotRunning(m.name.clone()));
+            }
+            if let Some((want, other, theirs)) = cpu_clash(&slots, plan) {
+                return Err(AdjustError::CpuClash {
+                    want,
+                    other,
+                    theirs,
+                });
             }
             *m.plan.lock().unwrap() = Running::Plan(Box::new(plan.clone()));
         }
@@ -229,10 +227,12 @@ impl Machines {
         }
 
         *m.spec.lock().unwrap() = spec.cloned();
-        if let Err(e) = update_record(&m.record, plan, spec) {
-            tracing::warn!(vm = %plan.vm, error = %e, "cannot update the runtime record");
-        }
+        let (p, s) = (plan.clone(), spec.cloned());
+        let recorded = m.edit_record(move |r| r.set_plan(&p, s.as_ref())).await;
         self.rebalance();
+        if recorded.is_err() {
+            return Err(AdjustError::NotRunning(plan.vm.clone()));
+        }
         Ok(Adjusted {
             placement: plan.placement.clone(),
             notes,
@@ -261,7 +261,7 @@ mod tests {
         let mut running = again.clone();
         running.host_changes.push(HostChangeEntry {
             id: "vfio:0000:01:00.0".into(),
-            source: "kiln".into(),
+            source: kiln_plan::ArgSource::Kiln.into(),
             change: HostChange::VfioBind {
                 address: "0000:01:00.0".into(),
                 from_driver: None,

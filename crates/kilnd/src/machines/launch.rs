@@ -59,10 +59,16 @@ pub(super) async fn launch(
     instance: &Instance,
     host: &Arc<HostChanges>,
     run_as: &RunAs,
+    host_root: &Path,
 ) -> Result<Launched, StartError> {
     let delivered = {
-        let (p, i, r) = (plan.clone(), instance.clone(), run_as.clone());
-        tokio::task::spawn_blocking(move || deliver(&p, &i, &r))
+        let (p, i, r, root) = (
+            plan.clone(),
+            instance.clone(),
+            run_as.clone(),
+            host_root.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || deliver(&p, &i, &r, &root))
             .await
             .map_err(|e| StartError::LaunchFailed(e.to_string()))??
     };
