@@ -1,6 +1,6 @@
 [Unit]
 Description=Kiln virtual machine daemon
-Documentation=https://github.com/Renolis-Lyle/kiln
+Documentation=https://github.com/kiln-vm/kiln
 Requires=kilnd.socket
 After=kilnd.socket
 # Autostarted VMs may need their bridge: start once the network is up.
