@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [架构](ARCHITECTURE.md) · [配置](CONFIG.md) · [插件](PLUGINS.md) · [验收与遗留项](ROADMAP.md#3-验收与遗留项)
 
-本页说明 v0.9.1 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
+本页说明 v0.9.2 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
 
 [守护进程](#4-kilnd) · [失联与重连](#接管与失联) · [网关](#5-kiln-gateway) · [命令行](#6-kiln命令行) · [API](#7-api) · [配置与计划](#8-配置与计划) · [文件位置](#9-文件与路径) · [验证](#10-验证)
 
@@ -10,7 +10,7 @@
 
 | 项 | 内容 |
 | :--- | :--- |
-| 是什么 | 面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台，vm-studio 的重写版 |
+| 是什么 | 面向工控与工作站场景的 Linux KVM/VFIO 虚拟机管理平台 |
 | 执行引擎 | 通过 QMP 直接管理 QEMU。默认程序为 `/usr/bin/qemu-system-x86_64`，可在[配置](CONFIG.md#宿主机配置hosttoml)中指定其他构建 |
 | 虚拟机管理 | 启动计划、按 ID 存储、电源操作、接管与重连、USB 热插拔、快照、事件和进程日志 |
 | 宿主机管理 | CPU 分配、直通、调优与还原、运行中调整、监控、审计和延迟测试 |

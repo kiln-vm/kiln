@@ -1,10 +1,10 @@
 # Kiln
 
-Kiln 是面向工控和工作站的 Linux KVM/VFIO 虚拟机管理平台。它通过 QMP 直接管理 QEMU，支持启动前预览、CPU 绑核、设备直通、宿主机调优和退出后的资源还原。它是 vm-studio 的重写版，不依赖 libvirt。
+Kiln 是面向工控和工作站的 Linux KVM/VFIO 虚拟机管理平台。它通过 QMP 直接管理 QEMU，支持启动前预览、CPU 绑核、设备直通、宿主机调优和退出后的资源还原，不依赖 libvirt。
 
 **[文档导航](docs/INDEX.md)** · [配置参考](docs/CONFIG.md) · [接口与行为](docs/PROJECT_SPEC.md) · [项目进度](docs/ROADMAP.md) · [更新日志](docs/CHANGELOG.md)
 
-最近发布的版本为 **v0.9.1**。Win11 随宿主机开机自启仍待真机验收。
+最近发布的版本为 **v0.9.2**。Win11 随宿主机开机自启仍待真机验收。
 
 ## 组成
 
