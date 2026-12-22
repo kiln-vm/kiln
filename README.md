@@ -4,7 +4,7 @@ Kiln 是面向工控和工作站的 Linux KVM/VFIO 虚拟机管理平台。它�
 
 **[文档导航](docs/INDEX.md)** · [配置参考](docs/CONFIG.md) · [接口与行为](docs/PROJECT_SPEC.md) · [项目进度](docs/ROADMAP.md) · [更新日志](docs/CHANGELOG.md)
 
-最近发布的版本为 **v0.9.2**。Win11 随宿主机开机自启仍待真机验收。
+最近发布的版本为 **v0.9.3**。Win11 随宿主机开机自启仍待真机验收。
 
 ## 组成
 

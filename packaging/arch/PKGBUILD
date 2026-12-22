@@ -7,7 +7,7 @@
 #   systemctl --user enable --now kiln-gateway   (optional web UI)
 
 pkgname=kiln
-pkgver=0.9.2
+pkgver=0.9.3
 pkgrel=1
 pkgdesc='KVM/QEMU virtual machine manager for dedicated workloads: CPU pinning, VFIO passthrough, web console'
 arch=('x86_64')
