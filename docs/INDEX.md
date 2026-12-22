@@ -1,14 +1,14 @@
 # Kiln 文档导航
 
-[返回仓库首页](../README.md) · [当前进度](ROADMAP.md) · [更新日志](CHANGELOG.md)
+[返回仓库首页](../README.zh-CN.md) · [当前进度](ROADMAP.md) · [更新日志](CHANGELOG.md)
 
-首次使用从 [README 的本地运行示例](../README.md#开发运行无需-root)开始。查当前行为读[项目规范](PROJECT_SPEC.md)，确认某个版本是否包含一项改动查[更新日志](CHANGELOG.md)。
+首次使用从 [README 的本地运行示例](../README.zh-CN.md#开发运行无需-root)开始。查当前行为读[项目规范](PROJECT_SPEC.md)，确认某个版本是否包含一项改动查[更新日志](CHANGELOG.md)。
 
 ## 配置与使用
 
 | 我想做什么 | 从这里开始 |
 | :--- | :--- |
-| 安装系统服务、设置按需激活 | [systemd 安装](../README.md#安装systemd) · [访问权限](ARCHITECTURE.md#1-进程与信任边界已实现) |
+| 安装系统服务、设置按需激活 | [systemd 安装](../README.zh-CN.md#安装systemd) · [访问权限](ARCHITECTURE.md#1-进程与信任边界已实现) |
 | 编写虚拟机配置、选择 QEMU | [完整示例](CONFIG.md#完整示例) · [宿主机配置](CONFIG.md#宿主机配置hosttoml) |
 | 设置绑核、调整运行中的虚拟机 | [CPU 分配](CONFIG.md#cpupin) · [运行中调整](CONFIG.md#运行中调整) |
 | 设置自启、排查崩溃重启 | [lifecycle 配置](CONFIG.md#lifecycle) · [期望状态与退出原因](PROJECT_SPEC.md#生命周期) |

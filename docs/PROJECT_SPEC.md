@@ -443,7 +443,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 10. 验证
 
-常用命令见 [README 检查](../README.md#检查)，CI 的实际步骤见 [ci.yml](../.github/workflows/ci.yml)。从仓库根目录运行 Rust 测试。前端检查前需要安装 `web` 的依赖。
+常用命令见 [README 检查](../README.zh-CN.md#检查)，CI 的实际步骤见 [ci.yml](../.github/workflows/ci.yml)。从仓库根目录运行 Rust 测试。前端检查前需要安装 `web` 的依赖。
 
 | 验证内容 | 运行条件 |
 | :--- | :--- |
