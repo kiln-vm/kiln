@@ -221,3 +221,9 @@ kiln/
 ```
 
 - [Documentation Index (zh-CN)](docs/INDEX.md) · [Configuration Reference](docs/CONFIG.md) · [Architecture](docs/ARCHITECTURE.md) · [Specification & API](docs/PROJECT_SPEC.md) · [Plugin Development Guide](docs/PLUGINS.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](docs/CHANGELOG.md)
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

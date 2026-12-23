@@ -223,3 +223,9 @@ kiln/
 ```
 
 从 [文档导航](docs/INDEX.md) 按任务查阅；开发者可先读 [架构说明](docs/ARCHITECTURE.md)，插件作者可从 [插件开发指南](docs/PLUGINS.md#2-快速开始) 入手。
+
+---
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE) 许可证。

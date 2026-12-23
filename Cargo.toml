@@ -6,6 +6,7 @@ members = ["crates/*", "plugins/examples/oem-strings-rust"]
 version = "0.9.3"
 edition = "2024"
 rust-version = "1.88"
+license = "Apache-2.0"
 publish = false
 
 # Every dependency's version is declared once, here. Crates write

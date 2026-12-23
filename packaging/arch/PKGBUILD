@@ -12,8 +12,7 @@ pkgrel=1
 pkgdesc='KVM/QEMU virtual machine manager for dedicated workloads: CPU pinning, VFIO passthrough, web console'
 arch=('x86_64')
 url='https://github.com/kiln-vm/kiln'
-# The project licence is not chosen yet (docs/ROADMAP.md, open questions).
-license=('LicenseRef-Unknown')
+license=('Apache-2.0')
 depends=(
   'gcc-libs'
   'glibc'
