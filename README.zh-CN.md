@@ -33,6 +33,9 @@ Kiln 用来在一台专门跑虚拟机的 Linux 宿主机上运行 KVM 虚拟机
 可读的启动计划：确切的 QEMU 命令、每个 vCPU 分到哪个宿主机 CPU、要改哪些宿主机设置；它做的每一项宿主机
 改动都先记进回滚日志，虚拟机停止时再还原。
 
+> [!TIP]
+> **推荐搭配：完整的 kiln-vm 组件。** 用 [Kiln](https://github.com/kiln-vm/kiln) 管理虚拟机，用 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) 作为 QEMU、[kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) 作为 UEFI 固件，加上 [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) 生成一致的 OEM 硬件身份，最后在 Windows 里用 [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) 核对。各组件也能单独搭配原版 QEMU 和 OVMF 使用，但只有整套配合，同一份身份才能贯穿 SMBIOS、ACPI、PCI 和固件：kiln-qemu 的 0002–0004 补丁提供 kiln-hardware-profile 写入的 QEMU 参数，kiln-ovmf 把身份写进固件自己生成的表。
+
 ## 概览
 
 Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑在哪里的人：带 VFIO 直通、对延迟敏感的 Windows
@@ -43,7 +46,7 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 | :--- | :--- |
 | 版本 | v0.9.3（[更新日志](docs/CHANGELOG.md)） |
 | 组成 | `kilnd`（root 守护进程）、`kiln`（命令行）；Unix socket 上的 HTTP + JSON API v1 |
-| 虚拟化 | QEMU `qemu-system-x86_64` + KVM，通过 QMP 控制；可按宿主机或按虚拟机指定任意构建 |
+| 虚拟化 | QEMU + KVM，通过 QMP 控制；推荐 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu)，也可按宿主机或按虚拟机指定其他构建 |
 | 语言 | Rust 2024 edition，最低 Rust 1.88 |
 | 平台 | 带 KVM 和 systemd 的 Linux x86_64；PCI 直通需要 IOMMU |
 | 配置 | 每台虚拟机一个 TOML 文件（`/etc/kiln/vms/<名称>.toml`），外加可选的 `/etc/kiln/host.toml` |
@@ -376,9 +379,9 @@ stateDiagram-v2
 | :--- | :--- |
 | 带 KVM 的 Linux x86_64 | `/dev/kvm`；开启硬件虚拟化（SVM / VT-x），`kiln host advice` 会检查 |
 | systemd | socket 激活、`AllowedCPUs`、虚拟机 scope、`systemd-sysusers` |
-| QEMU | `qemu-system-x86_64`（默认 `/usr/bin/qemu-system-x86_64`）和 `qemu-img`；可选用任意构建，如 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) |
+| QEMU | 推荐 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu)，装在 `/opt/kiln-qemu/bin/qemu-system-x86_64`；其他 `qemu-system-x86_64` 也能用（默认 `/usr/bin/qemu-system-x86_64`）；磁盘需要 `qemu-img` |
 | swtpm | TPM 2.0 用（Windows 客户机默认开启） |
-| UEFI 固件 | 带 QEMU 固件描述文件的 OVMF/edk2 包（如 `edk2-ovmf`），或 [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf)；`type = "bios"` 时不需要 |
+| UEFI 固件 | 推荐 [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf)；带 QEMU 固件描述文件的 OVMF/edk2 包（如 `edk2-ovmf`）也能用；`type = "bios"` 时不需要 |
 | `iproute2`、`kmod` | 网桥 tap；加载 `vfio-pci` |
 | IOMMU | 仅 PCI 直通需要（`kiln host advice` 给出 BIOS 选项和内核参数） |
 | Rust 1.88+ | 仅从源码构建时需要 |
@@ -448,6 +451,25 @@ sudo systemctl daemon-reload
 sudo usermod -aG kiln "$USER"
 kiln status
 ```
+
+### 推荐配套组件
+
+在 Kiln 旁边装上 kiln-vm 的 QEMU 和固件，再让 `host.toml` 指向这个 QEMU：
+
+1. [kiln-qemu](https://github.com/kiln-vm/kiln-qemu/blob/main/README.zh-CN.md#安装)：把发行版的二进制装到 `/opt/kiln-qemu/bin/qemu-system-x86_64`。
+2. [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf/blob/main/README.zh-CN.md#安装)：`sudo ./scripts/install.sh` 把固件和 QEMU 固件描述文件装到 `/etc/qemu/`，Kiln 通过描述文件自动选用。
+3. 在 `/etc/kiln/host.toml` 里为所有虚拟机指定 QEMU：
+
+   ```toml
+   schema = 1
+
+   [qemu]
+   binary = "/opt/kiln-qemu/bin/qemu-system-x86_64"
+   ```
+
+4. 需要一致的 OEM 身份时，安装 [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile/blob/main/README.zh-CN.md#安装)，并在虚拟机配置里启用。
+
+之后用 `kiln host qemu` 检查这个默认 QEMU 是否可用。
 
 ## 快速开始
 
@@ -654,15 +676,15 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
   <img alt="Kiln 生态：kiln-hardware-profile、kiln、kiln-qemu、kiln-ovmf 与 kiln-vm-check" src="docs/images/ecosystem-zh-light.svg" width="100%">
 </picture>
 
-| 仓库 | 作用 | 最新版本 | 语言 | 可见性 |
-| :--- | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.9.3 | Rust | 公开 |
-| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 5 个子系统补丁 | v1.1.1 | C | 私有 |
-| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python | 公开 |
-| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.2.1 | Python | 公开 |
-| [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows 客户机身份与一致性检查工具 | v1.2.0 | Go | 公开 |
+| 仓库 | 作用 | 最新版本 | 语言 |
+| :--- | :--- | :--- | :--- |
+| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.9.3 | Rust |
+| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 5 个子系统补丁 | v1.1.1 | C |
+| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python |
+| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.2.1 | Python |
+| [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows 客户机身份与一致性检查工具 | v1.2.0 | Go |
 
-Kiln 用原版 QEMU 和 OVMF 就能工作，其他仓库都是可选的。
+推荐让 Kiln 搭配 kiln-qemu 和 kiln-ovmf 使用；客户机需要一致的 OEM 身份时再加上 kiln-hardware-profile（见[推荐配套组件](#推荐配套组件)）。Kiln 也能用原版 QEMU 和 OVMF 运行。
 
 ## 文档
 

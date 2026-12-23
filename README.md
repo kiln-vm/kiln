@@ -35,6 +35,16 @@ complete start plan you can read — the exact QEMU command, which host CPU ever
 which host settings change — and every host change it makes is journaled and undone when
 the VM stops.
 
+> [!TIP]
+> **Recommended setup: the full kiln-vm stack.** Run VMs with [Kiln](https://github.com/kiln-vm/kiln), use
+> [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) as the QEMU binary and [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) as the UEFI
+> firmware, add [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) for a coherent OEM hardware
+> identity, and check the result inside Windows with [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check). Each
+> part also works on its own with stock QEMU and OVMF, but only together does one identity reach
+> SMBIOS, ACPI, PCI and the firmware: kiln-qemu patches 0002–0004 add the QEMU options
+> kiln-hardware-profile writes, and kiln-ovmf applies the identity to the tables the firmware
+> builds itself.
+
 ## Overview
 
 Kiln is for people who give a machine to one or a few VMs and care where each thread runs:
@@ -47,7 +57,7 @@ a planner you can dry-run, and a daemon that cleans up after itself.
 | :--- | :--- |
 | Version | v0.9.3 ([changelog](docs/CHANGELOG.md), in Chinese) |
 | Components | `kilnd` (root daemon), `kiln` (CLI); HTTP + JSON API v1 on a Unix socket |
-| Hypervisor | QEMU `qemu-system-x86_64` with KVM, controlled over QMP; any build, per host or per VM |
+| Hypervisor | QEMU with KVM, controlled over QMP; recommended: [kiln-qemu](https://github.com/kiln-vm/kiln-qemu), any other build can be selected per host or per VM |
 | Language | Rust 2024 edition, minimum Rust 1.88 |
 | Platform | Linux x86_64 with KVM and systemd; an IOMMU for PCI passthrough |
 | Configuration | One TOML file per VM (`/etc/kiln/vms/<name>.toml`) plus an optional `/etc/kiln/host.toml` |
@@ -445,9 +455,9 @@ audio function is missing from its IOMMU group.
 | :--- | :--- |
 | Linux x86_64 with KVM | `/dev/kvm`; hardware virtualization (SVM / VT-x) enabled — `kiln host advice` checks it |
 | systemd | socket activation, `AllowedCPUs`, VM scopes, `systemd-sysusers` |
-| QEMU | `qemu-system-x86_64` (default `/usr/bin/qemu-system-x86_64`) and `qemu-img`; any build can be selected, e.g. [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) |
+| QEMU | recommended: [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) at `/opt/kiln-qemu/bin/qemu-system-x86_64`; any other `qemu-system-x86_64` works (default `/usr/bin/qemu-system-x86_64`); `qemu-img` for disks |
 | swtpm | for TPM 2.0 (on by default for Windows guests) |
-| UEFI firmware | an OVMF/edk2 package with QEMU firmware descriptors (e.g. `edk2-ovmf`), or [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf); not needed for `type = "bios"` |
+| UEFI firmware | recommended: [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf); any OVMF/edk2 package with QEMU firmware descriptors (e.g. `edk2-ovmf`) also works; not needed for `type = "bios"` |
 | `iproute2`, `kmod` | bridge taps; loading `vfio-pci` |
 | IOMMU | only for PCI passthrough (`kiln host advice` shows the BIOS option and kernel parameters) |
 | Rust 1.88+ | only to build from source |
@@ -517,6 +527,28 @@ log in again and check the connection:
 sudo usermod -aG kiln "$USER"
 kiln status
 ```
+
+### Recommended companions
+
+Install the kiln-vm QEMU and firmware next to Kiln, then point `host.toml` at that QEMU:
+
+1. [kiln-qemu](https://github.com/kiln-vm/kiln-qemu#installation): install the release binary as
+   `/opt/kiln-qemu/bin/qemu-system-x86_64`.
+2. [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf#installation): `sudo ./scripts/install.sh` puts the firmware and its
+   QEMU firmware descriptor under `/etc/qemu/`; Kiln selects it through the descriptor.
+3. Select the QEMU for every VM in `/etc/kiln/host.toml`:
+
+   ```toml
+   schema = 1
+
+   [qemu]
+   binary = "/opt/kiln-qemu/bin/qemu-system-x86_64"
+   ```
+
+4. For a coherent OEM identity, install [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile#installation)
+   and enable it per VM.
+
+`kiln host qemu` then checks that this default QEMU is usable.
 
 ## Quick start
 
@@ -725,15 +757,17 @@ described in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#7-api) (in Chinese) and
   <img alt="The Kiln ecosystem: kiln-hardware-profile, kiln, kiln-qemu, kiln-ovmf and kiln-vm-check" src="docs/images/ecosystem-light.svg" width="100%">
 </picture>
 
-| Repository | Role | Latest | Language | Visibility |
-| :--- | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.9.3 | Rust | public |
-| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 5 subsystem patches | v1.1.1 | C | private |
-| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python | public |
-| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.2.1 | Python | public |
-| [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows guest identity & consistency inspector | v1.2.0 | Go | public |
+| Repository | Role | Latest | Language |
+| :--- | :--- | :--- | :--- |
+| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.9.3 | Rust |
+| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 5 subsystem patches | v1.1.1 | C |
+| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python |
+| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.2.1 | Python |
+| [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows guest identity & consistency inspector | v1.2.0 | Go |
 
-Kiln works with stock QEMU and OVMF; the other repositories are optional.
+Recommended: run Kiln with kiln-qemu and kiln-ovmf, and add kiln-hardware-profile when the guest
+needs a coherent OEM identity (see [Recommended companions](#recommended-companions)). Kiln also
+runs with stock QEMU and OVMF.
 
 ## Documentation
 
