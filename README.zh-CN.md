@@ -658,7 +658,7 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
 | :--- | :--- | :--- | :--- | :--- |
 | [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.9.3 | Rust | 公开 |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 5 个子系统补丁 | v1.1.1 | C | 私有 |
-| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.0 | EDK II / Python | 公开 |
+| [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python | 公开 |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.2.1 | Python | 公开 |
 | [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows 客户机身份与一致性检查工具 | v1.2.0 | Go | 公开 |
 
