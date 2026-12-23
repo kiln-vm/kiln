@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" width="1280" height="560" role="img" aria-label="CPU placement on a two-L3 host: reserved cores, an exclusive VM, a pinned VM and free cores">
+<title>CPU placement on a two-L3 host: reserved cores, an exclusive VM, a pinned VM and free cores</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #1f2328; }
+    .t-muted { fill: #59636e; }
+    .t-subtle { fill: #818b98; }
+    
+  </style>
+<linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f6f8fa"/></linearGradient>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#d1d9e0"/></pattern>
+</defs>
+<rect x="0" y="0" width="1280" height="560" rx="16" fill="url(#bg-grad)" stroke="none" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="1279" height="559" rx="16" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="40" y="48" class="sans t-text" font-size="20" font-weight="700" text-anchor="start" xml:space="preserve">CPU 分配</text><text x="40" y="70" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">debian-dev 运行时执行 kiln plan win11 · Ryzen 9 7945HX：16 核 32 线程，两个 L3 缓存域</text>
+<rect x="40" y="92" width="588" height="268" rx="14" fill="#f6f8fa" stroke="none" stroke-width="1" fill-opacity="0.45"/><rect x="40.5" y="92.5" width="587" height="267" rx="14" fill="none" stroke="#b7c0ca" stroke-width="1" stroke-dasharray="5 4" stroke-opacity="0.9"/><text x="56" y="114" class="sans t-subtle" font-size="11" font-weight="700" text-anchor="start" xml:space="preserve" letter-spacing="1.2">L3 缓存域 0 · CPU 0-15</text>
+<rect x="58" y="132" width="129" height="98" rx="10" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="58.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#0969da" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="70" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 0</text>
+<text x="175" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 236</text>
+<rect x="70" y="162" width="49.5" height="36" rx="7" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="94.75" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">0</text>
+<rect x="125.5" y="162" width="49.5" height="36" rx="7" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="150.25" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">1</text>
+<text x="122.5" y="218" class="sans" fill="#0969da" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">宿主机 + 模拟线程</text>
+<rect x="199" y="132" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="199.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="211" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 1</text>
+<text x="316" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 221</text>
+<rect x="211" y="162" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="235.75" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">2</text>
+<rect x="266.5" y="162" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="291.25" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">3</text>
+<text x="263.5" y="218" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="340" y="132" width="129" height="98" rx="10" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="340.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#8250df" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="352" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 2</text>
+<text x="457" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 236</text>
+<rect x="352" y="162" width="49.5" height="36" rx="7" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="376.75" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">4</text>
+<rect x="407.5" y="162" width="49.5" height="36" rx="7" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="432.25" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">5</text>
+<text x="404.5" y="218" class="sans" fill="#8250df" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">debian-dev</text>
+<rect x="481" y="132" width="129" height="98" rx="10" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="481.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#8250df" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="493" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 3</text>
+<text x="598" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 211</text>
+<rect x="493" y="162" width="49.5" height="36" rx="7" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="517.75" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">6</text>
+<rect x="548.5" y="162" width="49.5" height="36" rx="7" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="573.25" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">7</text>
+<text x="545.5" y="218" class="sans" fill="#8250df" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">debian-dev</text>
+<rect x="58" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="58.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="70" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 4</text>
+<text x="175" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 206</text>
+<rect x="70" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="94.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">8</text>
+<rect x="125.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="150.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">9</text>
+<text x="122.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="199" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="199.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="211" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 5</text>
+<text x="316" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 226</text>
+<rect x="211" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="235.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">10</text>
+<rect x="266.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="291.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">11</text>
+<text x="263.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="340" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="340.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="352" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 6</text>
+<text x="457" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 231</text>
+<rect x="352" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="376.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">12</text>
+<rect x="407.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="432.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">13</text>
+<text x="404.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="481" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="481.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="493" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 7</text>
+<text x="598" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 216</text>
+<rect x="493" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="517.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">14</text>
+<rect x="548.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="573.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">15</text>
+<text x="545.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="652" y="92" width="588" height="268" rx="14" fill="#f6f8fa" stroke="none" stroke-width="1" fill-opacity="0.45"/><rect x="652.5" y="92.5" width="587" height="267" rx="14" fill="none" stroke="#b7c0ca" stroke-width="1" stroke-dasharray="5 4" stroke-opacity="0.9"/><text x="668" y="114" class="sans t-subtle" font-size="11" font-weight="700" text-anchor="start" xml:space="preserve" letter-spacing="1.2">L3 缓存域 1 · CPU 16-31</text>
+<rect x="670" y="132" width="129" height="98" rx="10" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="670.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#0969da" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="682" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 8</text>
+<text x="787" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 166</text>
+<rect x="682" y="162" width="49.5" height="36" rx="7" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="706.75" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">16</text>
+<rect x="737.5" y="162" width="49.5" height="36" rx="7" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.75"/>
+<text x="762.25" y="186" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">17</text>
+<text x="734.5" y="218" class="sans" fill="#0969da" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">宿主机 + 模拟线程</text>
+<rect x="811" y="132" width="129" height="98" rx="10" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="811.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#d1d9e0" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="823" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 9</text>
+<text x="928" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 176</text>
+<rect x="823.5" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="847.75" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">18</text>
+<rect x="879" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="903.25" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">19</text>
+<text x="875.5" y="218" class="sans" fill="#818b98" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">空闲</text>
+<rect x="952" y="132" width="129" height="98" rx="10" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="952.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#d1d9e0" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="964" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 10</text>
+<text x="1069" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 181</text>
+<rect x="964.5" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="988.75" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">20</text>
+<rect x="1020" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="1044.25" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">21</text>
+<text x="1016.5" y="218" class="sans" fill="#818b98" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">空闲</text>
+<rect x="1093" y="132" width="129" height="98" rx="10" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="1093.5" y="132.5" width="128" height="97" rx="10" fill="none" stroke="#d1d9e0" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="1105" y="152" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 11</text>
+<text x="1210" y="152" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 171</text>
+<rect x="1105.5" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="1129.75" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">22</text>
+<rect x="1161" y="162.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="1185.25" y="186" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">23</text>
+<text x="1157.5" y="218" class="sans" fill="#818b98" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">空闲</text>
+<rect x="670" y="246" width="129" height="98" rx="10" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="670.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#d1d9e0" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="682" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 12</text>
+<text x="787" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 186</text>
+<rect x="682.5" y="276.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="706.75" y="300" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">24</text>
+<rect x="738" y="276.5" width="48.5" height="35" rx="7" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="762.25" y="300" class="mono" fill="#59636e" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">25</text>
+<text x="734.5" y="332" class="sans" fill="#818b98" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">空闲</text>
+<rect x="811" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="811.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="823" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 13</text>
+<text x="928" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 196</text>
+<rect x="823" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="847.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">26</text>
+<rect x="878.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="903.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">27</text>
+<text x="875.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="952" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="952.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="964" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 14</text>
+<text x="1069" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 191</text>
+<rect x="964" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="988.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">28</text>
+<rect x="1019.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="1044.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">29</text>
+<text x="1016.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="1093" y="246" width="129" height="98" rx="10" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<rect x="1093.5" y="246.5" width="128" height="97" rx="10" fill="none" stroke="#c2410c" stroke-width="1.3" stroke-opacity="0.85"/>
+<text x="1105" y="266" class="sans t-muted" font-size="11.5" font-weight="600" text-anchor="start" xml:space="preserve">核 15</text>
+<text x="1210" y="266" class="mono t-subtle" font-size="10.5" font-weight="500" text-anchor="end" xml:space="preserve">排名 201</text>
+<rect x="1105" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="1129.75" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">30</text>
+<rect x="1160.5" y="276" width="49.5" height="36" rx="7" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="1185.25" y="300" class="mono" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle" xml:space="preserve">31</text>
+<text x="1157.5" y="332" class="sans" fill="#c2410c" font-size="11" font-weight="600" text-anchor="middle" xml:space="preserve">win11</text>
+<rect x="40" y="379" width="14" height="14" rx="4" fill="#0969da" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="62" y="390" class="sans t-muted" font-size="12" font-weight="400" text-anchor="start" xml:space="preserve">reserved = &quot;auto&quot;：宿主机和 win11 的 QEMU 其他线程</text>
+<rect x="402.48" y="379" width="14" height="14" rx="4" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="424.48" y="390" class="sans t-muted" font-size="12" font-weight="400" text-anchor="start" xml:space="preserve">win11 · pin = &quot;exclusive&quot; · 8 核 × 2 线程</text>
+<rect x="687.2" y="379" width="14" height="14" rx="4" fill="#8250df" stroke="none" stroke-width="1" fill-opacity="0.85"/>
+<text x="709.2" y="390" class="sans t-muted" font-size="12" font-weight="400" text-anchor="start" xml:space="preserve">debian-dev · pin = &quot;4-7&quot;</text>
+<rect x="883.38" y="379.5" width="13" height="13" rx="4" fill="#eef1f4" stroke="#d1d9e0" stroke-width="1"/>
+<text x="904.88" y="390" class="sans t-muted" font-size="12" font-weight="400" text-anchor="start" xml:space="preserve">空闲</text>
+<rect x="40" y="424" width="1200" height="110" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="40.5" y="424.5" width="1199" height="109" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="60" y="445" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="452" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">vCPU 0-15 → 宿主机 CPU 2-3、8-15、26-31</text>
+<text x="400" y="452" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">只按整核分配：每对 vCPU 占一个物理核及其超线程兄弟</text>
+<rect x="60" y="469" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="476" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">没有哪个域有 8 个空闲核</text>
+<text x="400" y="476" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">于是按速度从快到慢填充：先用满缓存域 0 的 5 个空闲核（最高排名 231）</text>
+<rect x="60" y="493" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="500" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">再按排名</text>
+<text x="400" y="500" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">其余 3 个取缓存域 1 中排名最高的空闲核：201、196、191</text>
+<rect x="60" y="517" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="524" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">宿主机改动</text>
+<text x="400" y="524" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">isolate_host 与 migrate_irqs 把宿主机进程和中断留在 CPU 0-1、4-7、16-25</text>
+</svg>

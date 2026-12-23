@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 432" width="1280" height="432" role="img" aria-label="The five gates a plan plugin passes: trust, isolation, format, review, provenance">
+<title>The five gates a plan plugin passes: trust, isolation, format, review, provenance</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #f0f6fc; }
+    .t-muted { fill: #9198a1; }
+    .t-subtle { fill: #6e7681; }
+    
+  </style>
+<linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#151b23"/></linearGradient>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#3d444d"/></pattern><marker id="arrow-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#fb923c"/></marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#ff7b72"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#bc8cff"/></marker>
+<marker id="arrow-base" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#9198a1"/></marker>
+</defs>
+<rect x="0" y="0" width="1280" height="432" rx="16" fill="url(#bg-grad)" stroke="none" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="1279" height="431" rx="16" fill="none" stroke="#3d444d" stroke-width="1"/>
+<text x="40" y="48" class="sans t-text" font-size="20" font-weight="700" text-anchor="start" xml:space="preserve">Plan plugins pass five gates</text><text x="40" y="70" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">A plugin only proposes an edited plan; kilnd checks it, then executes and rolls back itself</text>
+<rect x="60" y="114" width="212" height="196" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/><rect x="60" y="112" width="212" height="196" rx="12" fill="#151b23" stroke="none" stroke-width="1"/><rect x="60.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#bc8cff" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="88" cy="142" r="13" fill="#bc8cff"/>
+<text x="88" y="147" class="mono" fill="#0d1117" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">1</text>
+<text x="110" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">Trust</text>
+<text x="110" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">who may be installed</text>
+<text x="78" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">installed by root</text>
+<text x="78" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">no group/other write</text>
+<text x="78" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">no symlinks</text>
+<text x="78" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">valid plugin.toml</text>
+<path d="M275,210 L293,210" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="297" y="114" width="212" height="196" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/><rect x="297" y="112" width="212" height="196" rx="12" fill="#151b23" stroke="none" stroke-width="1"/><rect x="297.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#bc8cff" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="325" cy="142" r="13" fill="#bc8cff"/>
+<text x="325" y="147" class="mono" fill="#0d1117" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">2</text>
+<text x="347" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">Isolation</text>
+<text x="347" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">what it can reach</text>
+<text x="315" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">user kiln-plugin</text>
+<text x="315" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">new network namespace</text>
+<text x="315" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">no_new_privs · empty env</text>
+<text x="315" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">≤ 60 s · stdout ≤ 1 MiB</text>
+<path d="M512,210 L530,210" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="534" y="114" width="212" height="196" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/><rect x="534" y="112" width="212" height="196" rx="12" fill="#151b23" stroke="none" stroke-width="1"/><rect x="534.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#bc8cff" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="562" cy="142" r="13" fill="#bc8cff"/>
+<text x="562" y="147" class="mono" fill="#0d1117" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">3</text>
+<text x="584" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">Format</text>
+<text x="584" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">what it can say</text>
+<text x="552" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">strict JSON schema</text>
+<text x="552" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">unknown fields rejected</text>
+<text x="552" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">plan_version = 2</text>
+<text x="552" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">{plan, warnings}</text>
+<path d="M749,210 L767,210" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="771" y="114" width="212" height="196" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/><rect x="771" y="112" width="212" height="196" rx="12" fill="#151b23" stroke="none" stroke-width="1"/><rect x="771.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#bc8cff" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="799" cy="142" r="13" fill="#bc8cff"/>
+<text x="799" y="147" class="mono" fill="#0d1117" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">4</text>
+<text x="821" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">Review</text>
+<text x="821" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">what it may change</text>
+<text x="789" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">qemu.args · host_changes</text>
+<text x="789" y="221" class="mono t-muted" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">+ file resources in assets/</text>
+<text x="789" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">flag allowlist · locks</text>
+<text x="789" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">no paths: @{id} only</text>
+<path d="M986,210 L1004,210" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="1008" y="114" width="212" height="196" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/><rect x="1008" y="112" width="212" height="196" rx="12" fill="#0d1117" stroke="none" stroke-width="1"/><rect x="1008" y="112" width="212" height="196" rx="12" fill="#fb923c" stroke="none" stroke-width="1" fill-opacity="0.12"/><rect x="1008.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#fb923c" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="1036" cy="142" r="13" fill="#fb923c"/>
+<text x="1036" y="147" class="mono" fill="#0d1117" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">5</text>
+<text x="1058" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">Provenance</text>
+<text x="1058" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">who changed what</text>
+<text x="1026" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">plugin:&lt;name&gt;</text>
+<text x="1026" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">kiln+plugin:&lt;name&gt;</text>
+<text x="1026" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">removals noted</text>
+<text x="1026" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">own source ignored</text>
+<path d="M640,312 L640,338" fill="none" stroke="#ff7b72" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow-red)"/>
+<rect x="60" y="344" width="923" height="34" rx="8" fill="#ff7b72" stroke="none" stroke-width="1" fill-opacity="0.14"/>
+<text x="76" y="366" class="sans" fill="#ff7b72" font-size="12.5" font-weight="500" text-anchor="start" xml:space="preserve">Gates 1–4 reject the plugin&#x27;s whole result: the plan carries an error and the VM does not start</text>
+<path d="M1114,312 L1114,338" fill="none" stroke="#fb923c" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-acc)"/>
+<rect x="1008" y="344" width="212" height="34" rx="8" fill="#fb923c" stroke="none" stroke-width="1" fill-opacity="0.16"/>
+<text x="1114" y="366" class="sans" fill="#fb923c" font-size="12.5" font-weight="600" text-anchor="middle" xml:space="preserve">kilnd executes</text>
+<text x="60" y="406" class="sans t-subtle" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">Gate 5 only records: adopted changes run like Kiln&#x27;s own</text>
+</svg>

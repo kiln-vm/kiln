@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 432" width="1280" height="432" role="img" aria-label="The five gates a plan plugin passes: trust, isolation, format, review, provenance">
+<title>The five gates a plan plugin passes: trust, isolation, format, review, provenance</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #1f2328; }
+    .t-muted { fill: #59636e; }
+    .t-subtle { fill: #818b98; }
+    
+  </style>
+<linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f6f8fa"/></linearGradient>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#d1d9e0"/></pattern><marker id="arrow-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#c2410c"/></marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#cf222e"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#8250df"/></marker>
+<marker id="arrow-base" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#59636e"/></marker>
+</defs>
+<rect x="0" y="0" width="1280" height="432" rx="16" fill="url(#bg-grad)" stroke="none" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="1279" height="431" rx="16" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="40" y="48" class="sans t-text" font-size="20" font-weight="700" text-anchor="start" xml:space="preserve">计划插件要过五道关卡</text><text x="40" y="70" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">插件只提议一份修改后的计划；检查、执行和回滚都由 kilnd 负责</text>
+<rect x="60" y="114" width="212" height="196" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="60" y="112" width="212" height="196" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="60.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#8250df" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="88" cy="142" r="13" fill="#8250df"/>
+<text x="88" y="147" class="mono" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">1</text>
+<text x="110" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">可信</text>
+<text x="110" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">谁能放进来</text>
+<text x="78" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">由 root 安装</text>
+<text x="78" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">组和其他用户不可写</text>
+<text x="78" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">没有符号链接</text>
+<text x="78" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">plugin.toml 有效</text>
+<path d="M275,210 L293,210" fill="none" stroke="#59636e" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="297" y="114" width="212" height="196" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="297" y="112" width="212" height="196" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="297.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#8250df" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="325" cy="142" r="13" fill="#8250df"/>
+<text x="325" y="147" class="mono" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">2</text>
+<text x="347" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">隔离</text>
+<text x="347" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">能碰到什么</text>
+<text x="315" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">用户 kiln-plugin</text>
+<text x="315" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">新的网络命名空间</text>
+<text x="315" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">no_new_privs · 空环境</text>
+<text x="315" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">≤ 60 秒 · stdout ≤ 1 MiB</text>
+<path d="M512,210 L530,210" fill="none" stroke="#59636e" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="534" y="114" width="212" height="196" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="534" y="112" width="212" height="196" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="534.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#8250df" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="562" cy="142" r="13" fill="#8250df"/>
+<text x="562" y="147" class="mono" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">3</text>
+<text x="584" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">格式</text>
+<text x="584" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">能说什么</text>
+<text x="552" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">严格的 JSON Schema</text>
+<text x="552" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">拒绝未知字段</text>
+<text x="552" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">plan_version = 2</text>
+<text x="552" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">{plan, warnings}</text>
+<path d="M749,210 L767,210" fill="none" stroke="#59636e" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="771" y="114" width="212" height="196" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="771" y="112" width="212" height="196" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="771.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#8250df" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="799" cy="142" r="13" fill="#8250df"/>
+<text x="799" y="147" class="mono" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">4</text>
+<text x="821" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">审核</text>
+<text x="821" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">能改什么</text>
+<text x="789" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">qemu.args · host_changes</text>
+<text x="789" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">+ assets/ 里的 file 资源</text>
+<text x="789" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">选项白名单 · 锁定项</text>
+<text x="789" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">不写路径：只用 @{id}</text>
+<path d="M986,210 L1004,210" fill="none" stroke="#59636e" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
+<rect x="1008" y="114" width="212" height="196" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="1008" y="112" width="212" height="196" rx="12" fill="#ffffff" stroke="none" stroke-width="1"/><rect x="1008" y="112" width="212" height="196" rx="12" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.08"/><rect x="1008.5" y="112.5" width="211" height="195" rx="12" fill="none" stroke="#c2410c" stroke-width="1.2" stroke-opacity="0.85"/>
+<circle cx="1036" cy="142" r="13" fill="#c2410c"/>
+<text x="1036" y="147" class="mono" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle" xml:space="preserve">5</text>
+<text x="1058" y="142" class="sans t-text" font-size="15" font-weight="700" text-anchor="start" xml:space="preserve">来源</text>
+<text x="1058" y="159" class="sans t-subtle" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">改了要记名</text>
+<text x="1026" y="196" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">plugin:&lt;name&gt;</text>
+<text x="1026" y="221" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">kiln+plugin:&lt;name&gt;</text>
+<text x="1026" y="246" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">删除记为提示</text>
+<text x="1026" y="271" class="mono t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">自填的 source 无效</text>
+<path d="M640,312 L640,338" fill="none" stroke="#cf222e" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow-red)"/>
+<rect x="60" y="344" width="923" height="34" rx="8" fill="#cf222e" stroke="none" stroke-width="1" fill-opacity="0.07"/>
+<text x="76" y="366" class="sans" fill="#cf222e" font-size="12.5" font-weight="500" text-anchor="start" xml:space="preserve">第 1–4 关不通过：整份插件结果被拒绝，计划带上错误，虚拟机不能启动</text>
+<path d="M1114,312 L1114,338" fill="none" stroke="#c2410c" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-acc)"/>
+<rect x="1008" y="344" width="212" height="34" rx="8" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.09"/>
+<text x="1114" y="366" class="sans" fill="#c2410c" font-size="12.5" font-weight="600" text-anchor="middle" xml:space="preserve">由 kilnd 执行</text>
+<text x="60" y="406" class="sans t-subtle" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">第 5 关只记名：采纳的改动和 Kiln 自己生成的一样执行</text>
+</svg>

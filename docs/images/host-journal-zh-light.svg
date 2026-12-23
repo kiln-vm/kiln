@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 516" width="1280" height="516" role="img" aria-label="Host changes are journaled before they are applied and undone in reverse order">
+<title>Host changes are journaled before they are applied and undone in reverse order</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #1f2328; }
+    .t-muted { fill: #59636e; }
+    .t-subtle { fill: #818b98; }
+    
+  </style>
+<linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f6f8fa"/></linearGradient>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#d1d9e0"/></pattern><marker id="arrow-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#c2410c"/></marker>
+<marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#1a7f37"/></marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#cf222e"/></marker>
+<marker id="arrow-base" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#59636e"/></marker>
+</defs>
+<rect x="0" y="0" width="1280" height="516" rx="16" fill="url(#bg-grad)" stroke="none" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="1279" height="515" rx="16" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="40" y="48" class="sans t-text" font-size="20" font-weight="700" text-anchor="start" xml:space="preserve">宿主机改动与回滚日志</text><text x="40" y="70" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">每项改动先写进回滚日志再执行，还原时严格逆序</text>
+<rect x="40" y="92" width="440" height="300" rx="14" fill="#f6f8fa" stroke="none" stroke-width="1" fill-opacity="0.45"/><rect x="40.5" y="92.5" width="439" height="299" rx="14" fill="none" stroke="#1a7f37" stroke-width="1" stroke-dasharray="5 4" stroke-opacity="0.9"/><text x="56" y="114" class="sans t-subtle" font-size="11" font-weight="700" text-anchor="start" xml:space="preserve" letter-spacing="1.2">虚拟机启动 · 按计划顺序</text>
+<rect x="56" y="132" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="56.5" y="132.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="74" y="157" class="mono" fill="#1a7f37" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">1</text>
+<text x="96" y="157" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">vfio_bind</text>
+<text x="218" y="157" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">PCI 功能 → vfio-pci（driver_override）</text>
+<rect x="56" y="182" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="56.5" y="182.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="74" y="207" class="mono" fill="#1a7f37" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">2</text>
+<text x="96" y="207" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">isolate_host</text>
+<text x="218" y="207" class="sans t-muted" font-size="10" font-weight="400" text-anchor="start" xml:space="preserve">init.scope · system.slice · user.slice 的 AllowedCPUs</text>
+<rect x="56" y="232" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="56.5" y="232.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="74" y="257" class="mono" fill="#1a7f37" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">3</text>
+<text x="96" y="257" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">irq_affinity</text>
+<text x="218" y="257" class="sans t-muted" font-size="11" font-weight="400" text-anchor="start" xml:space="preserve">宿主机中断移出虚拟机的核（VFIO 中断不动）</text>
+<rect x="56" y="282" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="56.5" y="282.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="74" y="307" class="mono" fill="#1a7f37" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">4</text>
+<text x="96" y="307" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">cpu_governor</text>
+<text x="218" y="307" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">vCPU 所在核切到 performance</text>
+<rect x="56" y="332" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="56.5" y="332.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="74" y="357" class="mono" fill="#1a7f37" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">5</text>
+<text x="96" y="357" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">kvm_param</text>
+<text x="218" y="357" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">KVM 模块参数，如 halt_poll_ns</text>
+<rect x="800" y="92" width="440" height="300" rx="14" fill="#f6f8fa" stroke="none" stroke-width="1" fill-opacity="0.45"/><rect x="800.5" y="92.5" width="439" height="299" rx="14" fill="none" stroke="#cf222e" stroke-width="1" stroke-dasharray="5 4" stroke-opacity="0.9"/><text x="816" y="114" class="sans t-subtle" font-size="11" font-weight="700" text-anchor="start" xml:space="preserve" letter-spacing="1.2">停止 · 启动失败 · 逆序还原</text>
+<rect x="816" y="132" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="816.5" y="132.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="834" y="157" class="mono" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">5</text>
+<text x="856" y="157" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">kvm_param</text>
+<text x="978" y="157" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">恢复记录的原值</text>
+<rect x="816" y="182" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="816.5" y="182.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="834" y="207" class="mono" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">4</text>
+<text x="856" y="207" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">cpu_governor</text>
+<text x="978" y="207" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">恢复记录的原值</text>
+<rect x="816" y="232" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="816.5" y="232.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="834" y="257" class="mono" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">3</text>
+<text x="856" y="257" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">irq_affinity</text>
+<text x="978" y="257" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">恢复记录的原值</text>
+<rect x="816" y="282" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="816.5" y="282.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="834" y="307" class="mono" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">2</text>
+<text x="856" y="307" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">isolate_host</text>
+<text x="978" y="307" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">恢复记录的原值</text>
+<rect x="816" y="332" width="408" height="40" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="816.5" y="332.5" width="407" height="39" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<text x="834" y="357" class="mono" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start" xml:space="preserve">1</text>
+<text x="856" y="357" class="mono t-text" font-size="13" font-weight="600" text-anchor="start" xml:space="preserve">vfio_bind</text>
+<text x="978" y="357" class="sans t-muted" font-size="11.5" font-weight="400" text-anchor="start" xml:space="preserve">恢复记录的原值</text>
+<rect x="540" y="152" width="200" height="184" rx="12" fill="#1f2328" stroke="none" stroke-width="1" fill-opacity="0.06"/><rect x="540" y="150" width="200" height="184" rx="12" fill="#ffffff" stroke="none" stroke-width="1"/><rect x="540" y="150" width="200" height="184" rx="12" fill="#c2410c" stroke="none" stroke-width="1" fill-opacity="0.08"/><rect x="540.5" y="150.5" width="199" height="183" rx="12" fill="none" stroke="#c2410c" stroke-width="1.2" stroke-opacity="0.85"/>
+<path d="M554,150 h172" stroke="#c2410c" stroke-width="3" stroke-linecap="round"/>
+<text x="640" y="180" class="sans t-text" font-size="14" font-weight="700" text-anchor="middle" xml:space="preserve">回滚日志</text>
+<text x="640" y="208" class="mono t-muted" font-size="11" font-weight="400" text-anchor="middle" xml:space="preserve">journal/&lt;vm-id&gt;.json</text>
+<text x="640" y="230" class="mono t-muted" font-size="11" font-weight="400" text-anchor="middle" xml:space="preserve">权限 0600 · 落盘</text>
+<text x="640" y="252" class="mono t-muted" font-size="11" font-weight="400" text-anchor="middle" xml:space="preserve">逐项记录原值</text>
+<text x="640" y="274" class="mono t-muted" font-size="11" font-weight="400" text-anchor="middle" xml:space="preserve">带开机 boot_id</text>
+<path d="M484,224 L534,224" fill="none" stroke="#1a7f37" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<path d="M744,224 L794,224" fill="none" stroke="#cf222e" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-red)"/>
+<rect x="40" y="414" width="1200" height="78" rx="12" fill="#f6f8fa" stroke="none" stroke-width="1"/><rect x="40.5" y="414.5" width="1199" height="77" rx="12" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="60" y="433" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="440" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">只还原 Kiln 设的值</text>
+<text x="372" y="440" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">期间被别的程序改过的值保留，并给出警告</text>
+<rect x="60" y="457" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="464" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">共用改动合并</text>
+<text x="372" y="464" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">_isolate · _irqs · _governor · _kvm-&lt;参数&gt; 保留到最后一台需要它们的虚拟机停止</text>
+<rect x="60" y="481" width="6" height="6" rx="3" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="76" y="488" class="sans t-text" font-size="12.5" font-weight="600" text-anchor="start" xml:space="preserve">kilnd 重启</text>
+<text x="372" y="488" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">仍在运行的虚拟机保留改动，其余日志全部还原；上一次开机留下的日志作废</text>
+</svg>

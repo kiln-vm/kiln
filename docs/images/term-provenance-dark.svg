@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 872 573" width="872" height="573" role="img" aria-label="Terminal: plan arguments with IDs and provenance kiln, plugin and once">
+<title>Terminal: plan arguments with IDs and provenance kiln, plugin and once</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #f0f6fc; }
+    .t-muted { fill: #9198a1; }
+    .t-subtle { fill: #6e7681; }
+    
+  </style>
+
+</defs>
+<rect x="0" y="2" width="872" height="573" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/>
+<rect x="0" y="0" width="872" height="573" rx="12" fill="#0b0f14" stroke="none" stroke-width="1"/>
+<path d="M0,12 a12,12 0 0 1 12,-12 h848 a12,12 0 0 1 12,12 v26 h-872 z" fill="#151b23"/>
+<path d="M0,38 h872" stroke="#3d444d" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="871" height="572" rx="12" fill="none" stroke="#3d444d" stroke-width="1"/>
+<circle cx="20" cy="19" r="6" fill="#ff5f57"/>
+<circle cx="40" cy="19" r="6" fill="#febc2e"/>
+<circle cx="60" cy="19" r="6" fill="#28c840"/>
+<text x="436" y="23.5" class="mono t-muted" font-size="12.5" font-weight="500" text-anchor="middle" xml:space="preserve">every argument has an ID and a source</text>
+<text x="20" y="69.5" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#3fb950">$</tspan><tspan fill="#e6edf3"> kiln plan win11 --json | jq -r &#x27;.qemu.args[] | &quot;\(.id)  \(.flag)  \(.source)&quot;&#x27; | column -t</tspan></text>
+<text x="20" y="90.425" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">name                                      </tspan><tspan fill="#e6edf3">-name            </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="111.35" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">S                                         </tspan><tspan fill="#e6edf3">-S               </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="132.275" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">nodefaults                                </tspan><tspan fill="#e6edf3">-nodefaults      </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="153.2" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="174.125" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">qmp                                       </tspan><tspan fill="#e6edf3">-qmp             </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="195.05" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">sandbox                                   </tspan><tspan fill="#e6edf3">-sandbox         </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="215.975" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">uuid                                      </tspan><tspan fill="#e6edf3">-uuid            </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="236.9" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">hardware-profile:smbios-type0             </tspan><tspan fill="#e6edf3">-smbios          </tspan><tspan fill="#bc8cff">plugin:hardware-profile</tspan></text>
+<text x="20" y="257.825" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">smbios-type1                              </tspan><tspan fill="#e6edf3">-smbios          </tspan><tspan fill="#f0883e">kiln+plugin:hardware-profile</tspan></text>
+<text x="20" y="278.75" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="299.675" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">rtc                                       </tspan><tspan fill="#e6edf3">-rtc             </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="320.6" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="341.525" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">cpu                                       </tspan><tspan fill="#e6edf3">-cpu             </tspan><tspan fill="#f0883e">kiln+plugin:hardware-profile</tspan></text>
+<text x="20" y="362.45" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">smp                                       </tspan><tspan fill="#e6edf3">-smp             </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="383.375" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">m                                         </tspan><tspan fill="#e6edf3">-m               </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="404.3" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="425.225" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">net0                                      </tspan><tspan fill="#e6edf3">-device          </tspan><tspan fill="#f0883e">kiln+plugin:hardware-profile</tspan></text>
+<text x="20" y="446.15" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="467.075" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">vnc                                       </tspan><tspan fill="#e6edf3">-vnc             </tspan><tspan fill="#7d8590">kiln</tspan></text>
+<text x="20" y="488" class="mono" font-size="13.5" xml:space="preserve"></text>
+<text x="20" y="508.925" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#3fb950">$</tspan><tspan fill="#e6edf3"> kiln plan debian-dev --edit &#x27;{ id = &quot;cpu&quot;, unset = [&quot;invtsc&quot;] }&#x27; --json \</tspan></text>
+<text x="20" y="529.85" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">    | jq -r &#x27;.qemu.args[] | select(.source != &quot;kiln&quot;) | &quot;\(.id)  \(.flag)  \(.source)&quot;&#x27; | column -t</tspan></text>
+<text x="20" y="550.775" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#39c5cf">cpu</tspan><tspan fill="#e6edf3">  -cpu  </tspan><tspan fill="#f0883e">kiln+once</tspan></text>
+</svg>

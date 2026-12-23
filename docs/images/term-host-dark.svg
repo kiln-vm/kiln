@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1070 615" width="1070" height="615" role="img" aria-label="Terminal: kiln host topology and kiln host advice suggestions">
+<title>Terminal: kiln host topology and kiln host advice suggestions</title>
+<defs>
+  <style>
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace; }
+    .t-text { fill: #f0f6fc; }
+    .t-muted { fill: #9198a1; }
+    .t-subtle { fill: #6e7681; }
+    
+  </style>
+
+</defs>
+<rect x="0" y="2" width="1070" height="615" rx="12" fill="#000000" stroke="none" stroke-width="1" fill-opacity="0.35"/>
+<rect x="0" y="0" width="1070" height="615" rx="12" fill="#0b0f14" stroke="none" stroke-width="1"/>
+<path d="M0,12 a12,12 0 0 1 12,-12 h1046 a12,12 0 0 1 12,12 v26 h-1070 z" fill="#151b23"/>
+<path d="M0,38 h1070" stroke="#3d444d" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="1069" height="614" rx="12" fill="none" stroke="#3d444d" stroke-width="1"/>
+<circle cx="20" cy="19" r="6" fill="#ff5f57"/>
+<circle cx="40" cy="19" r="6" fill="#febc2e"/>
+<circle cx="60" cy="19" r="6" fill="#28c840"/>
+<text x="535" y="23.5" class="mono t-muted" font-size="12.5" font-weight="500" text-anchor="middle" xml:space="preserve">kiln host — what the daemon probed</text>
+<text x="20" y="69.5" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#3fb950">$</tspan><tspan fill="#e6edf3"> kiln host</tspan></text>
+<text x="20" y="90.425" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">cpu</tspan><tspan fill="#e6edf3">       AMD Ryzen 9 7945HX with Radeon Graphics (Amd), 32 CPUs online: 0-31</tspan></text>
+<text x="20" y="111.35" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  L3      CPUs 0-15, best rank 236</tspan></text>
+<text x="20" y="132.275" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  L3      CPUs 16-31, best rank 201</tspan></text>
+<text x="20" y="153.2" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  cpufreq amd-pstate-epp</tspan></text>
+<text x="20" y="174.125" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">memory</tspan><tspan fill="#e6edf3">    15148 MiB, 2M huge pages 0/0 free</tspan></text>
+<text x="20" y="195.05" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">kvm</tspan><tspan fill="#e6edf3">       available, kvm_amd, halt_poll_ns 200000</tspan></text>
+<text x="20" y="215.975" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">iommu</tspan><tspan fill="#e6edf3">     24 groups</tspan></text>
+<text x="20" y="236.9" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">kernel</tspan><tspan fill="#e6edf3">    7.3.8-1-cachyos-deckify</tspan></text>
+<text x="20" y="257.825" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">pci</tspan></text>
+<text x="20" y="278.75" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="299.675" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  0000:01:00.0  10de:28e0  display    </tspan><tspan fill="#39c5cf">group 13</tspan><tspan fill="#e6edf3">   (no driver)</tspan></text>
+<text x="20" y="320.6" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  0000:01:00.1  10de:22be  multimedia </tspan><tspan fill="#39c5cf">group 13</tspan><tspan fill="#e6edf3">   snd_hda_intel</tspan></text>
+<text x="20" y="341.525" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  0000:02:00.0  1c5c:1959  storage    </tspan><tspan fill="#39c5cf">group 14</tspan><tspan fill="#e6edf3">   nvme</tspan></text>
+<text x="20" y="362.45" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="383.375" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  0000:05:00.0  1002:164e  display    </tspan><tspan fill="#39c5cf">group 17</tspan><tspan fill="#e6edf3">   amdgpu  </tspan><tspan fill="#d29922">[boot display]</tspan></text>
+<text x="20" y="404.3" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="425.225" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#e6edf3">firmware</tspan></text>
+<text x="20" y="446.15" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  /etc/qemu/OVMF_CODE.secboot.4m.fd  [acpi-s3, acpi-s4, amd-sev, enrolled-keys, requires-smm, secure-boot, verbose-dynamic]</tspan></text>
+<text x="20" y="467.075" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  /usr/share/edk2/x64/OVMF_CODE.4m.fd  [acpi-s3, acpi-s4, amd-sev, verbose-dynamic]</tspan></text>
+<text x="20" y="488" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="508.925" class="mono" font-size="13.5" xml:space="preserve"></text>
+<text x="20" y="529.85" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#3fb950">$</tspan><tspan fill="#e6edf3"> kiln host advice</tspan></text>
+<text x="20" y="550.775" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#7d8590">…</tspan></text>
+<text x="20" y="571.7" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">suggested kernel command-line options (add them in the boot loader, then reboot):</tspan></text>
+<text x="20" y="592.625" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950">iommu=pt nohz_full=2-15,18-31 rcu_nocbs=2-15,18-31</tspan></text>
+</svg>
