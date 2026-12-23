@@ -74,6 +74,15 @@ CPU 由宿主机统一分配，配置按领域写进 TOML。自动值应能解�
 | `disk` / `network` | `cache`、`aio`、`iothread`、`queues`、`discard`、vhost 线程位置 |
 | VFIO | 设备中断放到哪些核、显卡 ROM 和 Resizable BAR |
 
+### 5.1 存储与磁盘镜像优化计划
+
+针对当前虚拟磁盘随机 I/O 成为主要性能短板的问题，按场景分档推进存储与镜像优化：
+
+- **运行时 I/O 引擎**：优先采用 `aio = "io_uring"` + `cache = "none"`（`O_DIRECT`）；Windows 客户机保持 `bus = "nvme"` 以维持硬件一致性。
+- **单层优化 `qcow2`（保留快照、推荐）**：规划在 `kiln disk create` 及镜像维护流程中支持 `extended_l2=on` 与 `preallocation=metadata`，并将 `overlay + backing` 双层叠加链合并为单层独立 `qcow2`，减少跨层查表与 64 KiB 写放大。
+- **单层 `raw` / 独立裸分区（极限纯软件性能）**：无需 `kiln vm snapshot` 内部快照时，支持转换/创建单层 `.raw` 镜像或直接绑定宿主机独立裸分区块设备（`format = "raw"`），绕过 `qcow2` 元数据与宿主机文件系统开销。
+- **物理 NVMe 整盘直通（硬件级满血）**：宿主机加装独立第二块 M.2 NVMe SSD 时，直接经 `[[pci]]` 透传控制器。
+
 ## 6. 暂缓事项
 
 - 主板串口、并口与 PCIe 串口卡直通。USB 转串口可按 [USB 设备](CONFIG.md#usb-设备) 映射。
