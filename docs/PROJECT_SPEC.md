@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [架构](ARCHITECTURE.md) · [配置](CONFIG.md) · [插件](PLUGINS.md) · [验收与遗留项](ROADMAP.md#3-验收与遗留项)
 
-本页说明 v0.9.2 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
+本页说明 v0.9.3 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
 
 [守护进程](#4-kilnd) · [失联与重连](#接管与失联) · [网关](#5-kiln-gateway) · [命令行](#6-kiln命令行) · [API](#7-api) · [配置与计划](#8-配置与计划) · [文件位置](#9-文件与路径) · [验证](#10-验证)
 
@@ -439,7 +439,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `packaging/systemd/kilnd.socket` / `kilnd.service` | 系统单元，由 socket 激活，启用 `kilnd.service` 后开机即启动（开机自启要它，在 `network-online.target` 之后）；`Restart=on-failure`；`KillMode=process`、`TimeoutStopSec=10min`；建 `/etc/kiln`（`ConfigurationDirectory`）、`/var/lib/kiln`（0711）、`/var/log/kiln`（0700）；带 systemd 沙箱（§4） |
 | `packaging/systemd/kiln-gateway.service` | 用户单元 |
 | `packaging/sysusers.d/kiln.conf` | 创建 `kiln` 组、插件专用用户 `kiln-plugin`、QEMU 专用用户 `kiln-qemu`（加入 `kvm` 组） |
-| `packaging/arch/PKGBUILD` | Arch Linux 包：从发布标签取源码，先构建网页（`npm ci --ignore-scripts`，关掉 Carbon 的遥测）再构建三个程序，`check()` 跑全部测试；装 `kilnd`、`kiln`、`kiln-gateway`、系统和用户单元、sysusers 文件、空的插件目录 `/usr/lib/kiln/plugins` 和文档。依赖 `qemu-system-x86`、`qemu-img`、`swtpm`、`iproute2`、`kmod`、`systemd`，可选 `edk2-ovmf`。许可证未定，暂写 `LicenseRef-Unknown` |
+| `packaging/arch/PKGBUILD` | Arch Linux 包：从发布标签取源码，先构建网页（`npm ci --ignore-scripts`，关掉 Carbon 的遥测）再构建三个程序，`check()` 跑全部测试；装 `kilnd`、`kiln`、`kiln-gateway`、系统和用户单元、sysusers 文件、空的插件目录 `/usr/lib/kiln/plugins` 和文档。依赖 `qemu-system-x86`、`qemu-img`、`swtpm`、`iproute2`、`kmod`、`systemd`，可选 `edk2-ovmf`。采用 `Apache-2.0` 许可证 |
 
 ## 10. 验证
 

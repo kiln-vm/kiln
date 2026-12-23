@@ -76,12 +76,14 @@ CPU 由宿主机统一分配，配置按领域写进 TOML。自动值应能解�
 
 ### 5.1 存储与磁盘镜像优化计划
 
-针对当前虚拟磁盘随机 I/O 成为主要性能短板的问题，按场景分档推进存储与镜像优化：
-
-- **运行时 I/O 引擎**：优先采用 `aio = "io_uring"` + `cache = "none"`（`O_DIRECT`）；Windows 客户机保持 `bus = "nvme"` 以维持硬件一致性。
-- **单层优化 `qcow2`（保留快照、推荐）**：规划在 `kiln disk create` 及镜像维护流程中支持 `extended_l2=on` 与 `preallocation=metadata`，并将 `overlay + backing` 双层叠加链合并为单层独立 `qcow2`，减少跨层查表与 64 KiB 写放大。
-- **单层 `raw` / 独立裸分区（极限纯软件性能）**：无需 `kiln vm snapshot` 内部快照时，支持转换/创建单层 `.raw` 镜像或直接绑定宿主机独立裸分区块设备（`format = "raw"`），绕过 `qcow2` 元数据与宿主机文件系统开销。
-- **物理 NVMe 整盘直通（硬件级满血）**：宿主机加装独立第二块 M.2 NVMe SSD 时，直接经 `[[pci]]` 透传控制器。
+- **当前现状**：
+  - **已具备能力**：`kiln` 已原生支持 `aio = "io_uring"`（默认）/`native`、`cache = "none"`（`O_DIRECT`）、`bus = "nvme"`、`discard` 以及直接绑定宿主机裸分区块设备（`format = "raw"`）。
+  - **当前瓶颈**：`kiln disk create` 目前仅按默认参数创建 `qcow2`，尚未支持指定 `extended_l2=on` / `preallocation=metadata` / `raw` 创建，也未提供将双层 `overlay + backing` 合并为单层镜像的运维命令。在“双层 `qcow2` 叠加链 + 模拟 NVMe（无独立 IOThread）”配置下，磁盘顺序读写约达物理盘 60%–78%、4K 随机 I/O 约 35%–55%（对比直通 GPU 97%–99%、同核 CPU 90%–95%），是整机最主要的性能短板。
+- **规划推进方向（按场景分档）**：
+  1. **运行时 I/O 引擎**：默认推荐 `aio = "io_uring"` + `cache = "none"`；Windows 客户机继续保持 `bus = "nvme"` 以维持硬件一致性。
+  2. **单层优化 `qcow2`（保留快照、推荐）**：在 `kiln disk create` 与镜像运维命令中支持 `extended_l2=on`、`preallocation=metadata` 及双层叠加盘单层合并，降低跨层查表与 64 KiB 写放大。
+  3. **单层 `raw` / 独立裸分区（极限纯软件性能）**：无需 `kiln vm snapshot` 内部快照时，支持创建或转换单层 `.raw` 镜像，或直接绑定宿主机独立裸分区块设备（`format = "raw"`）绕过 `qcow2` 元数据与文件系统开销。
+  4. **物理 NVMe 整盘直通（硬件级满血）**：宿主机具备独立第二块 M.2 NVMe SSD 时，直接通过 `[[pci]]` 透传控制器。
 
 ## 6. 暂缓事项
 
