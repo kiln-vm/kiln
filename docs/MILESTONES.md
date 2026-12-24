@@ -27,7 +27,7 @@
 - **示例与测试**：示例插件 `plugins/asset-tag`，以及 Rust、Go、shell + jq 的最小插件 `plugins/examples/`，都随 CI 测试。
 - **开发规范**：`docs/PLUGINS.md` 写成完整的插件开发规范，包括真实的输入输出示例、操作配方、开发流程、约定和常见错误。
 - **协议 schema**：由代码生成。
-- **真实 QEMU 验证**：生成的参数在 QEMU 11.1.4 和 qemu-next 上能正常启动到暂停状态。含 PCI 直通的计划后来在 M3 验收。
+- **真实 QEMU 验证**：生成的参数在 QEMU 11.1.4 上能正常启动到暂停状态。含 PCI 直通的计划后来在 M3 验收。
 
 ## M2 生命周期
 
@@ -130,7 +130,7 @@
 
 - **M1 手工验证**（CachyOS，Rust 1.100）：
   - 以普通用户运行 kilnd，`kiln vm apply` 保存 Win11 配置（自动加种子），`kiln plan win11` 输出的计划与快照一致；
-  - 两份临时配置（Windows：UEFI + 安全启动 + TPM + Hyper-V + NVMe + 光驱 + 绑核；Linux：BIOS + virtio）生成的完整参数交给 QEMU 11.1.4 和 qemu-next 启动，均无报错和警告，停在暂停状态；通过 QMP 能查到 vCPU 线程 ID、各 PCIe 端口和 TPM。
+  - 两份临时配置（Windows：UEFI + 安全启动 + TPM + Hyper-V + NVMe + 光驱 + 绑核；Linux：BIOS + virtio）生成的完整参数交给 QEMU 11.1.4 启动，均无报错和警告，停在暂停状态；通过 QMP 能查到 vCPU 线程 ID、各 PCIe 端口和 TPM。
 - **M0 手工验证**（CachyOS，Rust 1.100）：
   - 用 `systemd-socket-activate` 启动 kilnd，命令行能连通；
   - 网关真实进程下的登录链接、401 / 403、Cookie 与 Bearer 访问、安全响应头，都和预期一致。
