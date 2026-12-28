@@ -504,28 +504,6 @@ impl StartOptions {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn enums_use_snake_case_on_the_wire() {
-        let peer = Peer {
-            uid: 1000,
-            gid: 1000,
-            pid: Some(42),
-            authorized_by: AuthReason::DaemonUser,
-        };
-        let json = serde_json::to_value(&peer).unwrap();
-        assert_eq!(json["authorized_by"], "daemon_user");
-        let health = serde_json::to_value(Health {
-            status: HealthStatus::Ok,
-        })
-        .unwrap();
-        assert_eq!(health, serde_json::json!({"status": "ok"}));
-    }
-}
-
 /// What the sampler measured over one interval (`GET /v1/stats`, and the
 /// `stats` events of `GET /v1/events`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -836,4 +814,26 @@ pub struct IrqCount {
 pub struct SkippedCpu {
     pub cpu: u32,
     pub reason: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enums_use_snake_case_on_the_wire() {
+        let peer = Peer {
+            uid: 1000,
+            gid: 1000,
+            pid: Some(42),
+            authorized_by: AuthReason::DaemonUser,
+        };
+        let json = serde_json::to_value(&peer).unwrap();
+        assert_eq!(json["authorized_by"], "daemon_user");
+        let health = serde_json::to_value(Health {
+            status: HealthStatus::Ok,
+        })
+        .unwrap();
+        assert_eq!(health, serde_json::json!({"status": "ok"}));
+    }
 }
