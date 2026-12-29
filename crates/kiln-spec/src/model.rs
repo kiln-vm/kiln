@@ -756,9 +756,17 @@ pub struct QemuOptions {
 ///   to set, added when missing) and `unset` (options to drop).
 /// - Remove: `id` and `remove = true`.
 /// - Add: `flag`, optionally `value` and `id` (default `user:<n>`).
+///
+/// With `with`, the entry belongs to that argument set and applies only to
+/// starts that ask for it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArgEdit {
+    /// The argument set this entry belongs to: it applies only when the VM
+    /// is started with it (`kiln vm start <name> --with <set>`). Several
+    /// entries may share a set. Without it the entry always applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Adds a new argument with this flag, e.g. `-device`.

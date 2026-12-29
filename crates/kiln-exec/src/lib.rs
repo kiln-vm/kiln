@@ -50,6 +50,8 @@ pub enum ExecError {
     },
     #[error("{0}")]
     Unsupported(String),
+    #[error("服务 {unit} 没能启动：{error}")]
+    Service { unit: String, error: String },
     /// Fault injection: applying stopped before write number `n`, as if
     /// kilnd had been killed there. Nothing was undone.
     #[error("故障注入：在第 {0} 次写入前中止")]
@@ -124,7 +126,7 @@ impl Host {
         }
     }
 
-    /// systemd, for changes to units (`isolate_host`).
+    /// systemd, for changes to units (`isolate_host`) and services.
     pub fn with_units(mut self, units: impl Units + 'static) -> Host {
         self.units = Some(Box::new(units));
         self
@@ -140,6 +142,14 @@ impl Host {
         self.units
             .as_deref()
             .ok_or_else(|| "没有连上 systemd，不能修改 systemd 单元".to_string())
+    }
+
+    /// Starts a service and waits until it is on; counted as a write.
+    fn start_service(&self, unit: &str) -> Result<(), WriteError> {
+        self.fault()?;
+        self.units()
+            .and_then(|u| u.start(unit))
+            .map_err(|e| WriteError::Io(std::io::Error::other(e)))
     }
 
     /// Sets a unit's `AllowedCPUs`; counted as a write.
@@ -498,6 +508,17 @@ fn undo(host: &Host, mut journal: Journal) -> Undone {
                     }
                 }
             }
+            Step::Service { change, unit } => {
+                if let Err(e) = host.units().and_then(|u| u.stop(unit)) {
+                    warnings.push(format!("{change}：服务 {unit} 没能正常停止：{e}"));
+                    // Off all the same (its stop commands failed): there is
+                    // nothing left to undo.
+                    let on = host.units().and_then(|u| u.is_on(unit));
+                    if on.unwrap_or(true) {
+                        left.push(step.clone());
+                    }
+                }
+            }
             Step::Module { change, name, also } => {
                 let dir = format!("/sys/bus/pci/drivers/{name}");
                 let in_use = host.list(&dir).iter().any(|n| pci_address(n));
@@ -680,7 +701,8 @@ impl Run<'_> {
                 }
             }
             HostChange::IrqAffinity { cpus } => self.irqs(id, cpus, vfio)?,
-            HostChange::VfioBind { address, .. } => self.vfio(id, address)?,
+            HostChange::VfioBind { address, force, .. } => self.vfio(id, address, *force)?,
+            HostChange::Service { unit } => self.service(id, unit)?,
             HostChange::IsolateHost {
                 allowed_cpus,
                 units,
@@ -740,8 +762,41 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Moves a PCI function to vfio-pci.
-    fn vfio(&mut self, id: &str, address: &str) -> Result<(), ExecError> {
+    /// Has a service on. One that is on already is someone else's: it is
+    /// left on now and when undoing.
+    fn service(&mut self, id: &str, unit: &str) -> Result<(), ExecError> {
+        if !kiln_spec::valid_service(unit) {
+            return Err(ExecError::Invalid(format!(
+                "{id}：服务名「{unit}」不合法，应为 kiln-<名称>.service"
+            )));
+        }
+        let failed = |error: String| ExecError::Service {
+            unit: unit.to_string(),
+            error,
+        };
+        let on = self.host.units().and_then(|u| u.is_on(unit));
+        if on.map_err(failed)? {
+            self.notes
+                .push(format!("服务 {unit} 本来就开着，停虚拟机时也不关"));
+            return Ok(());
+        }
+        self.journal.file.steps.push(Step::Service {
+            change: id.to_string(),
+            unit: unit.to_string(),
+        });
+        self.journal.save()?;
+        match self.host.start_service(unit) {
+            Ok(()) => {}
+            Err(WriteError::Crash(n)) => return Err(ExecError::Crashed(n)),
+            Err(WriteError::Io(e)) => return Err(failed(e.to_string())),
+        }
+        self.notes.push(format!("服务 {unit} 已启动"));
+        Ok(())
+    }
+
+    /// Moves a PCI function to vfio-pci; with `force` also one the host
+    /// shows a screen, holds mounts or reaches the network with.
+    fn vfio(&mut self, id: &str, address: &str, force: bool) -> Result<(), ExecError> {
         if !pci_address(address) {
             return Err(ExecError::Invalid(format!(
                 "{id}：PCI 地址「{address}」不合法"
@@ -756,6 +811,15 @@ impl Run<'_> {
         let driver = self.host.driver_of(address);
         if driver.as_deref() == Some("vfio-pci") {
             return Ok(());
+        }
+        // The plan looked too, but before the services were started.
+        let uses = kiln_hostinfo::host_use(&self.host.root, address);
+        if !force && !uses.is_empty() {
+            let uses: Vec<String> = uses.iter().map(ToString::to_string).collect();
+            return Err(ExecError::Invalid(format!(
+                "{id}：{address} 宿主机还在用（{}），不能直通",
+                uses.join("；")
+            )));
         }
         self.check_users(id, address, driver.as_deref())?;
         let io = |path: &str, e: std::io::Error| ExecError::Io {

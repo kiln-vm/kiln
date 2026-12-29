@@ -3,6 +3,8 @@ import type { HostChange } from './api/types';
 /** One line for a planned host change, in the UI's words. */
 export function describeChange(c: HostChange): string {
   switch (c.kind) {
+    case 'service':
+      return `启动服务 ${c.unit}`;
     case 'vfio_bind':
       return c.from_driver ? `${c.address} 从 ${c.from_driver} 解绑，绑到 vfio-pci` : `${c.address} 绑到 vfio-pci`;
     case 'kvm_param':

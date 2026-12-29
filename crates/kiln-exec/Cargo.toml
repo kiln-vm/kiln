@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Applies a Kiln plan's host changes with an undo journal, and undoes them"
 
 [dependencies]
+kiln-hostinfo.workspace = true
 kiln-plan.workspace = true
 kiln-spec.workspace = true
 serde.workspace = true

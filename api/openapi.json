@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.9.3"
+    "version": "0.10.0"
   },
   "paths": {
     "/v1/audit": {
@@ -3262,7 +3262,7 @@
       },
       "ArgEdit": {
         "type": "object",
-        "description": "One edit to the QEMU command line, by argument ID as the plan shows it.\n\n- Change: `id`, then any of `value` (the whole value), `set` (options\n  to set, added when missing) and `unset` (options to drop).\n- Remove: `id` and `remove = true`.\n- Add: `flag`, optionally `value` and `id` (default `user:<n>`).",
+        "description": "One edit to the QEMU command line, by argument ID as the plan shows it.\n\n- Change: `id`, then any of `value` (the whole value), `set` (options\n  to set, added when missing) and `unset` (options to drop).\n- Remove: `id` and `remove = true`.\n- Add: `flag`, optionally `value` and `id` (default `user:<n>`).\n\nWith `with`, the entry belongs to that argument set and applies only to\nstarts that ask for it.",
         "properties": {
           "flag": {
             "oneOf": [
@@ -3305,6 +3305,13 @@
               "null"
             ],
             "description": "The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`."
+          },
+          "with": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The argument set this entry belongs to: it applies only when the VM\nis started with it (`kiln vm start <name> --with <set>`). Several\nentries may share a set. Without it the entry always applies."
           }
         },
         "additionalProperties": false
@@ -4660,6 +4667,25 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on.",
+            "required": [
+              "unit",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "service"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Rebind a PCI function to vfio-pci.",
             "required": [
               "address",
@@ -4668,6 +4694,10 @@
             "properties": {
               "address": {
                 "type": "string"
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Also when the host is using it (`[[pci]] force`)."
               },
               "from_driver": {
                 "type": [
@@ -5595,6 +5625,13 @@
           "restart_limit": {
             "type": "string",
             "description": "At most this many restarts within the window, e.g. `\"3/10m\"`; past\nit the VM stays stopped and the event log says why."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "systemd services that are on while the VM runs, for setup of one's\nown, e.g. taking a graphics card from the desktop: started in this\norder before Kiln changes anything on the host, stopped after its\nchanges are undone. Only units named `kiln-<name>.service`: root\ninstalls them, so whoever may edit a VM cannot switch other\nservices."
           }
         },
         "additionalProperties": false
@@ -6782,14 +6819,14 @@
       },
       "StartOptions": {
         "type": "object",
-        "description": "Changes for one start only; the configuration stays as it is. Applied\nafter `[[qemu.arg]]` and before plugins.",
+        "description": "Changes for one start only; the configuration stays as it is. `args`\nare applied after `[[qemu.arg]]` and before plugins.",
         "properties": {
           "args": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ArgEdit"
             },
-            "description": "QEMU argument edits, in the form of `[[qemu.arg]]`."
+            "description": "QEMU argument edits, in the form of `[[qemu.arg]]` (without `with`)."
           },
           "skip_plugins": {
             "type": "array",
@@ -6797,6 +6834,13 @@
               "type": "string"
             },
             "description": "Plugins of the configuration not to run this time."
+          },
+          "with": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Argument sets of the configuration to apply this time: the\n`[[qemu.arg]]` entries whose `with` is one of these names."
           }
         },
         "additionalProperties": false

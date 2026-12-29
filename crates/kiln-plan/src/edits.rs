@@ -5,6 +5,10 @@
 //! plugins, so plugins see them. The arguments kilnd relies on are locked
 //! with the same lists that bind plugins. An edit whose argument or option
 //! is no longer in the plan is reported as unused and does not stop the VM.
+//! Entries of an argument set the start did not ask for (`with` still set)
+//! are left out, and the plan says so.
+
+use std::collections::BTreeSet;
 
 use kiln_spec::checked::ArgEdit;
 
@@ -29,7 +33,12 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[kiln_spec::ArgEdit], source: Ar
         })
     };
     let mut done = 0;
+    let mut left_out = BTreeSet::new();
     for (n, e) in edits.iter().enumerate() {
+        if let Some(set) = &e.with {
+            left_out.insert(set.as_str());
+            continue;
+        }
         let args = &mut plan.qemu.args;
         let (id, change) = match e.checked() {
             Err(msg) => {
@@ -150,7 +159,33 @@ pub fn apply_arg_edits(plan: &mut Plan, edits: &[kiln_spec::ArgEdit], source: Ar
             format!("{what}改了 {done} 处 QEMU 参数"),
         );
     }
+    if !left_out.is_empty() {
+        let names: Vec<&str> = left_out.into_iter().collect();
+        note(
+            Level::Info,
+            "qemu.arg_sets_left_out",
+            format!(
+                "没带参数组 {}（启动时加 --with <名称> 才带上）",
+                names.join("、")
+            ),
+        );
+    }
     plan.notes.extend(notes);
+    plan.refresh();
+}
+
+/// Says in the plan which argument sets one start asked for. Their entries
+/// are in the plan already ([`kiln_spec::VmSpec::with_arg_sets`]).
+pub fn note_arg_sets(plan: &mut Plan, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    plan.notes.push(Note {
+        level: Level::Info,
+        code: "qemu.arg_sets".into(),
+        message: format!("这次带上参数组 {}", names.join("、")),
+        source: SOURCE_ONCE.to_string(),
+    });
     plan.refresh();
 }
 

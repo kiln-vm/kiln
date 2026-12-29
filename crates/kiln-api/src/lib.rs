@@ -474,12 +474,16 @@ pub enum EntryKind {
     Other,
 }
 
-/// Changes for one start only; the configuration stays as it is. Applied
-/// after `[[qemu.arg]]` and before plugins.
+/// Changes for one start only; the configuration stays as it is. `args`
+/// are applied after `[[qemu.arg]]` and before plugins.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartOptions {
-    /// QEMU argument edits, in the form of `[[qemu.arg]]`.
+    /// Argument sets of the configuration to apply this time: the
+    /// `[[qemu.arg]]` entries whose `with` is one of these names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// QEMU argument edits, in the form of `[[qemu.arg]]` (without `with`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<kiln_spec::ArgEdit>,
     /// Plugins of the configuration not to run this time.
@@ -489,12 +493,22 @@ pub struct StartOptions {
 
 impl StartOptions {
     pub fn is_empty(&self) -> bool {
-        self.args.is_empty() && self.skip_plugins.is_empty()
+        self.with.is_empty() && self.args.is_empty() && self.skip_plugins.is_empty()
     }
 
     /// What is wrong with the request itself, as `args[0].flag` etc.
+    /// Whether the VM has the sets named in `with` is for its configuration
+    /// to say.
     pub fn issues(&self) -> Vec<Issue> {
         let mut v = kiln_spec::check_arg_edits(&self.args, "args");
+        for (i, e) in self.args.iter().enumerate() {
+            if e.with.is_some() {
+                v.push(Issue::new(
+                    &format!("args[{i}].with"),
+                    "只改这一次的参数不用写 with",
+                ));
+            }
+        }
         for (i, p) in self.skip_plugins.iter().enumerate() {
             if !kiln_spec::valid_name(p) {
                 v.push(Issue::new(&format!("skip_plugins[{i}]"), "插件名无效"));

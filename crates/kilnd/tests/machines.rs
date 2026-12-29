@@ -968,6 +968,34 @@ async fn usb_devices_plug_in_and_out() {
 #[derive(Clone, Default)]
 struct FakeUnits(Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>);
 
+/// The services of a [`FakeUnits`]: which are on, and what `halt_poll_ns`
+/// was each time one was started or stopped.
+#[derive(Clone, Default)]
+struct FakeServices {
+    on: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    said: Arc<std::sync::Mutex<Vec<String>>>,
+    root: std::path::PathBuf,
+    /// How long one takes to stop.
+    stopping: Duration,
+}
+
+impl FakeServices {
+    fn say(&self, what: &str, unit: &str) {
+        let ns = self.root.join("sys/module/kvm/parameters/halt_poll_ns");
+        let ns = std::fs::read_to_string(ns).unwrap();
+        let line = format!("{what} {unit} ({})", ns.trim());
+        self.said.lock().unwrap().push(line);
+    }
+
+    fn said(&self) -> Vec<String> {
+        std::mem::take(&mut self.said.lock().unwrap())
+    }
+
+    fn on(&self) -> Vec<String> {
+        self.on.lock().unwrap().iter().cloned().collect()
+    }
+}
+
 impl kiln_exec::Units for FakeUnits {
     fn allowed_cpus(&self, unit: &str) -> Result<String, String> {
         Ok(self
@@ -987,6 +1015,45 @@ impl kiln_exec::Units for FakeUnits {
             .lock()
             .unwrap()
             .insert(name.into(), format!("{} pids", pids.len()));
+        Ok(())
+    }
+    fn is_on(&self, _: &str) -> Result<bool, String> {
+        Err("no services here".into())
+    }
+    fn start(&self, _: &str) -> Result<(), String> {
+        Err("no services here".into())
+    }
+    fn stop(&self, _: &str) -> Result<(), String> {
+        Err("no services here".into())
+    }
+}
+
+impl kiln_exec::Units for FakeServices {
+    fn allowed_cpus(&self, _: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+    fn set_allowed_cpus(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn start_scope(&self, _: &str, _: &str, _: &[u32]) -> Result<(), String> {
+        Ok(())
+    }
+    fn is_on(&self, service: &str) -> Result<bool, String> {
+        Ok(self.on.lock().unwrap().contains(service))
+    }
+    fn start(&self, service: &str) -> Result<(), String> {
+        self.say("start", service);
+        if service == "kiln-broken.service" {
+            return Err("屏幕还亮着".into());
+        }
+        self.on.lock().unwrap().insert(service.into());
+        Ok(())
+    }
+    fn stop(&self, service: &str) -> Result<(), String> {
+        std::thread::sleep(self.stopping);
+        if self.on.lock().unwrap().remove(service) {
+            self.say("stop", service);
+        }
         Ok(())
     }
 }
@@ -1017,6 +1084,22 @@ impl FakeHost {
             units: FakeUnits::default(),
             files: dir.to_path_buf(),
         }
+    }
+
+    /// Services for this host, and a Machines (one kilnd) using them.
+    fn services(&self) -> FakeServices {
+        FakeServices {
+            root: self.root.clone(),
+            ..FakeServices::default()
+        }
+    }
+
+    fn machines_with(&self, services: &FakeServices) -> Arc<Machines> {
+        let host = kiln_exec::Host::new(&self.root).with_units(services.clone());
+        Arc::new(
+            Machines::with_host_changes(HostChanges::new(host, &self.journal))
+                .with_layout(layout(&self.files)),
+        )
     }
 
     /// A Machines (one kilnd) changing this host.
@@ -1212,6 +1295,137 @@ async fn a_failed_start_undoes_its_host_changes() {
     assert_eq!(host.allowed(), "");
     assert_eq!(host.journals(), 0);
     assert_eq!(machines.state(&id_for("a")), State::Stopped);
+}
+
+fn service(unit: &str) -> HostChangeEntry {
+    HostChangeEntry {
+        id: format!("service:{unit}"),
+        source: kiln_plan::ArgSource::Kiln.into(),
+        change: HostChange::Service { unit: unit.into() },
+    }
+}
+
+#[tokio::test]
+async fn services_are_on_from_before_the_changes_until_after_them() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let services = host.services();
+    let machines = host.machines_with(&services);
+
+    // Started before anything else changes, whatever the plan's order.
+    let mut a = vm_named("a");
+    a.host_changes = vec![kvm("50000"), service("kiln-x.service")];
+    let va = machines.start(&a).await.unwrap();
+    assert_eq!(services.said(), ["start kiln-x.service (200000)"]);
+    assert_eq!(host.halt_poll_ns(), "50000");
+    let groups = machines.host_changes();
+    let group = groups.iter().find(|g| g.owner == "_service-kiln-x");
+    let group = group.expect("the service is shown");
+    assert_eq!(group.vms, ["a"]);
+    assert_eq!(group.steps[0].kind, "service");
+    assert_eq!(group.steps[0].target, "kiln-x.service");
+
+    // A second VM shares it; it stays on while either runs.
+    let mut b = vm_named("b");
+    b.host_changes = vec![service("kiln-x.service"), service("kiln-y.service")];
+    machines.start(&b).await.unwrap();
+    assert_eq!(services.said(), ["start kiln-y.service (50000)"]);
+    va.force_stop().await.unwrap();
+    assert_eq!(services.said(), Vec::<String>::new());
+    assert_eq!(host.halt_poll_ns(), "200000");
+
+    // kilnd restarts while B runs: its services are not touched.
+    machines.release().await;
+    let second = host.machines_with(&services);
+    let found = second.recover(&names(&["a", "b"])).await;
+    assert!(found[0].1.is_ok(), "{found:?}");
+    assert_eq!(services.said(), Vec::<String>::new());
+    assert_eq!(services.on(), ["kiln-x.service", "kiln-y.service"]);
+
+    // B stops: they go in the reverse order.
+    let vb = second.get(&id_for("b")).unwrap();
+    vb.force_stop().await.unwrap();
+    assert_eq!(
+        services.said(),
+        [
+            "stop kiln-y.service (200000)",
+            "stop kiln-x.service (200000)"
+        ]
+    );
+    assert_eq!(host.journals(), 0);
+}
+
+#[tokio::test]
+async fn a_vm_that_does_not_start_gives_its_services_back() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let services = host.services();
+    let machines = host.machines_with(&services);
+
+    // A service that fails: the reason is told and nothing else happens.
+    let mut a = vm_named("a");
+    a.host_changes = vec![
+        service("kiln-x.service"),
+        service("kiln-broken.service"),
+        kvm("50000"),
+    ];
+    let err = machines.start(&a).await.unwrap_err().to_string();
+    assert!(
+        err.contains("服务 kiln-broken.service 没能启动：屏幕还亮着"),
+        "{err}"
+    );
+    assert_eq!(host.halt_poll_ns(), "200000");
+    assert_eq!(services.on(), Vec::<String>::new());
+
+    // QEMU fails after everything was made: undone, the service last.
+    services.said();
+    a.host_changes = vec![service("kiln-x.service"), kvm("50000")];
+    a.qemu
+        .args
+        .push(Arg::new("x", "-device", Some(Opts::head("no-such-device"))));
+    machines.start(&a).await.unwrap_err();
+    assert_eq!(
+        services.said(),
+        [
+            "start kiln-x.service (200000)",
+            "stop kiln-x.service (200000)"
+        ]
+    );
+    assert_eq!(host.journals(), 0);
+}
+
+/// QEMU is gone at once, but its service takes longer to stop than the
+/// limit on QEMU: that is no failure to stop, and `Stopped` waits for it.
+#[tokio::test]
+async fn a_slow_service_is_not_taken_for_a_stuck_qemu() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let services = FakeServices {
+        stopping: Duration::from_secs(3),
+        ..host.services()
+    };
+    let machines = host.machines_with(&services);
+    let mut a = vm_named("a");
+    a.host_changes = vec![service("kiln-x.service")];
+    let vm = machines.start(&a).await.unwrap();
+    let (stopped, how) = tokio::join!(
+        // Enough for QEMU, not for the service.
+        vm.wait_stopped(Duration::from_secs(2)),
+        vm.force_stop()
+    );
+    assert!(stopped);
+    assert_eq!(how.unwrap(), Stopped::Forced);
+    assert_eq!(machines.state(&id_for("a")), State::Stopped);
+    assert_eq!(services.on(), Vec::<String>::new());
 }
 
 /// Nice value of a thread, from field 19 of its stat file.

@@ -256,6 +256,9 @@ async fn launch(
         .into());
     }
     let (dd, key) = (d.clone(), id.clone());
+    let with = once.as_ref().map(|o| o.with.clone()).unwrap_or_default();
+    // The machine keeps the configuration it was started with, argument
+    // sets included, so adjusting it later plans the same VM.
     let spec = off_thread(move || {
         let name = vms::name_of(&dd, &key)?;
         let doc = vms::read(&dd, &name)?;
@@ -263,6 +266,7 @@ async fn launch(
         if spec.id.as_ref() != Some(&key) {
             return Err(StoreError::Changed.into());
         }
+        let spec = spec.with_arg_sets(&with).map_err(Error::Options)?;
         crate::migrate::vm(&dd, &name, &key)?;
         Ok::<_, Error>(spec)
     })
@@ -303,6 +307,9 @@ pub(crate) async fn probe(d: &Daemon) -> HostInfo {
 /// For the event log: what a start changed for itself.
 pub(super) fn describe_once(o: &StartOptions) -> String {
     let mut parts = Vec::new();
+    if !o.with.is_empty() {
+        parts.push(format!("带上参数组 {}", o.with.join("、")));
+    }
     if !o.args.is_empty() {
         let edits: Vec<String> = o
             .args
@@ -314,12 +321,13 @@ pub(super) fn describe_once(o: &StartOptions) -> String {
     if !o.skip_plugins.is_empty() {
         parts.push(format!("不跑插件 {}", o.skip_plugins.join("、")));
     }
-    format!("这次启动{}（没写进配置）", parts.join("；"))
+    format!("这次启动{}（只对这一次，没写进配置）", parts.join("；"))
 }
 
 /// Plans `spec` and runs its plugins. `current` is where the VM runs now
 /// when it is being adjusted; `once` holds changes for one start, applied
-/// between the configuration's own edits and the plugins.
+/// between the configuration's own edits and the plugins (its argument
+/// sets are part of `spec` already).
 pub(crate) async fn make_plan(
     d: &Daemon,
     spec: &kiln_spec::VmSpec,
@@ -365,10 +373,27 @@ pub(crate) async fn make_plan(
             plan.reject("host.invalid_config", e.to_string());
         }
         if let Some(o) = once {
+            kiln_plan::note_arg_sets(&mut plan, &o.with);
             kiln_plan::apply_arg_edits(&mut plan, &o.args, kiln_plan::SOURCE_ONCE);
             kiln_plan::skip_plugins(&mut plan, &o.skip_plugins);
         }
         runner.apply_all(&spec, &host, &mut plan);
+        let missing: Vec<String> = plan
+            .host_changes
+            .iter()
+            .filter_map(|h| match &h.change {
+                kiln_plan::HostChange::Service { unit } => Some(unit),
+                _ => None,
+            })
+            .filter(|unit| !kiln_hostinfo::has_unit(&d.host_root, unit))
+            .cloned()
+            .collect();
+        for unit in missing {
+            plan.reject(
+                "service.not_found",
+                format!("宿主机上没有服务 {unit}：先把它装到 /etc/systemd/system"),
+            );
+        }
         plan
     })
     .await

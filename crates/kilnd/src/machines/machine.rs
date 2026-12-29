@@ -58,12 +58,16 @@ impl Machine {
         timeout(limit, rx.wait_for(|s| *s == want)).await.is_ok()
     }
 
-    /// Waits until the VM has stopped; false if it still runs after `limit`.
+    /// Waits until the VM has stopped; false if QEMU still runs after
+    /// `limit`. Giving back what the VM held on the host comes after that
+    /// and takes as long as it takes: a service may need a while to stop.
     pub async fn wait_stopped(&self, limit: Duration) -> bool {
+        let mut exited = self.exited.subscribe();
+        if timeout(limit, exited.wait_for(|e| *e)).await.is_err() {
+            return false;
+        }
         let mut rx = self.state.subscribe();
-        timeout(limit, rx.wait_for(|s| *s == State::Stopped))
-            .await
-            .is_ok()
+        rx.wait_for(|s| *s == State::Stopped).await.is_ok()
     }
 
     /// Presses the power button and waits up to `grace` for the guest to
@@ -333,6 +337,7 @@ pub(super) async fn supervise(
     mut helpers: Vec<Process>,
 ) {
     let status = watch_run(&machine, events, &mut qemu).await;
+    machine.exited.send_replace(true);
     let info = machine.exit_info(status);
     // swtpm exits by itself once QEMU is gone (--terminate).
     for h in helpers.iter_mut() {

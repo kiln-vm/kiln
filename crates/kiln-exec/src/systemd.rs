@@ -1,11 +1,12 @@
-//! systemd over D-Bus: which CPUs host units may use (`AllowedCPUs`), and
-//! a scope of its own for each VM's processes, so limits on the host's
-//! units never reach the VM.
+//! systemd over D-Bus: which CPUs host units may use (`AllowedCPUs`), a
+//! scope of its own for each VM's processes, so limits on the host's units
+//! never reach the VM, and the services that are on while a VM runs.
 
 use std::time::{Duration, Instant};
 
 use kiln_spec::CpuList;
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::{Connection, Proxy, proxy};
+use zbus::proxy::CacheProperties;
 use zbus::zvariant::{OwnedObjectPath, Value};
 
 /// The slice VM scopes go into, as systemd's convention for VMs.
@@ -21,7 +22,21 @@ pub trait Units: Send + Sync {
     /// Puts `pids` into a new transient scope `name` under [`VM_SLICE`] and
     /// waits until they are in it. The scope ends when its processes do.
     fn start_scope(&self, name: &str, description: &str, pids: &[u32]) -> Result<(), String>;
+    /// Whether the service is on. One of `Type=oneshot` with
+    /// `RemainAfterExit=yes` is from when its commands are done until it is
+    /// stopped.
+    fn is_on(&self, service: &str) -> Result<bool, String>;
+    /// Starts the service and waits until it is on.
+    fn start(&self, service: &str) -> Result<(), String>;
+    /// Stops the service and waits until it is off. Fails also when it is
+    /// off but its stop commands failed.
+    fn stop(&self, service: &str) -> Result<(), String>;
 }
+
+/// How long to wait for a service to start or stop. Its own time limits
+/// end it earlier, but a oneshot service has none for starting unless its
+/// unit sets `TimeoutStartSec=`.
+const SERVICE_WAIT: Duration = Duration::from_secs(180);
 
 /// The systemd manager on a D-Bus connection.
 pub struct Systemd {
@@ -31,9 +46,15 @@ pub struct Systemd {
 const DEST: &str = "org.freedesktop.systemd1";
 const PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
+const UNIT: &str = "org.freedesktop.systemd1.Unit";
+const SERVICE: &str = "org.freedesktop.systemd1.Service";
 
 fn err(e: zbus::Error) -> String {
-    e.to_string()
+    match e {
+        // systemd's own words, e.g. `Unit kiln-x.service not found.`
+        zbus::Error::MethodError(_, Some(text), _) => text,
+        e => e.to_string(),
+    }
 }
 
 impl Systemd {
@@ -64,6 +85,70 @@ impl Systemd {
         };
         let path: OwnedObjectPath = self.manager()?.call("LoadUnit", &(unit,)).map_err(err)?;
         Proxy::new(&self.conn, DEST, path, iface).map_err(err)
+    }
+
+    /// A service whose properties are asked for each time: systemd tells
+    /// only subscribers about changes, so a cached value would never move.
+    fn service(&self, unit: &str) -> Result<Service<'_>, String> {
+        let path: OwnedObjectPath = self.manager()?.call("LoadUnit", &(unit,)).map_err(err)?;
+        let live = |iface: &'static str| {
+            proxy::Builder::new(&self.conn)
+                .destination(DEST)?
+                .path(path.clone())?
+                .interface(iface)?
+                .cache_properties(CacheProperties::No)
+                .build()
+        };
+        Ok(Service {
+            name: unit.to_string(),
+            unit: live(UNIT).map_err(err)?,
+            service: live(SERVICE).map_err(err)?,
+        })
+    }
+}
+
+/// One systemd service, seen as it is at each question.
+struct Service<'a> {
+    name: String,
+    unit: Proxy<'a>,
+    service: Proxy<'a>,
+}
+
+impl Service<'_> {
+    /// `active`, `inactive`, `failed`, `activating`, …
+    fn state(&self) -> Result<String, String> {
+        self.unit.get_property("ActiveState").map_err(err)
+    }
+
+    /// Waits until systemd has nothing left to do for it, and returns the
+    /// state it ended in.
+    fn settled(&self) -> Result<String, String> {
+        let deadline = Instant::now() + SERVICE_WAIT;
+        loop {
+            let (job, _): (u32, OwnedObjectPath) = self.unit.get_property("Job").map_err(err)?;
+            if job == 0 {
+                return self.state();
+            }
+            if Instant::now() > deadline {
+                let waited = SERVICE_WAIT.as_secs();
+                return Err(self.see_log(&format!("等了 {waited} 秒还没完成")));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Why it failed: the service's own words when it left some
+    /// (`systemd-notify --status=…`), else `otherwise`.
+    fn explain(&self, otherwise: &str) -> String {
+        let said: String = self.service.get_property("StatusText").unwrap_or_default();
+        match said.trim() {
+            "" => self.see_log(otherwise),
+            said => self.see_log(said),
+        }
+    }
+
+    fn see_log(&self, what: &str) -> String {
+        format!("{what}（详细记录：journalctl -u {}）", self.name)
     }
 }
 
@@ -118,6 +203,44 @@ impl Units for Systemd {
         self.manager()?
             .call::<_, _, ()>("SetUnitProperties", &(unit, true, props))
             .map_err(err)
+    }
+
+    fn is_on(&self, service: &str) -> Result<bool, String> {
+        let state = self.service(service)?.state()?;
+        Ok(matches!(state.as_str(), "active" | "reloading"))
+    }
+
+    fn start(&self, service: &str) -> Result<(), String> {
+        let s = self.service(service)?;
+        let _job: OwnedObjectPath = self
+            .manager()?
+            .call("StartUnit", &(service, "replace"))
+            .map_err(err)?;
+        match s.settled()?.as_str() {
+            "active" => Ok(()),
+            _ => Err(s.explain("它的启动命令失败了")),
+        }
+    }
+
+    fn stop(&self, service: &str) -> Result<(), String> {
+        let s = self.service(service)?;
+        if matches!(s.state()?.as_str(), "inactive" | "failed") {
+            return Ok(());
+        }
+        // When the host shuts down systemd stops it by itself, in its own
+        // order: one ordered before kilnd waits for kilnd to be gone.
+        let host: String = self.manager()?.get_property("SystemState").map_err(err)?;
+        if host == "stopping" {
+            return Ok(());
+        }
+        let _job: OwnedObjectPath = self
+            .manager()?
+            .call("StopUnit", &(service, "replace"))
+            .map_err(err)?;
+        match s.settled()?.as_str() {
+            "inactive" => Ok(()),
+            _ => Err(s.explain("它的停止命令失败了")),
+        }
     }
 }
 

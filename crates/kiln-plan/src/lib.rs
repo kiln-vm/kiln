@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use advice::{HostAdvice, advise};
-pub use edits::{SOURCE_CONFIG, SOURCE_ONCE, apply_arg_edits, skip_plugins};
+pub use edits::{SOURCE_CONFIG, SOURCE_ONCE, apply_arg_edits, note_arg_sets, skip_plugins};
 pub use placement::{PinMode, Placement, host_reserved};
 pub use plugin::{
     FORBIDDEN_FLAGS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput, SchemaSide,
@@ -209,10 +209,17 @@ pub struct HostChangeEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostChange {
+    /// Have this systemd service on while the VM runs. Made before every
+    /// other change and undone after them; a service that is on already
+    /// stays on.
+    Service { unit: String },
     /// Rebind a PCI function to vfio-pci.
     VfioBind {
         address: String,
         from_driver: Option<String>,
+        /// Also when the host is using it (`[[pci]] force`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// Set a KVM module parameter.
     KvmParam {

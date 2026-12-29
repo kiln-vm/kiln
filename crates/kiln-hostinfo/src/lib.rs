@@ -380,7 +380,30 @@ pub fn probe(root: &Path) -> HostInfo {
     }
 }
 
-/// Parses the kernel's CPU list notation, `0-3,8`.
+/// What the host uses the PCI function `address` for now: the same as
+/// [`PciDevice::host_use`], without probing everything else.
+pub fn host_use(root: &Path, address: &str) -> Vec<HostUse> {
+    let p = Prober {
+        root: root.to_path_buf(),
+        problems: Vec::new(),
+    };
+    p.host_uses().remove(address).unwrap_or_default()
+}
+
+/// Whether the systemd unit `unit` is installed on the host.
+pub fn has_unit(root: &Path, unit: &str) -> bool {
+    let safe = !unit.is_empty() && !unit.contains('/') && unit != "." && unit != "..";
+    safe && [
+        "etc/systemd/system",
+        "run/systemd/system",
+        "usr/local/lib/systemd/system",
+        "usr/lib/systemd/system",
+        "lib/systemd/system",
+    ]
+    .iter()
+    .any(|dir| root.join(dir).join(unit).symlink_metadata().is_ok())
+}
+
 /// Whether the host knows time zone `tz` (a tz database name such as
 /// `Asia/Shanghai`): `<root>/usr/share/zoneinfo/<tz>` is a file. Names that
 /// could leave the directory are never found.
@@ -392,6 +415,7 @@ pub fn has_timezone(root: &Path, tz: &str) -> bool {
     safe && root.join("usr/share/zoneinfo").join(tz).is_file()
 }
 
+/// Parses the kernel's CPU list notation, `0-3,8`.
 pub fn parse_cpulist(s: &str) -> Option<Vec<u32>> {
     let mut out = Vec::new();
     for part in s.trim().split(',').filter(|p| !p.is_empty()) {

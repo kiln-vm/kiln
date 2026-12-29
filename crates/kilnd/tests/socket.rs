@@ -251,6 +251,47 @@ async fn vm_configurations_round_trip_and_plan() {
         other => panic!("{other:?}"),
     }
 
+    // An argument set of the configuration, asked for by name.
+    let sets = format!(
+        "{VM}[[qemu.arg]]\nflag = \"-device\"\nvalue = \"virtio-rng-pci,id=rng1\"\nwith = \"extra\"\n"
+    );
+    client.put_vm("demo", &sets).await.unwrap();
+    let with = |names: &[&str]| kiln_api::StartOptions {
+        with: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    };
+    let has_it = |p: &kiln_api::Plan| p.command_line().iter().any(|a| a.contains("id=rng1"));
+    assert!(!has_it(&client.plan_vm("demo").await.unwrap()));
+    let preview = client.preview_start("demo", &with(&["extra"])).await;
+    let preview = preview.unwrap();
+    assert!(has_it(&preview));
+    assert!(preview.notes.iter().any(|n| n.code == "qemu.arg_sets"));
+    // A name that is no set stops a preview and a start alike.
+    let wrong = with(&["extra", "extar"]);
+    for answer in [
+        client.preview_start("demo", &wrong).await.map(|_| ()),
+        client.start_vm_with("demo", &wrong).await.map(|_| ()),
+    ] {
+        match answer {
+            Err(Error::Api { status, body }) => {
+                assert_eq!(
+                    (status.as_u16(), body.code.to_string().as_str()),
+                    (422, "invalid_start_options")
+                );
+                assert_eq!(body.issues[0].path, "with[1]");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let inside: kiln_api::StartOptions = serde_json::from_value(
+        serde_json::json!({"args": [{"id": "cpu", "unset": ["x"], "with": "extra"}]}),
+    )
+    .unwrap();
+    match client.preview_start("demo", &inside).await {
+        Err(Error::Api { body, .. }) => assert_eq!(body.issues[0].path, "args[0].with"),
+        other => panic!("{other:?}"),
+    }
+
     let bad_tz =
         format!("{VM}\n[clock]\nrtc_base = \"localtime\"\nrtc_timezone = \"No/SuchZone\"\n");
     let tz_plan = client.plan_toml(&bad_tz).await.unwrap();

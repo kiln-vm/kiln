@@ -454,6 +454,7 @@ impl Machines {
             qmp: Mutex::new(Arc::new(qmp)),
             kill: Default::default(),
             state: watch::channel(state).0,
+            exited: watch::channel(false).0,
             changes: self.changes.clone(),
             log: self.log.clone(),
             supervisor: Mutex::new(None),

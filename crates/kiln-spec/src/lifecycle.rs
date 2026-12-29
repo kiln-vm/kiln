@@ -98,6 +98,27 @@ pub struct Lifecycle {
     #[serde(default)]
     #[schema(value_type = String)]
     pub restart_limit: RestartLimit,
+    /// systemd services that are on while the VM runs, for setup of one's
+    /// own, e.g. taking a graphics card from the desktop: started in this
+    /// order before Kiln changes anything on the host, stopped after its
+    /// changes are undone. Only units named `kiln-<name>.service`: root
+    /// installs them, so whoever may edit a VM cannot switch other
+    /// services.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
+}
+
+/// Whether `unit` may be a VM's service: `kiln-<name>.service`, the name
+/// of lower-case letters, digits, `-` and `_`, at most 48 of them.
+pub fn valid_service(unit: &str) -> bool {
+    unit.strip_prefix("kiln-")
+        .and_then(|u| u.strip_suffix(".service"))
+        .is_some_and(|name| {
+            (1..=48).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+        })
 }
 
 /// What to do when QEMU exits without being asked or the guest crashes.
@@ -230,6 +251,33 @@ mod tests {
             "../etc",
         ] {
             assert!(bad.parse::<VmId>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn services_are_units_made_for_kiln() {
+        for good in [
+            "kiln-gpu-handoff.service",
+            "kiln-a.service",
+            "kiln-9_b.service",
+        ] {
+            assert!(valid_service(good), "{good}");
+        }
+        let long = format!("kiln-{}.service", "a".repeat(49));
+        for bad in [
+            "",
+            "sshd.service",
+            "kilnd.service",
+            "kiln-.service",
+            "kiln-a",
+            "kiln-a.socket",
+            "kiln-A.service",
+            "kiln-a@b.service",
+            "kiln-a/b.service",
+            "kiln-a.service.service",
+            long.as_str(),
+        ] {
+            assert!(!valid_service(bad), "{bad}");
         }
     }
 

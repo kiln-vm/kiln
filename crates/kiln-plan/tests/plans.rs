@@ -979,14 +979,18 @@ fn usb_controller_is_always_there_unless_switched_off() {
 #[test]
 fn devices_the_host_uses_are_only_passed_through_with_force() {
     let mut host = ryzen();
-    let gpu = host
-        .pci
-        .iter_mut()
-        .find(|d| d.address == "0000:01:00.0")
-        .unwrap();
-    gpu.host_use = vec![kiln_hostinfo::HostUse::Display {
-        connector: "DP-1".into(),
-    }];
+    for d in &mut host.pci {
+        match d.address.as_str() {
+            "0000:01:00.0" => {
+                d.driver = Some("nvidia".into());
+                d.host_use = vec![kiln_hostinfo::HostUse::Display {
+                    connector: "DP-1".into(),
+                }];
+            }
+            "0000:01:00.1" => d.driver = Some("snd_hda_intel".into()),
+            _ => {}
+        }
+    }
     let mut s = spec("win11");
     let p = plan(&s, &host, &PlanContext::default());
     assert!(errors(&p).contains(&"pci.host_in_use"), "{:#?}", p.notes);
@@ -1011,6 +1015,57 @@ fn devices_the_host_uses_are_only_passed_through_with_force() {
         .find(|n| n.code == "pci.host_in_use")
         .unwrap();
     assert_eq!(note.level, kiln_plan::Level::Warn);
+    let forced = |p: &Plan| -> Vec<bool> {
+        let changes = p.host_changes.iter();
+        changes
+            .filter_map(|h| match &h.change {
+                HostChange::VfioBind { force, .. } => Some(*force),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(forced(&p), [true, false], "only the one that says so");
+
+    // A service may make the host let go of it: the start goes ahead, and
+    // looks again before it takes the device.
+    s.pci[0].force = false;
+    s.lifecycle.services = vec!["kiln-gpu.service".into()];
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(!errors(&p).contains(&"pci.host_in_use"), "{:#?}", p.notes);
+    let note = p.notes.iter().find(|n| n.code == "pci.host_in_use");
+    assert_eq!(note.unwrap().level, kiln_plan::Level::Warn);
+    assert!(note.unwrap().message.contains("kiln-gpu.service"));
+    assert_eq!(forced(&p), [false, false]);
+}
+
+/// Services are the first change to the host, before the devices.
+#[test]
+fn services_come_before_every_other_change() {
+    let mut s = spec("win11");
+    s.lifecycle.services = vec!["kiln-b.service".into(), "kiln-a.service".into()];
+    let mut host = ryzen();
+    for d in &mut host.pci {
+        if d.address.starts_with("0000:01:00.") {
+            d.driver = None;
+        }
+    }
+    let p = plan(&s, &host, &PlanContext::default());
+    assert!(p.ok, "{:#?}", p.notes);
+    let ids: Vec<&str> = p.host_changes.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(
+        ids[..3],
+        [
+            "service:kiln-b.service",
+            "service:kiln-a.service",
+            "vfio:0000:01:00.0"
+        ]
+    );
+    // What is not asked for is not written: plugins that know the kinds
+    // from before see the same text.
+    let text = serde_json::to_string(&p.host_changes[2].change).unwrap();
+    assert!(!text.contains("force"), "{text}");
+    let text = serde_json::to_string(&p.host_changes[0].change).unwrap();
+    assert_eq!(text, r#"{"kind":"service","unit":"kiln-b.service"}"#);
 }
 
 #[test]
@@ -1231,6 +1286,65 @@ fn arg_edits_have_one_shape() {
     let flag: Vec<kiln_spec::ArgEdit> =
         serde_json::from_value(serde_json::json!([{"flag": "--device"}])).unwrap();
     assert_eq!(flag[0].flag.as_ref().unwrap().as_str(), "-device");
+}
+
+#[test]
+fn argument_sets_apply_to_the_starts_that_ask_for_them() {
+    let mut s = spec("linux-minimal");
+    s.qemu.arg = edits(serde_json::json!([
+        {"id": "msg", "set": {"guest-name": "on"}, "with": "input"},
+        {"flag": "-device", "value": "virtio-rng-pci,id=rng0"},
+        {"flag": "-device", "value": "virtio-balloon-pci,id=bal0", "with": "input"},
+        {"id": "gone", "remove": true, "with": "debug"},
+    ]));
+    // Not asked for: left out, and the plan says so.
+    let plain = plan(&s, &ryzen(), &PlanContext::default());
+    assert!(plain.ok, "{:#?}", plain.notes);
+    assert_eq!(plain.arg("msg").unwrap().source.to_string(), "kiln");
+    assert!(plain.arg("user:1").is_some() && plain.arg("user:2").is_none());
+    let left_out = |p: &Plan| {
+        let note = p.notes.iter().find(|n| n.code == "qemu.arg_sets_left_out");
+        note.map(|n| n.message.clone())
+    };
+    assert_eq!(
+        left_out(&plain).unwrap(),
+        "没带参数组 debug、input（启动时加 --with <名称> 才带上）"
+    );
+
+    // Asked for: applied like any other entry; what an added argument is
+    // called does not depend on the sets.
+    let with = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        let s = s.clone().with_arg_sets(&names).unwrap();
+        let mut p = plan(&s, &ryzen(), &PlanContext::default());
+        kiln_plan::note_arg_sets(&mut p, &names);
+        p
+    };
+    let p = with(&["input"]);
+    assert!(p.ok, "{:#?}", p.notes);
+    let msg = p.arg("msg").unwrap();
+    assert_eq!(msg.value.as_ref().unwrap().get("guest-name"), Some("on"));
+    assert_eq!(msg.source.to_string(), "kiln+config");
+    assert_eq!(
+        p.arg("user:1").unwrap().value,
+        plain.arg("user:1").unwrap().value
+    );
+    assert_eq!(p.arg("user:2").unwrap().source.to_string(), "config");
+    assert!(left_out(&p).unwrap().contains("debug"));
+    assert!(!left_out(&p).unwrap().contains("input"));
+    assert_eq!(
+        codes(&p, "qemu.arg"),
+        [
+            (Level::Info, "qemu.arg_edits".into()),
+            (Level::Info, "qemu.arg_sets_left_out".into()),
+            (Level::Info, "qemu.arg_sets".into()),
+        ]
+    );
+
+    let all = with(&["debug", "input"]);
+    assert_eq!(left_out(&all), None);
+    // An entry of a set is checked like any other: its argument is gone.
+    assert!(all.notes.iter().any(|n| n.code == "qemu.arg_unused"));
 }
 
 #[test]

@@ -450,6 +450,7 @@ fn gpu_changes() -> Vec<HostChangeEntry> {
                 HostChange::VfioBind {
                     address: a.into(),
                     from_driver: None,
+                    force: false,
                 },
             )
         })
@@ -552,9 +553,53 @@ fn devices_in_use_by_host_processes_are_not_taken() {
     assert_eq!(snapshot(root), before);
 }
 
-/// systemd units in memory.
+/// The plan looked before the services ran; what the host still uses when
+/// the device is about to move stops the start, unless it is forced.
+#[test]
+fn a_device_the_host_still_uses_is_not_taken() {
+    let fake = gpu_host();
+    let root = fake.path();
+    let screen = "sys/class/drm/card1-DP-1";
+    put(root, &format!("{screen}/status"), "connected\n");
+    put(root, &format!("{screen}/enabled"), "enabled\n");
+    std::os::unix::fs::symlink(
+        "../../devices/pci0000:00/0000:00:01.1/0000:02:00.0/drm/card1",
+        root.join("sys/class/drm/card1"),
+    )
+    .unwrap();
+    let before = snapshot(root);
+    let host = Host::new(root).with_kernel(fake_kernel);
+    let failed = apply(&host, &root.join("journal"), "win11", &gpu_changes()).unwrap_err();
+    let said = failed.error.to_string();
+    assert!(said.contains("正在显示画面（DP-1）"), "{said}");
+    assert_eq!(snapshot(root), before);
+
+    let mut forced = gpu_changes();
+    for entry in &mut forced {
+        if let HostChange::VfioBind { force, .. } = &mut entry.change {
+            *force = true;
+        }
+    }
+    let applied = apply(&host, &root.join("journal"), "win11", &forced).unwrap();
+    assert_eq!(driver(root, "0000:02:00.0").as_deref(), Some("vfio-pci"));
+    assert!(applied.rollback(&host).complete);
+    assert_eq!(snapshot(root), before);
+}
+
+/// systemd units in memory: a unit's `AllowedCPUs`, or `on` for a service.
 #[derive(Clone, Default)]
 struct FakeUnits(std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>);
+
+impl FakeUnits {
+    fn get(&self, unit: &str) -> String {
+        let units = self.0.lock().unwrap();
+        units.get(unit).cloned().unwrap_or_default()
+    }
+
+    fn put(&self, unit: &str, value: &str) {
+        self.0.lock().unwrap().insert(unit.into(), value.into());
+    }
+}
 
 impl kiln_exec::Units for FakeUnits {
     fn allowed_cpus(&self, unit: &str) -> Result<String, String> {
@@ -572,6 +617,102 @@ impl kiln_exec::Units for FakeUnits {
     }
     fn start_scope(&self, _: &str, _: &str, _: &[u32]) -> Result<(), String> {
         Ok(())
+    }
+    fn is_on(&self, service: &str) -> Result<bool, String> {
+        Ok(self.get(service) == "on")
+    }
+    fn start(&self, service: &str) -> Result<(), String> {
+        if self.get(service) == "broken" {
+            return Err("屏幕还亮着".into());
+        }
+        self.put(service, "on");
+        Ok(())
+    }
+    fn stop(&self, service: &str) -> Result<(), String> {
+        match self.get(service).as_str() {
+            "on" => self.put(service, ""),
+            "stuck" => return Err("卡住了".into()),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn service(unit: &str) -> HostChangeEntry {
+    let change = HostChange::Service { unit: unit.into() };
+    entry(&format!("service:{unit}"), change)
+}
+
+#[test]
+fn services_are_started_and_stopped_again() {
+    const UNIT: &str = "kiln-gpu.service";
+    let fake = fake_host();
+    let root = fake.path();
+    let journals = root.join("journal");
+    let units = FakeUnits::default();
+    let host = Host::new(root).with_units(units.clone());
+
+    let applied = apply(&host, &journals, "vm", &[service(UNIT)]).unwrap();
+    assert_eq!(units.get(UNIT), "on");
+    assert_eq!(applied.notes, ["服务 kiln-gpu.service 已启动"]);
+    assert!(applied.rollback(&host).complete);
+    assert_eq!(units.get(UNIT), "");
+
+    // Someone else has it on: it is left alone, afterwards too.
+    units.put(UNIT, "on");
+    let applied = apply(&host, &journals, "vm", &[service(UNIT)]).unwrap();
+    assert!(applied.journal().steps().is_empty());
+    assert!(applied.rollback(&host).complete);
+    assert_eq!(units.get(UNIT), "on");
+
+    // It cannot start: the reason is told, and what came before is undone.
+    units.put(UNIT, "broken");
+    let mut changes = changes();
+    changes.push(service(UNIT));
+    let before = snapshot(root);
+    let failed = apply(&host, &journals, "vm", &changes).unwrap_err();
+    assert_eq!(
+        failed.error.to_string(),
+        "服务 kiln-gpu.service 没能启动：屏幕还亮着"
+    );
+    assert!(failed.undone.unwrap().complete);
+    assert_eq!(snapshot(root), before);
+
+    // Its stop commands fail but it is off: told, and nothing is left to do.
+    units.put(UNIT, "");
+    let applied = apply(&host, &journals, "vm", &[service(UNIT)]).unwrap();
+    units.put(UNIT, "stuck");
+    let undone = applied.rollback(&host);
+    assert!(undone.complete);
+    assert!(undone.warnings[0].contains("卡住了"), "{undone:?}");
+
+    // Only units made for Kiln.
+    for bad in ["sshd.service", "kiln-x.socket", "../kiln-x.service"] {
+        let failed = apply(&host, &journals, "vm", &[service(bad)]).unwrap_err();
+        assert!(matches!(failed.error, ExecError::Invalid(_)), "{failed:?}");
+    }
+    assert_eq!(fs::read_dir(&journals).unwrap().count(), 0);
+}
+
+#[test]
+fn a_crash_around_a_service_leaves_it_off() {
+    for n in 1..=2 {
+        let fake = fake_host();
+        let root = fake.path();
+        let journals = root.join("journal");
+        let units = FakeUnits::default();
+        let faults = Faults {
+            crash_write: Some(n),
+            ..Faults::default()
+        };
+        let host = Host::with_faults(root, faults).with_units(units.clone());
+        let two = [service("kiln-a.service"), service("kiln-b.service")];
+        apply(&host, &journals, "vm", &two).unwrap_err();
+        let host = Host::new(root).with_units(units.clone());
+        let undone = recover(&host, &journals, |_| false).remove(0).1.unwrap();
+        assert!(undone.complete && undone.warnings.is_empty(), "{undone:?}");
+        assert_eq!(units.get("kiln-a.service"), "", "crash {n}");
+        assert_eq!(units.get("kiln-b.service"), "", "crash {n}");
     }
 }
 
@@ -693,4 +834,74 @@ fn user_systemd_scopes_and_allowed_cpus() {
     assert_eq!(systemd.allowed_cpus(&scope).unwrap(), "");
     sleep.kill().unwrap();
     sleep.wait().unwrap();
+}
+
+/// The real D-Bus code for services, against the user's own systemd: unit
+/// files that exist only until the next login. Skipped without one (CI).
+#[test]
+fn user_systemd_services() {
+    use kiln_exec::Units;
+    let systemd = kiln_exec::Systemd::session();
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("systemd/user"));
+    let (Ok(systemd), Some(dir)) = (systemd, dir) else {
+        eprintln!("skipped: no user session bus");
+        return;
+    };
+    let name = |what: &str| format!("kiln-test{}-{what}.service", std::process::id());
+    match systemd.start(&name("none")) {
+        Err(e) if e.contains("not found") => {}
+        other => {
+            eprintln!("skipped: no user systemd ({other:?})");
+            return;
+        }
+    }
+    struct Files(Vec<PathBuf>);
+    impl Drop for Files {
+        fn drop(&mut self) {
+            for f in &self.0 {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+    let mut files = Files(Vec::new());
+    fs::create_dir_all(&dir).unwrap();
+    let mut unit = |what: &str, lines: &str| {
+        let path = dir.join(name(what));
+        let head = "[Service]\nType=oneshot\nRemainAfterExit=yes\nNotifyAccess=all\n";
+        fs::write(&path, format!("{head}{lines}\n")).unwrap();
+        files.0.push(path);
+        name(what)
+    };
+
+    // Slow enough that a reply before it is done would be noticed.
+    let good = unit("good", "ExecStart=/bin/sleep 0.5\nExecStop=/bin/sleep 0.5");
+    assert!(!systemd.is_on(&good).unwrap());
+    systemd.stop(&good).unwrap();
+    systemd.start(&good).unwrap();
+    assert!(systemd.is_on(&good).unwrap());
+    systemd.stop(&good).unwrap();
+    assert!(!systemd.is_on(&good).unwrap());
+
+    let says = "ExecStart=/bin/sh -c 'systemd-notify --status=\"屏幕还亮着\"; exit 1'";
+    let says = unit("says", says);
+    let e = systemd.start(&says).unwrap_err();
+    assert_eq!(e, format!("屏幕还亮着（详细记录：journalctl -u {says}）"));
+    assert!(!systemd.is_on(&says).unwrap());
+    // It failed: stopping it has nothing to do.
+    systemd.stop(&says).unwrap();
+
+    let mute = unit("mute", "ExecStart=/bin/false");
+    let e = systemd.start(&mute).unwrap_err();
+    assert!(e.starts_with("它的启动命令失败了"), "{e}");
+
+    let stays = unit("stop", "ExecStart=/bin/true\nExecStopPost=/bin/false");
+    systemd.start(&stays).unwrap();
+    let e = systemd.stop(&stays).unwrap_err();
+    assert!(e.starts_with("它的停止命令失败了"), "{e}");
+    assert!(!systemd.is_on(&stays).unwrap());
+    for failed in [&says, &mute, &stays] {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "reset-failed", failed])
+            .status();
+    }
 }

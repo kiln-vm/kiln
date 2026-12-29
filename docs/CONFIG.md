@@ -1,6 +1,6 @@
 # Kiln 虚拟机配置参考
 
-[文档导航](INDEX.md) · [完整示例](#完整示例) · [CPU](#cpupin) · [时钟](#clock) · [自启与重启](#lifecycle) · [USB](#usb-设备) · [宿主机配置](#宿主机配置hosttoml) · [格式版本](#格式版本)
+[文档导航](INDEX.md) · [完整示例](#完整示例) · [CPU](#cpupin) · [时钟](#clock) · [自启、重启与服务](#lifecycle) · [带参数启动](#带参数启动参数组) · [USB](#usb-设备) · [宿主机配置](#宿主机配置hosttoml) · [格式版本](#格式版本)
 
 每台虚拟机一个 TOML 文件，存放在 `/etc/kiln/vms/<名称>.toml`。用 `kiln vm apply <文件>` 保存，用 `kiln plan <名称>` 查看启动计划。
 
@@ -27,6 +27,7 @@ autostart_order = 0        # 开机自启的顺序，小的先启动
 autostart_delay = "0s"     # 这台启动后等多久再启动下一台（s、m、h，最多 24h）
 on_crash = "stop"          # 崩溃后：stop（保持停止）| restart（重新启动）
 restart_limit = "3/10m"    # restart 时，10 分钟内最多重启 3 次，再崩溃就停下
+# services = ["kiln-gpu-handoff.service"]   # 虚拟机运行期间打开的宿主机服务，见下文「宿主机服务」
 
 [guest]
 os = "windows"             # windows | linux | other（默认）
@@ -159,6 +160,11 @@ set = { driftfix = "none" }  # 设置选项，没有就加上
 flag = "-device"
 value = "virtio-rng-pci,id=rng0"
 # id = "rng0"              # 不写时为 user:<序号>
+
+[[qemu.arg]]               # 参数组：平时不生效，kiln vm start win11 --with no-invtsc 才带上
+with = "no-invtsc"
+id = "cpu"
+unset = ["invtsc"]
 ```
 
 ## 字段说明
@@ -238,6 +244,14 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 - **期望状态**：`kiln vm start` 之后这台「应该运行」，`shutdown`、`stop` 或客户机自己关机之后「应该停止」。kilnd 按它行事，记在存储目录的 `desired.json`。
 - **开机自启**：宿主机重新开机后，只有 `autostart = true` 的虚拟机会启动，关机前在运行、但没有设 `autostart` 的不会。按 `autostart_order` 从小到大启动，同序按名称，每台启动成功后等该台设置的 `autostart_delay` 再启动下一台。启动失败会记为停止，同一次开机内重启 kilnd 不会再自动尝试。要 kilnd 开机就运行：`systemctl enable kilnd.service`。
 - **崩溃**：客户机崩溃（需要 `pvpanic` 设备和客户机系统自带的驱动）、QEMU 异常退出，或者 kilnd 不在时虚拟机停了，都算崩溃。`on_crash = "stop"` 时保持停止；`"restart"` 时重新启动，在 `restart_limit` 的时间窗里超过次数就停下，并在事件日志里记一笔。
+- **宿主机服务**：`services` 列出虚拟机运行期间要打开的 systemd 服务，用来做自己的准备和收尾，比如先让桌面放开要直通的显卡。启动时，先按顺序打开它们，再做 Kiln 的宿主机改动；停止时，改动全部还原后再倒着关掉。启动失败也会关掉。
+  - 只能写名为 `kiln-<名称>.service` 的服务，由 root 装到 `/etc/systemd/system`。这样，能改虚拟机配置的人开不了宿主机的其他服务。
+  - 服务打不开，虚拟机就不启动，并说明原因。服务用 `systemd-notify --status=…` 说的话会原样显示，单元里要写 `NotifyAccess=all`。
+  - 一般写成 `Type=oneshot` 加 `RemainAfterExit=yes`：`ExecStart=` 做准备，`ExecStopPost=` 收尾。准备失败时 `ExecStopPost=` 也会运行。
+  - 本来就开着的服务，Kiln 不动，虚拟机停止时也不关。几台虚拟机写了同一个服务，最后一台停止后才关。
+  - 打开、关闭各最多等 3 分钟，这期间其他虚拟机要排队等它。服务里不要调用 `kiln`，两边会互相等。
+  - 整台宿主机关机时，由 systemd 按单元里写的顺序关。要等虚拟机关完再关，就写 `Before=kilnd.service`。
+  - 要直通的设备宿主机正在用时，没写 `services` 会报错，写了只给警告，因为服务可能正是来让它放开的。服务打开后、换驱动前再查一次，还在用就不启动。
 - 每次运行怎么结束的，`kiln vm status <名称>` 和 `GET /v1/vms/{name}/status` 的 `last_exit` 能看到；QEMU 的日志用 `kiln vm logs <名称> latest` 看。
 
 ### 身份
@@ -303,7 +317,25 @@ btrfs 默认给每个文件的数据算校验和（CachyOS、Arch 等默认就�
 - **锁住的参数**：Kiln 必须用的参数（`name`、`S`、`nodefaults`、`no-user-config`、`action`、`qmp`、`vnc`、`sandbox`）不能改、不能删，也不能新加控制通道一类的选项（`-qmp`、`-monitor`、`-daemonize` 等），和插件是同一份清单（见 PLUGINS.md §12）。写了的话计划带错误、不能启动，并说明原因。`extra_args` 同样受限。插件新增或修改参数还要通过 [选项白名单](PLUGINS.md#12-插件限制与如何修改)。
 - **没用上**：改动指向的参数已不在计划里（比如删了那块磁盘），或要去掉的选项本来就没有，计划里提示「没用上」，不阻止启动。
 - **插件改了你改的**：计划里标出「插件 X 把你改的参数 … 从 … 改成了 …」（`plugin.overrode_edit`）。
-- **只用这一次启动**：`kiln vm start <名称> --edit '{ id = "cpu", unset = ["invtsc"] }'`，写法和 `[[qemu.arg]]` 一样（TOML 行内表），可写多个；`--skip-plugin <名称>` 这次不跑某个插件。不改配置，事件日志里记一笔。`kiln plan <名称>` 带同样的选项可以先预览。
+
+### 带参数启动（参数组）
+
+有些参数只是偶尔要用。给这几条 `[[qemu.arg]]` 写上同一个 `with = "<参数组>"`，它们平时就不生效，启动时加 `--with <参数组>` 才带上：
+
+```bash
+kiln vm start win11                 # 平时
+kiln vm start win11 --with input    # 带上 with = "input" 的那几条
+```
+
+| 选项 | 作用 |
+| :--- | :--- |
+| `--with <参数组>` | 带上配置里的一个参数组。没有这个名称时拒绝启动，并列出有哪些 |
+| `--edit '<TOML>'` | 临时改一个参数，写法和 `[[qemu.arg]]` 一样（TOML 行内表），如 `--edit '{ id = "cpu", unset = ["invtsc"] }'` |
+| `--skip-plugin <名称>` | 这次不跑某个插件 |
+
+- 三个选项都只对这一次启动生效，都可以写多个。不改配置，事件日志里记一笔。`kiln plan <名称>` 带同样的选项可以先预览。
+- 参数组的名称用小写字母、数字、`-` 和 `_`，以字母开头，最长 32 个字符。没带上的参数组，计划里会提示一句。
+- 运行中调整时，这次带上的参数组保持不变。开机自启和崩溃后自动重启不带任何参数组。
 
 ## 宿主机配置（host.toml）
 

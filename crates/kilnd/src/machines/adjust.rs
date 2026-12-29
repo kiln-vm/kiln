@@ -265,6 +265,7 @@ mod tests {
             change: HostChange::VfioBind {
                 address: "0000:01:00.0".into(),
                 from_driver: None,
+                force: false,
             },
         });
         assert!(restart_needed(&running, &again).is_empty());

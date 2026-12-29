@@ -1,8 +1,20 @@
-//! Host tuning for the vCPUs' CPUs and KVM: host changes, undone when the VM stops.
+//! The services the VM needs, and host tuning for the vCPUs' CPUs and KVM:
+//! host changes, undone when the VM stops.
 
 use super::*;
 
 impl Builder<'_> {
+    /// `[lifecycle] services`: the first changes made, the last undone.
+    pub(super) fn services(&mut self) {
+        let spec = self.spec;
+        for unit in &spec.lifecycle.services {
+            self.host_change(
+                format!("service:{unit}"),
+                HostChange::Service { unit: unit.clone() },
+            );
+        }
+    }
+
     pub(super) fn tuning(&mut self, placement: &Placement) {
         let t = &self.spec.cpu;
         let vm_cpus = placement.vcpu_set();

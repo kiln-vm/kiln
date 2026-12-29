@@ -70,6 +70,8 @@ pub enum Step {
         before: String,
         after: String,
     },
+    /// A systemd service that was off was started. Undo stops it.
+    Service { change: String, unit: String },
 }
 
 impl Step {
@@ -79,7 +81,8 @@ impl Step {
             | Step::NewIrqs { change, .. }
             | Step::Bind { change, .. }
             | Step::Module { change, .. }
-            | Step::AllowedCpus { change, .. } => change,
+            | Step::AllowedCpus { change, .. }
+            | Step::Service { change, .. } => change,
         }
     }
 }

@@ -44,7 +44,7 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 
 | 一览 | |
 | :--- | :--- |
-| 版本 | v0.9.3（[更新日志](docs/CHANGELOG.md)） |
+| 版本 | v0.10.0（[更新日志](docs/CHANGELOG.md)） |
 | 组成 | `kilnd`（root 守护进程）、`kiln`（命令行）；Unix socket 上的 HTTP + JSON API v1 |
 | 虚拟化 | QEMU + KVM，通过 QMP 控制；推荐 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu)，也可按宿主机或按虚拟机指定其他构建 |
 | 语言 | Rust 2024 edition，最低 Rust 1.88 |
@@ -66,7 +66,8 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
   `blockdev:disk0-file` 等）和来源：`kiln`、`config`、`once`、`plugin:<名称>`，或 `kiln+plugin:<名称>`
   这样的组合。文本输出单独列出插件新增和修改的参数；`--json` 给出完整结构，`--argv` 只打印渲染后的命令行。
 - **改参数不用改生成器。** 虚拟机文件里的 `[[qemu.arg]]` 按 ID 修改参数（`set`、`unset`、`value`、
-  `remove`），也可以新加参数。只想改这一次启动时，用 `kiln vm start <虚拟机> --edit '{ id = "cpu", unset = ["invtsc"] }'`
+  `remove`），也可以新加参数。偶尔才用的几条写上 `with = "<参数组>"`，平时不生效，启动时用
+  `kiln vm start <虚拟机> --with <参数组>` 带上。只想临时改一次时，用 `--edit '{ id = "cpu", unset = ["invtsc"] }'`
   和 `--skip-plugin <名称>`，不改文件；`kiln plan` 接受同样的选项，可先预览。
 - **有错误就不启动。** 每条提示带级别（`info`、`warn`、`error`）和稳定代码，如 `placement.pin_taken`、
   `pci.group_incomplete`。有错误的计划不能启动，`kiln plan` 以退出码 `2` 结束。预览不预留任何资源，真正启动时
@@ -129,12 +130,15 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
   （见[路线图](docs/ROADMAP.md)）。
 - **宿主机关机。** 整台宿主机关机时，kilnd 给所有虚拟机按电源键，最多等 `host.toml` 的 `[shutdown] timeout`
   （默认 2 分钟，最多 9 分钟），之后强制关掉剩下的。
+- **宿主机服务。** `[lifecycle] services` 列出虚拟机运行期间要打开的 systemd 服务（只限 `kiln-<名称>.service`），
+  用来做自己的准备和收尾，例如先让桌面放开显卡，关机后再还给它。服务在其他宿主机改动之前打开，全部还原后才关；
+  打不开就不启动，并说明原因。
 
 ### 设备
 
 - **带防护的 VFIO 直通。** `[[pci]]` 在生成计划时检查：设备要存在，IOMMU 要开启，同一 IOMMU 组的设备必须全部
   列出，桥设备拒绝，启动显卡给警告。宿主机正在用的设备（亮着的显示器、有已挂载分区或交换区的存储、默认路由的
-  网卡）直接报错，`force = true` 改为警告。启动时设备经 `driver_override` 换到 `vfio-pci`，停止时换回原驱动；
+  网卡）直接报错，`force = true` 或配置了宿主机服务时改为警告，换驱动前会再查一次。启动时设备经 `driver_override` 换到 `vfio-pci`，停止时换回原驱动；
   宿主机进程开着 `/dev/dri/*`、`/dev/nvidia*` 时拒绝解绑显卡，并列出这些进程。
 - **PCIe 布局。** 每个 PCIe 设备独占一个 root port，同一物理槽的功能合成一个多功能设备，另留 2 个空端口供热插拔。
 - **USB 热插拔与回插。** `[[usb]]` 按厂商和产品 ID 匹配（`optional = true` 时没插也照常启动）。运行中用
@@ -399,10 +403,10 @@ Debian/Ubuntu 上 CI 安装的是 `qemu-system-x86 qemu-utils swtpm`。Arch Linu
 和 `SHA256SUMS.txt`：
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.9.3/kiln-v0.9.3-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.9.3/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.9.3-linux-x86_64.tar.gz
+tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
 ```
 
 把解压出的 `kiln` 和 `kilnd` 复制到 `/usr/bin`（在它们所在的目录里执行
@@ -420,7 +424,7 @@ cd packaging/arch && makepkg -si
 ### 从源码构建
 
 ```bash
-git clone --branch v0.9.3 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.10.0 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -541,6 +545,7 @@ kiln vm shutdown debian
 | :--- | :--- |
 | 查看宿主机 | `kiln host`、`kiln host status`、`kiln host advice`、`kiln host cpus`、`kiln host changes` |
 | 预览改动 | `kiln plan <虚拟机> --edit '<行内 [[qemu.arg]]>'`、`kiln plan --file new.toml`、`kiln plan <虚拟机> --argv` |
+| 带参数启动 | `kiln vm start <虚拟机> --with <参数组>`：带上配置里 `with` 相同的几条 `[[qemu.arg]]` |
 | 安全编辑 | `kiln vm edit <虚拟机>`（在 `$VISUAL`/`$EDITOR` 中编辑，按 revision 校验）、`kiln vm history list <虚拟机>`、`kiln vm history revert <虚拟机> <id>` |
 | 运行中调优 | `kiln vm adjust <虚拟机> --pin 8-15 --nice -10 --performance on`，加 `--save` 保留 |
 | 插拔 USB | `kiln usb attach <虚拟机> 258a:01b6`、`kiln usb attach <虚拟机> --bus 3 --addr 4`、`kiln usb list <虚拟机>`、`kiln usb detach <虚拟机> <id>` |
@@ -600,7 +605,7 @@ restart_limit = "3/10m"
 
 | 节 | 主要字段（默认值） |
 | :--- | :--- |
-| `[lifecycle]` | `autostart`（false）、`autostart_order`（0）、`autostart_delay`（"0s"）、`on_crash`（"stop"）、`restart_limit`（"3/10m"） |
+| `[lifecycle]` | `autostart`（false）、`autostart_order`（0）、`autostart_delay`（"0s"）、`on_crash`（"stop"）、`restart_limit`（"3/10m"）、`services` |
 | `[guest]` | `os`（"other"） |
 | `[cpu]` | `cores`、`threads`（1）、`sockets`（1）、`model`（"host"）、`pin`（"exclusive"）、`emulator_cpus`、`iothread_cpus`、`cache`（"auto"）、`isolate_host`、`migrate_irqs`、`performance`、`vcpu_nice`、`guest_pm` |
 | `[memory]` | `size`、`prealloc`（false）、`hugepages`（false，2M 大页） |
@@ -613,7 +618,7 @@ restart_limit = "3/10m"
 | `[display]` · `[controllers]` | `type`（"vnc"，走 Unix socket · "none"）、`vga`、`resolution`、`tablet`（true）、`input`（false）；`usb`（true） |
 | `[kvm]` | `halt_poll_ns` |
 | `[identity]` | `seed`（保存时写入）、`uuid`、`serial`、`board_serial` |
-| `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | 插件 `name` + `config`；`binary`、`machine`、`extra_args`；按 ID 修改参数 |
+| `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | 插件 `name` + `config`；`binary`、`machine`、`extra_args`；按 ID 修改参数，`with` 归入参数组 |
 | `[[acpi_table]]` | `file`：额外的已编译 ACPI 表 |
 
 `/etc/kiln/host.toml`（可选，文件变化后自动重新读取）：
@@ -635,13 +640,13 @@ restart_limit = "3/10m"
 | 命令 | 作用 |
 | :--- | :--- |
 | `kiln status` · `version` · `whoami` | 守护进程状态和版本，以及守护进程按什么放行你 |
-| `kiln plan <虚拟机>` · `--file <toml>` | 启动计划；`--argv`、`--edit <toml>`（可重复）、`--skip-plugin <名称>`（可重复）；有错误时退出码为 2 |
+| `kiln plan <虚拟机>` · `--file <toml>` | 启动计划；`--argv`、`--with <参数组>`（可重复）、`--edit <toml>`（可重复）、`--skip-plugin <名称>`（可重复）；有错误时退出码为 2 |
 | `kiln host` | 探测到的宿主机：CPU、L3 域、KVM、IOMMU、PCI、USB、网桥、固件 |
 | `kiln host advice` · `status` · `cpus` · `changes` | 内核与 BIOS 建议、实时状态、CPU 占用、生效中的宿主机改动（回滚日志） |
 | `kiln host qemu [<程序>]` · `host config show\|apply\|edit` | 检查 QEMU 程序；查看或修改 `host.toml` |
 | `kiln vm list` · `show` · `apply <文件>` · `edit` · `delete` | 已保存的配置；`delete` 保留历史、磁盘和固件状态 |
 | `kiln vm history list\|show\|revert <虚拟机> [<id>]` | 配置的历史版本 |
-| `kiln vm start <虚拟机>` | 生成计划并启动；`--edit`、`--skip-plugin` 只对这次启动生效 |
+| `kiln vm start <虚拟机>` | 生成计划并启动；`--with <参数组>`、`--edit`、`--skip-plugin` 只对这次启动生效 |
 | `kiln vm shutdown <虚拟机> [--timeout <秒>]` · `stop` · `reset` · `pause` · `resume` | 电源操作（`shutdown` 按电源键，超时后强制停止） |
 | `kiln vm status [<虚拟机>]` | 状态、PID、运行时长、CPU、上次退出原因 |
 | `kiln vm adjust <虚拟机>` | `--pin`、`--emulator-cpus`、`--iothread-cpus`、`--nice`、`--isolate-host`、`--migrate-irqs`、`--performance`、`--halt-poll-ns`、`--save` |
@@ -678,7 +683,7 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
 
 | 仓库 | 作用 | 最新版本 | 语言 |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.9.3 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.10.0 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 按类别划分的补丁 | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.4.0 | Python |

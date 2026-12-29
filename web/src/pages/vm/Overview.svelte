@@ -23,7 +23,7 @@
   const SW: Record<string, string> = { on: '开', off: '关', auto: '自动' };
   const OS: Record<string, string> = { windows: 'Windows', linux: 'Linux', other: '其他' };
   const PIN: Record<string, string> = { exclusive: '独占', shared: '共享', none: '不绑', manual: '指定 CPU' };
-  const KIND: Record<string, string> = { write: '写入', new_irqs: '新中断', bind: '换驱动', module: '加载模块', allowed_cpus: '限制 CPU' };
+  const KIND: Record<string, string> = { write: '写入', new_irqs: '新中断', bind: '换驱动', module: '加载模块', allowed_cpus: '限制 CPU', service: '启动服务' };
 
   const gpu = $derived(
     (spec?.pci ?? [])

@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [架构](ARCHITECTURE.md) · [配置](CONFIG.md) · [插件](PLUGINS.md) · [验收与遗留项](ROADMAP.md#3-验收与遗留项)
 
-本页说明 v0.9.3 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
+本页说明 v0.10.0 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
 
 [守护进程](#4-kilnd) · [失联与重连](#接管与失联) · [网关](#5-kiln-gateway) · [命令行](#6-kiln命令行) · [API](#7-api) · [配置与计划](#8-配置与计划) · [文件位置](#9-文件与路径) · [验证](#10-验证)
 
@@ -45,7 +45,7 @@
 | `crates/kiln-hostinfo` | 库 | — | 只读宿主机探测 |
 | `crates/kiln-plan` | 库 | — | 计划引擎（纯函数）；插件协议与插件结果的检查规则 |
 | `crates/kiln-plugin` | 库 | — | 插件的清单、文件信任检查、沙箱运行、资源路径、安装与测试用例 |
-| `crates/kiln-exec` | 库 | — | 宿主机改动的执行与回滚：先读原值、写回滚日志再修改；VFIO 绑定、调频、中断迁移、KVM 参数、systemd 单元的 `AllowedCPUs`、虚拟机的 systemd scope |
+| `crates/kiln-exec` | 库 | — | 宿主机改动的执行与回滚：先读原值、写回滚日志再修改；VFIO 绑定、调频、中断迁移、KVM 参数、systemd 单元的 `AllowedCPUs`、虚拟机的 systemd scope、配置里的宿主机服务 |
 | `crates/kiln-qmp` | 库 | — | 异步 QMP 客户端：握手、按 ID 对应回复、事件流、连接断开时等待中的命令立即失败；状态、vCPU 线程、继续、暂停、关机、重置、退出、设备增删的封装；kilnd 用它启动和控制虚拟机 |
 | `plugins/asset-tag` | 示例插件 | — | 把资产标签写进 SMBIOS（Python，只用标准库） |
 | `plugins/examples/oem-strings-{rust,go,jq}` | 示例插件 | — | 同一个最小插件的 Rust、Go、shell + jq 版本：把配置里的字符串写进 SMBIOS OEM 字符串；Rust 版是工作区成员 |
@@ -121,10 +121,12 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 - 虚拟机自己的改动（VFIO 绑定）记在以虚拟机 ID 命名的日志里，停止时还原。
 - 计划里的 `performance` 调频和 `halt_poll_ns` 即使宿主机已经是这个值也会列出，这样共用的虚拟机都停止后才还原，运行中调整也不会把它们漏掉。
 - 其余改动在同时运行的虚拟机之间合并，各有一份日志：`_governor`（所有虚拟机的核的并集设为 `performance`）、`_isolate`（宿主机单元只能用所有开了隔离的虚拟机都不占用的核）、`_irqs`（中断同理）、`_kvm-<参数>`（值相同就共用，最后一台停止时还原；值不同时后启动的返回 409 `host_change_clash`）。虚拟机启停时重新计算。
-- VFIO：设备经 `driver_override` 换到 vfio-pci，需要时加载 vfio-pci 模块；停止时换回原驱动（原来没有驱动就恢复成没有驱动），模块由 Kiln 加载且没有设备在用时卸载，随它加载的 `vfio`、`vfio_pci_core`、`vfio_iommu_type1`（原来没加载、现在没人用的）一并卸载。宿主机进程打开着设备（`/dev/dri/*`、`/dev/nvidia*`）时拒绝解绑，并列出进程。
+- VFIO：设备经 `driver_override` 换到 vfio-pci，需要时加载 vfio-pci 模块；停止时换回原驱动（原来没有驱动就恢复成没有驱动），模块由 Kiln 加载且没有设备在用时卸载，随它加载的 `vfio`、`vfio_pci_core`、`vfio_iommu_type1`（原来没加载、现在没人用的）一并卸载。换驱动前再查一次宿主机是否在用这个设备（`force = true` 时不查），还在用就不启动；宿主机进程打开着设备（`/dev/dri/*`、`/dev/nvidia*`）时拒绝解绑，并列出进程。
+- 服务（`[lifecycle] services`）：经 D-Bus 打开，排在其他改动之前；其他改动全部还原后，按相反顺序关掉。每个服务一份日志 `_service-<名称>`（不带 `.service`），几台虚拟机共用时最后一台停止才关；本来就开着的不动。打开和关闭都等 systemd 的任务结束，最多 3 分钟，失败原因取服务的 `StatusText`。只接受 `kiln-<名称>.service`。宿主机关机时 kilnd 不关服务，由 systemd 按单元里的顺序关。
 - 中断：能移动的都移到宿主机的核上，直通设备的中断不动；每 CPU 中断和由内核管理的中断移不动，跳过；新中断的默认位置（`default_smp_affinity`）同样设置；还原时，运行期间新出现、仍在 Kiln 设的核上的中断改回原来的默认位置。
 - 隔离：经 D-Bus 给 `init.scope`、`system.slice`、`user.slice` 设运行时的 `AllowedCPUs`。QEMU 和辅助进程启动后放进 `machine.slice` 下的 `kiln-<虚拟机 ID>.scope`，不受这个限制；计划里有隔离而放不进 scope 时启动失败，没有隔离时失败只记日志。
-- 启动失败的任何一步（改动、QEMU、QMP）都会还原已做的改动。kilnd 重启后：仍在运行的虚拟机保留其改动，其余日志全部还原，共享改动按正在运行的虚拟机重新计算。kilnd 只是退出时不还原（虚拟机还在运行）。
+- 启动失败的任何一步（改动、QEMU、QMP）都会还原已做的改动；还原不完全时，原因附在错误信息后面。kilnd 重启后：仍在运行的虚拟机保留其改动，其余日志全部还原，共享改动按正在运行的虚拟机重新计算。kilnd 只是退出时不还原（虚拟机还在运行）。
+- 关机和强制停止的等待上限只算到 QEMU 退出，之后还原宿主机改动的时间不计入。
 - kilnd 不是 root 时改动会因权限失败，启动随之失败并说明原因。
 
 ### 审计与服务隔离
@@ -232,7 +234,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `host`：宿主机信息摘要（CPU 与 L3 域、内存、KVM、IOMMU、PCI、USB、固件）；`host --advice` / `host advice`：内核参数和 BIOS 的检查与建议值；`host status`：主机名、机型、BIOS、系统、运行时间、负载、可用内存与 QEMU 版本；`host cpus`：宿主机保留核与运行中虚拟机的 CPU 分配；`host changes`：正在生效的宿主机改动（回滚日志）；`host qemu [<路径>]`：检查默认或指定 QEMU 可执行文件；`host config show|apply|edit`：查看、应用或通过 `$VISUAL`/`$EDITOR` 编辑 `host.toml`；
   - `vm list`（带运行状态）、`vm show <名称>`、`vm apply <文件>`（名称取自文件）、`vm edit <名称>`（通过 `$VISUAL`/`$EDITOR` 编辑并按 `revision` 校验保存）、`vm delete <名称>`（删除已停止虚拟机的配置，保留历史，不动磁盘与固件状态）；
   - `vm history list|show|revert <名称> [<id>]`：查看或回滚历史配置版本；
-  - `vm start <名称>`、`vm shutdown <名称> [--timeout 秒]`、`vm stop <名称>`、`vm reset|pause|resume <名称>`、`vm status [<名称>]`（含运行时长与上次退出信息）、`vm adjust <名称> [--pin …] [--emulator-cpus …] [--iothread-cpus …] [--nice …] [--isolate-host on|off] [--migrate-irqs on|off] [--performance on|off] [--halt-poll-ns …] [--save]`；
+  - `vm start <名称> [--with 参数组] [--edit TOML] [--skip-plugin 名称]`：选项只对这一次启动生效，都可重复；`--with` 带上配置里的一个参数组（`[[qemu.arg]]` 的 `with`）；
+  - `vm shutdown <名称> [--timeout 秒]`、`vm stop <名称>`、`vm reset|pause|resume <名称>`、`vm status [<名称>]`（含运行时长与上次退出信息）、`vm adjust <名称> [--pin …] [--emulator-cpus …] [--iothread-cpus …] [--nice …] [--isolate-host on|off] [--migrate-irqs on|off] [--performance on|off] [--halt-poll-ns …] [--save]`；
   - `vm vnc <名称> [--control] [--listen 地址] [--once]`：通过 `Upgrade: kiln-vnc`（审计标识 `kiln-client: cli`）把运行中虚拟机的远程画面桥接到本地 TCP 端口；
   - `vm snapshot list|create|revert|delete <名称> [<id>] [--label 名称]`：关机状态的快照；
   - `vm logs <名称>`：列出保留日志的运行；`vm logs <名称> <运行>|latest [--process qemu]`：一个进程这次运行的日志（最后 256 KiB）；
@@ -243,7 +246,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `stats [--all]`：宿主机 CPU 与运行中虚拟机 vCPU / VM-exit 监控采样（默认最新一条，`--all` 显示内存保留的全部历史）；
   - `audit [--vm 名称] [--limit 条数]`：审计日志，默认最近 50 条，按时间顺序输出；
   - `bench [--cpus 列表] [--seconds 秒] [--interval-us 微秒] [--priority 0-99]`：在宿主机这一侧测定时器唤醒延迟，输出每个核的最小、平均、p99、p99.9、最大延迟、超过 100 µs 的次数、每秒中断数和最多的三个中断源；
-  - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；插件新增或修改的参数和宿主机改动单独标出；计划有错误时退出码为 2；
+  - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；`plan <名称>` 接受和 `vm start` 一样的 `--with`、`--edit`、`--skip-plugin`；插件新增或修改的参数和宿主机改动单独标出；计划有错误时退出码为 2；
   - `plugin list` / `plugin install <目录>` / `plugin test <目录> [--fixture <用例>] [--bless]` / `plugin input <目录> --fixture <用例>`：直接操作插件目录，不经过 kilnd；默认安装位置需要 root；`test` 把每个用例运行两次，结果不同即失败；`input` 打印插件在该用例下读到的完整输入。
 - 通用参数：`--socket`（或环境变量 `KILN_SOCKET`）、`--json`。
 - 连接失败时给出原因提示：socket 不存在、没有权限（需要加入 `kiln` 组）、socket 已失效。
@@ -265,7 +268,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/host/cpus` | 现在的 CPU 分配（`CpuAllocation`）：宿主机保留的 CPU，以及每台运行中虚拟机的 `cpu.threads` 和线程位置 |
 | `GET /v1/host/advice` | 内核参数和 BIOS 的检查（`HostAdvice`），只给建议，什么也不改：硬件虚拟化（SVM / VT-x）和 `/dev/kvm`；IOMMU（没开时给 BIOS 选项，Intel 还建议 `intel_iommu=on`；开了而没有 `iommu` 参数时建议 `iommu=pt`）；`nohz_full` 和 `rcu_nocbs` 的建议值为宿主机保留核以外的在线 CPU（按 `host.toml` 的 `cpu.reserved`，内核不支持 `nohz_full` 时只建议 `rcu_nocbs`）；`isolcpus` 只说明不建议，已设置时警告；SMT 状态；TSC 不稳定时警告，并指向 [HOST_TSC.md](HOST_TSC.md)。`cmdline` 列出要加或要改的内核参数，重启后生效。`host.toml` 有错误时 422 `host_config_invalid` |
 | `GET /v1/host/status` | 宿主机现在的状态（`HostStatus`）：主机名、DMI 厂商和型号（`product_version` 像型号名时用它，否则用 `product_name`；跳过 `To Be Filled By O.E.M.` 这类占位值）、BIOS 版本、os-release 的 `PRETTY_NAME`、运行时间、负载、内存总量和可用量、QEMU 版本（虚拟机默认用的那个 QEMU 的 `--version` 第一行，每个可执行文件只问一次）。随时会变，计划不用它 |
-| `GET /v1/host/changes` | 正在生效的宿主机改动，来自回滚日志，按所有者分组（`HostChangeGroup`）：虚拟机自己的（VFIO）在前，共用的（`_isolate`、`_irqs`、`_governor`、`_kvm-<参数>`）在后，各带需要它的虚拟机和每一步的对象、原值、现值 |
+| `GET /v1/host/changes` | 正在生效的宿主机改动，来自回滚日志，按所有者分组（`HostChangeGroup`）：虚拟机自己的（VFIO）在前，共用的（`_isolate`、`_irqs`、`_governor`、`_kvm-<参数>`、`_service-<名称>`）在后，各带需要它的虚拟机和每一步的对象、原值、现值 |
 | `GET /v1/log?vm=<名称>&limit=<条数>` | kilnd 的事件记录（`LogEntry`：序号、时间、虚拟机、级别、内容），旧的在前，默认最多 200 条：状态变化、宿主机改动完成或还原时的警告、启动失败、关机和强制停止、运行怎么结束的、开机自启和崩溃重启、复位、运行中调整、USB 接入和拔出、kilnd 重启后的接管。按当前名称解析出的 ID 筛选，名称不存在时返回空列表。这个接口给的是内存里的最新 1000 条，kilnd 重启后清空；每台虚拟机的另存在它的 `events.jsonl` |
 | `GET /v1/audit?vm=<名称>&limit=<条数>` | 审计日志（`AuditEntry`），新的在前，默认 200 条、最多 5000 条；读当前文件和轮转下来的旧文件。读不了时 500 `audit_unreadable`；没设审计文件时为空 |
 | `POST /v1/host/bench` | 请求体 `BenchRequest`（各项都可省）：`cpus`（默认所有在线、且没有运行中虚拟机的 vCPU 可能用到的核）、`seconds`（1–300，默认 10）、`interval_us`（100–100000，默认 1000）、`priority`（SCHED_FIFO 优先级 1–99，0 为普通调度，默认 80）。每个核一个线程，绑在这个核上，用 `clock_nanosleep`（`CLOCK_MONOTONIC`，绝对时间）每隔 `interval_us` 醒一次，记下比预定时刻晚了多久（与 cyclictest 同法）；同时对比前后的 `/proc/interrupts`。返回 `BenchResult`：每个核的延迟统计（1 µs 精度直方图算分位数）、每秒中断数和最多的三个中断源，实际的调度方式（拿不到 SCHED_FIFO 时退回普通调度并说明），时钟源，没测的核和原因（不在线；虚拟机的 vCPU 可能用到：`exclusive` 和核列表看 vCPU 的核，`shared` 看共享池，`none` 看全部在线核；kilnd 不能在这个核上运行），提示（测量本身每秒带来的 LOC 中断数；时钟源不是 tsc）。测完才返回；同时只能有一个测量，否则 409 `bench_running`；参数不对或没有可测的核 422 `invalid_bench` |
@@ -299,7 +302,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `POST /v1/disks` | 请求体 `{"path", "size"}`：用 `qemu-img create -f qcow2` 建一个空镜像，返回 `{"path", "size_mib"}`，文件权限 600。路径必须是绝对路径、以 `.qcow2` 结尾、不含 `..`；大小 1M 到 64T（`128G`、`1T` 这样写）。路径上已有任何东西（包括符号链接）时 409 `disk_exists`，不覆盖；默认目录不存在时自动建，其他目录必须已存在，否则 422 `bad_disk`；qemu-img 失败或 60 秒没完成时 500 `disk_create_failed`，并删掉没建完的文件 |
 | `POST /v1/edit` | 请求体 `{"text", "edits": [{"path": ["cpu", "cores"], "value": 4}, …]}`：在原文上按字段改，保留注释，并解析结果。`path` 由键和位置组成（`["disk", 0, "path"]`，位置等于长度时追加），`value` 为空或 `null` 时删除；对象写成段落，对象数组写成 `[[…]]`，`[[…]]` 里的对象写成行内表（`set = { base = "utc" }`）；只为放 `[[qemu.arg]]` 新建的上一级段落不单独写出 `[qemu]`。返回 `{"text", "spec", "issues"}`，什么也不保存。原文不是 TOML 或路径对不上时 422 |
 | `GET /v1/vms/{name}/plan` | 已保存配置的启动计划（插件已执行） |
-| `POST /v1/vms/{name}/plan` | 请求体 `StartOptions`（`{"args": [...], "skip_plugins": [...]}`，`args` 的每一项和配置里的 `[[qemu.arg]]` 同样写法）：带这些只用这一次启动的改动时的计划，用来启动前预览。改动写法不对 422 `invalid_start_options`，带 `issues`（路径如 `args[0]`） |
+| `POST /v1/vms/{name}/plan` | 请求体 `StartOptions`（`{"with": [...], "args": [...], "skip_plugins": [...]}`，`with` 是配置里参数组的名称，`args` 的每一项和配置里的 `[[qemu.arg]]` 同样写法）：带这些只用这一次启动的改动时的计划，用来启动前预览。改动写法不对 422 `invalid_start_options`，带 `issues`（路径如 `with[0]`、`args[0]`） |
 | `POST /v1/plan` | 请求体为 TOML，返回未保存配置的计划，用于预览修改 |
 
 ### 运行与设备
@@ -309,7 +312,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `GET /v1/vms/{name}/status` | 运行状态（`stopped`、`starting`、`running`、`paused`、`shutting_down`、`stopping`、`lost`）；运行时另有 QEMU 进程号、CPU 位置和运行时长；上次运行结束过的有 `last_exit`（`VmStatus`）；配置不存在时 404 |
 | `GET /v1/vms/{name}/logs` | 保留日志的运行（`LogRun`：`run` 是启动的毫秒时间，`processes` 是记了日志的进程），新的在前，最多 10 次 |
 | `GET /v1/vms/{name}/logs/{run}/{process}` | 一个进程这次运行的日志（`LogText`），最多最后 256 KiB，截断时 `truncated` 为 true 并从整行开始；没有 404 |
-| `POST /v1/vms/{name}/start` | 请求体可省略，或是 `StartOptions`：只用这一次启动的参数改动和不跑的插件，不写进配置，启动成功后在事件日志里记一笔；写法不对 422 `invalid_start_options`。在这一刻按其他虚拟机的占用生成计划并启动，客户机运行后返回 `VmStatus`。计划分到的 CPU 在启动前被别的虚拟机占走时，重新生成计划再试，最多 3 次。已在运行 409 `already_running`；CPU 一直被占 409 `cpu_clash`；计划有错误，或计划含宿主机改动而 kilnd 不是以 root 运行（启动前就拒绝，宿主机不动）422 `not_startable`；正在拍快照或回滚 409 `vm_busy`；QEMU 或辅助进程启动失败 500 `start_failed` |
+| `POST /v1/vms/{name}/start` | 请求体可省略，或是 `StartOptions`：只用这一次启动的参数组、参数改动和不跑的插件，不写进配置，启动成功后在事件日志里记一笔；写法不对 422 `invalid_start_options`。在这一刻按其他虚拟机的占用生成计划并启动，客户机运行后返回 `VmStatus`。计划分到的 CPU 在启动前被别的虚拟机占走时，重新生成计划再试，最多 3 次。已在运行 409 `already_running`；CPU 一直被占 409 `cpu_clash`；计划有错误，或计划含宿主机改动而 kilnd 不是以 root 运行（启动前就拒绝，宿主机不动）422 `not_startable`；正在拍快照或回滚 409 `vm_busy`；QEMU 或辅助进程启动失败 500 `start_failed` |
 | `POST /v1/vms/{name}/shutdown?timeout=<秒>` | 按电源键，等客户机自己关机，超时后强制停止；不写 `timeout` 时用 `host.toml` 的 `[shutdown] timeout`。返回 `{"vm","how"}`，`how` 为 `graceful` 或 `forced` |
 | `POST /v1/vms/{name}/stop` | 立即停止 QEMU，返回同上；失联的虚拟机按进程身份结束，确认结束后释放资源 |
 | `POST /v1/vms/{name}/reset` | 复位，返回 `VmStatus` |
@@ -405,7 +408,9 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
     - 矛盾的组合报错；`clock.summary` 提示列出实际取值。
   - **CPU 选项**：`host` 型号加 `migratable=off`；`invtsc` 仅在宿主机有恒定 TSC 时开启；AMD 且客户机有超线程时开启 `topoext`。
   - **ACPI 表**：每个 `[[acpi_table]]` 生成一个 `-acpitable file=…`（ID `acpitable<序号>`）。
-  - **直通检查**：设备不存在、IOMMU 未开启、同组设备没有全部列出、桥设备，都报错；启动显卡给出警告；驱动不是 vfio-pci 的设备列为 `vfio_bind` 改动。
+  - **直通检查**：设备不存在、IOMMU 未开启、同组设备没有全部列出、桥设备，都报错；启动显卡给出警告；宿主机正在用的设备报错（`pci.host_in_use`），写了 `force = true` 或 `[lifecycle] services` 时改为警告；驱动不是 vfio-pci 的设备列为 `vfio_bind` 改动。
+  - **宿主机服务**：`[lifecycle] services` 的每一项列为 `service` 改动，排在最前；宿主机上没有这个单元时报错（`service.not_found`，由 kilnd 检查）。
+  - **参数组**：带 `with` 的 `[[qemu.arg]]` 只在启动时要求了这一组才进计划（`qemu.arg_sets`），没带的提示一句（`qemu.arg_sets_left_out`）。
   - **宿主机调优**：即使 `halt_poll_ns` 或调频策略已经是目标值，计划仍列出这些需求，便于多台虚拟机共享改动并在最后一台退出后还原。
   - **身份**：每个值由 SHA-256(种子 ‖ `kiln-identity-v1:` ‖ 标签) 派生，配置里写明的值优先。
 - **计划格式**：带 `plan_version`（当前为 2），已分配 ID 时带 `vm_id`。每个 QEMU 参数和每项宿主机改动都有唯一 ID 和来源；所有计划类型拒绝未知字段。
@@ -474,9 +479,9 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - CPU 分配：默认保留（两个 L3 域各留一个核）、独占虚拟机整核分配且互不重叠、共享池、核不够时报错并列出占用者、CPU 列表冲突与用到保留核、手动保留；旧版本文件迁移时保留注释；
   - 启动与电源操作（无客户机系统的 QEMU）：按 `placement` 把每个 vCPU 线程绑到指定 CPU、其他线程绑到 emulator CPU；两台虚拟机的计划分到同一批 CPU 时后启动的被拒绝；独占虚拟机启动、停止时共享虚拟机被挪到新的共享池；暂停、继续、重置；强制停止后进程被回收、可以再次启动；没有系统响应电源键时超时后强制停止；拒绝有错误的计划；QEMU 拒绝参数时报出它自己的错误信息且不留下进程；swtpm 先就绪、随 QEMU 一起退出；
   - 真实客户机（需设置 `KILN_TEST_IMAGE`，CI 不运行）：用 Debian 13 官方云镜像，按配置生成计划、启动、等到登录提示、按电源键，客户机自行关机；带 `-no-shutdown` 时（客户机关机后 QEMU 只暂停、不退出），kilnd 收到 QMP 的 `SHUTDOWN` 事件后让 QEMU 退出，仍算正常关机；
-  - 宿主机改动（`kiln-exec`，假的 sysfs 目录树 + 假内核 + 假 systemd）：执行和还原；每个写入位置分别注入失败和中途被杀，之后还原到逐字节相同；别人改过的值保留并警告；宿主机重启后的日志作废；VFIO 换驱动和换回、设备被宿主机进程打开时拒绝；中断移不动时跳过；单元的 `AllowedCPUs`；用户级 systemd 上真实建 scope；
+  - 宿主机改动（`kiln-exec`，假的 sysfs 目录树 + 假内核 + 假 systemd）：执行和还原；每个写入位置分别注入失败和中途被杀，之后还原到逐字节相同；别人改过的值保留并警告；宿主机重启后的日志作废；VFIO 换驱动和换回、设备被宿主机进程打开时拒绝；中断移不动时跳过；单元的 `AllowedCPUs`；换驱动前发现宿主机还在用设备；服务的打开、关闭、失败和中途被杀；用户级 systemd 上真实建 scope、真实启停服务；
   - 高危设备：探测正在显示的显卡、挂载和交换区所在的存储、默认路由的网卡（这台电脑上与实际一致）；直通它们报错，`force = true` 时警告；
-  - 多台虚拟机（真实 QEMU + 假宿主机）：共享改动合并、KVM 参数冲突被拒、一台停止后保留另一台需要的、kilnd 重启后保留、全部停止后还原；启动失败（改动做不成、QEMU 出错）时全部还原；
+  - 多台虚拟机（真实 QEMU + 假宿主机）：共享改动合并、KVM 参数冲突被拒、一台停止后保留另一台需要的、kilnd 重启后保留、全部停止后还原；启动失败（改动做不成、QEMU 出错）时全部还原；服务先开后关、多台共用、kilnd 重启后不重开、关得慢时不误报没关机；
   - 运行中调整（真实 QEMU + 假宿主机）：移动 vCPU、改优先级、开关宿主机调优、运行记录随之更新、要重启的改动被拒、占用别的虚拟机的核被拒；API 上的 `restart_needed`、保存后配置保留其余内容、非法值 422；`Tune` 写回配置时保留注释；独占虚拟机调整时保留现在的核；
   - 内核参数与 BIOS 建议：`nohz_full`、`rcu_nocbs`、`iommu=pt`、Intel 的 `intel_iommu=on`、已设置时不再建议、`isolcpus` 只说明或警告、内核不支持 `nohz_full`、没开硬件虚拟化；
   - 配置格式 schema 2：拆分 `[tuning]`、开关写成 on/off、`pin = "auto"` 等于默认；

@@ -76,6 +76,7 @@ pub(crate) fn build(spec: &VmSpec, host: &HostInfo, ctx: &PlanContext) -> Plan {
     b.clock = clock::resolve(spec, host, &placement, &mut b.notes);
     let identity = b.identity();
 
+    b.services();
     b.base(&identity);
     let firmware = b.firmware();
     b.machine_cpu_memory(&placement, firmware.as_ref());

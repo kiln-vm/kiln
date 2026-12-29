@@ -41,8 +41,14 @@ pub(super) async fn preview_start(
     Path(name): Path<String>,
     Json(once): Json<StartOptions>,
 ) -> Result<Json<Plan>, Failure> {
-    check_start_options(&once)?;
-    let spec = stored_spec(&d, &name).await?;
+    let issues = once.issues();
+    if !issues.is_empty() {
+        return Err(crate::start::Error::Options(issues).into());
+    }
+    let spec = stored_spec(&d, &name)
+        .await?
+        .with_arg_sets(&once.with)
+        .map_err(crate::start::Error::Options)?;
     Ok(Json(make_plan(&d, &spec, None, Some(once)).await))
 }
 
@@ -92,18 +98,4 @@ pub(super) fn invalid_config(issues: Vec<kiln_api::Issue>) -> Failure {
 pub(super) async fn stored_spec(d: &Arc<Daemon>, name: &str) -> Result<kiln_spec::VmSpec, Failure> {
     let doc = read_vm(d, name).await?;
     doc.spec.ok_or_else(|| invalid_config(doc.issues))
-}
-
-/// `invalid_start_options` when the one-time changes are not valid.
-pub(super) fn check_start_options(once: &StartOptions) -> Result<(), Failure> {
-    let issues = once.issues();
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(Failure::with_issues(
-            ErrorCode::InvalidStartOptions,
-            "the one-time changes are not valid",
-            issues,
-        ))
-    }
 }

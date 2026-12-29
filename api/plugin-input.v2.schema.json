@@ -303,10 +303,33 @@
       "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it. Only these kinds\nexist: a new kind is a core change in `kiln-exec`, with its own undo.",
       "oneOf": [
         {
+          "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "service"
+              ],
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "unit",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Rebind a PCI function to vfio-pci.",
           "properties": {
             "address": {
               "type": "string"
+            },
+            "force": {
+              "description": "Also when the host is using it (`[[pci]] force`).",
+              "type": "boolean"
             },
             "from_driver": {
               "type": [

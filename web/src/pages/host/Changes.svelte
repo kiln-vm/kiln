@@ -15,11 +15,13 @@
     bind: '换驱动',
     module: '加载模块',
     allowed_cpus: '限制 CPU',
+    service: '启动服务',
   };
 
   function ownerLabel(o: string): string {
     if (OWNER[o]) return OWNER[o];
     if (o.startsWith('_kvm-')) return `KVM 参数 ${o.slice(5)}`;
+    if (o.startsWith('_service-')) return `服务 ${o.slice(9)}`;
     return `虚拟机 ${o} 自己的改动`;
   }
 </script>

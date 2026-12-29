@@ -449,6 +449,8 @@ pub struct Machine {
     /// An explicit stop request, handled by the task owning the process.
     kill: tokio::sync::Notify,
     state: watch::Sender<State>,
+    /// QEMU is gone. `Stopped` comes later, once the host is as it was.
+    exited: watch::Sender<bool>,
     changes: broadcast::Sender<StateChange>,
     log: Arc<EventLog>,
     /// The task following its events; aborted when kilnd lets go of it.
@@ -613,6 +615,7 @@ impl Machines {
                 .host_changes
                 .iter()
                 .map(|c| match c.change {
+                    HostChange::Service { .. } => "启动服务",
                     HostChange::VfioBind { .. } => "把直通设备换到 vfio-pci",
                     HostChange::KvmParam { .. } => "改 KVM 参数",
                     HostChange::CpuGovernor { .. } => "调频",
@@ -765,6 +768,7 @@ impl Machines {
                     qmp: Mutex::new(Arc::new(qmp)),
                     kill: Default::default(),
                     state: watch::channel(State::Running).0,
+                    exited: watch::channel(false).0,
                     changes: self.changes.clone(),
                     log: self.log.clone(),
                     supervisor: Mutex::new(None),

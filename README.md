@@ -55,7 +55,7 @@ a planner you can dry-run, and a daemon that cleans up after itself.
 
 | At a glance | |
 | :--- | :--- |
-| Version | v0.9.3 ([changelog](docs/CHANGELOG.md), in Chinese) |
+| Version | v0.10.0 ([changelog](docs/CHANGELOG.md), in Chinese) |
 | Components | `kilnd` (root daemon), `kiln` (CLI); HTTP + JSON API v1 on a Unix socket |
 | Hypervisor | QEMU with KVM, controlled over QMP; recommended: [kiln-qemu](https://github.com/kiln-vm/kiln-qemu), any other build can be selected per host or per VM |
 | Language | Rust 2024 edition, minimum Rust 1.88 |
@@ -81,9 +81,11 @@ English; some plan notes and host advice are still printed in Chinese.
   text view lists what plugins added or changed; `--json` gives the full structure and
   `--argv` prints only the rendered command line.
 - **Edits without forking the generator.** `[[qemu.arg]]` entries in the VM file change an
-  argument by ID (`set`, `unset`, `value`, `remove`) or add a new one. For a single start,
-  `kiln vm start <vm> --edit '{ id = "cpu", unset = ["invtsc"] }'` and `--skip-plugin
-  <name>` apply without changing the file; `kiln plan` takes the same options to preview them.
+  argument by ID (`set`, `unset`, `value`, `remove`) or add a new one. Entries needed only
+  now and then get `with = "<set>"`: they stay out until a start asks for them with
+  `kiln vm start <vm> --with <set>`. For a one-off change, `--edit '{ id = "cpu", unset =
+  ["invtsc"] }'` and `--skip-plugin <name>` apply without changing the file; `kiln plan`
+  takes the same options to preview them.
 - **Errors stop the start.** Notes carry a level (`info`, `warn`, `error`) and a stable code
   such as `placement.pin_taken` or `pci.group_incomplete`. A plan with an error cannot
   start and `kiln plan` exits with status `2`. A preview reserves nothing; the real start
@@ -168,6 +170,11 @@ English; some plan notes and host advice are still printed in Chinese.
 - **Host shutdown.** When the whole host shuts down, kilnd presses every VM's power button and
   waits up to `host.toml` `[shutdown] timeout` (default 2 min, at most 9 min) before forcing
   the rest off.
+- **Host services.** `[lifecycle] services` names systemd services (only
+  `kiln-<name>.service`) that are on while the VM runs, for setup and cleanup of your own,
+  such as taking a graphics card from the desktop and handing it back after shutdown. They
+  start before every other host change and stop once all of those are undone. If one fails,
+  the VM does not start and you are told why.
 
 ### Devices
 
@@ -175,7 +182,8 @@ English; some plan notes and host advice are still printed in Chinese.
   device must exist, the IOMMU must be on, every device of its IOMMU group must be listed,
   bridges are refused, and the boot display gets a warning. Devices the host is using — a
   lit display, storage with mounted partitions or swap, the default-route NIC — are an
-  error unless `force = true` turns it into a warning. At start, devices move to `vfio-pci`
+  error; `force = true` or a configured host service turns it into a warning, and the host
+  is checked again right before the driver changes. At start, devices move to `vfio-pci`
   through `driver_override` and go back to their original driver on stop; kilnd refuses to
   unbind a GPU while host processes hold `/dev/dri/*` or `/dev/nvidia*` open, and lists them.
 - **PCIe layout.** Every PCIe device gets its own root port, functions of one physical slot
@@ -473,10 +481,10 @@ Each [release](https://github.com/kiln-vm/kiln/releases) has a Linux x86_64 arch
 `kiln` and `kilnd` binaries and a `SHA256SUMS.txt`:
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.9.3/kiln-v0.9.3-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.9.3/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.9.3-linux-x86_64.tar.gz
+tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
 ```
 
 Copy the extracted `kiln` and `kilnd` to `/usr/bin` (from the directory that holds them:
@@ -495,7 +503,7 @@ cd packaging/arch && makepkg -si
 ### From source
 
 ```bash
-git clone --branch v0.9.3 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.10.0 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -619,6 +627,7 @@ kiln vm shutdown debian
 | :--- | :--- |
 | See the host | `kiln host`, `kiln host status`, `kiln host advice`, `kiln host cpus`, `kiln host changes` |
 | Preview a change | `kiln plan <vm> --edit '<inline [[qemu.arg]]>'`, `kiln plan --file new.toml`, `kiln plan <vm> --argv` |
+| Start with extra arguments | `kiln vm start <vm> --with <set>`: adds the `[[qemu.arg]]` entries of the configuration whose `with` names that set |
 | Edit safely | `kiln vm edit <vm>` (in `$VISUAL`/`$EDITOR`, checked against the revision), `kiln vm history list <vm>`, `kiln vm history revert <vm> <id>` |
 | Retune a running VM | `kiln vm adjust <vm> --pin 8-15 --nice -10 --performance on`, add `--save` to keep it |
 | Plug USB in and out | `kiln usb attach <vm> 258a:01b6`, `kiln usb attach <vm> --bus 3 --addr 4`, `kiln usb list <vm>`, `kiln usb detach <vm> <id>` |
@@ -678,7 +687,7 @@ restart_limit = "3/10m"
 
 | Section | Main keys (default) |
 | :--- | :--- |
-| `[lifecycle]` | `autostart` (false), `autostart_order` (0), `autostart_delay` ("0s"), `on_crash` ("stop"), `restart_limit` ("3/10m") |
+| `[lifecycle]` | `autostart` (false), `autostart_order` (0), `autostart_delay` ("0s"), `on_crash` ("stop"), `restart_limit` ("3/10m"), `services` |
 | `[guest]` | `os` ("other") |
 | `[cpu]` | `cores`, `threads` (1), `sockets` (1), `model` ("host"), `pin` ("exclusive"), `emulator_cpus`, `iothread_cpus`, `cache` ("auto"), `isolate_host`, `migrate_irqs`, `performance`, `vcpu_nice`, `guest_pm` |
 | `[memory]` | `size`, `prealloc` (false), `hugepages` (false, 2M pages) |
@@ -691,7 +700,7 @@ restart_limit = "3/10m"
 | `[display]` · `[controllers]` | `type` ("vnc" over a Unix socket · "none"), `vga`, `resolution`, `tablet` (true), `input` (false); `usb` (true) |
 | `[kvm]` | `halt_poll_ns` |
 | `[identity]` | `seed` (written on save), `uuid`, `serial`, `board_serial` |
-| `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | plugin `name` + `config`; `binary`, `machine`, `extra_args`; argument edits by ID |
+| `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | plugin `name` + `config`; `binary`, `machine`, `extra_args`; argument edits by ID, grouped into sets by `with` |
 | `[[acpi_table]]` | `file`: extra compiled ACPI tables |
 
 `/etc/kiln/host.toml` (optional, re-read when it changes):
@@ -715,13 +724,13 @@ All commands accept `--socket <path>` (env `KILN_SOCKET`, default `/run/kiln/kil
 | Command | What it does |
 | :--- | :--- |
 | `kiln status` · `version` · `whoami` | daemon health and version, and how the daemon authorized you |
-| `kiln plan <vm>` · `--file <toml>` | the start plan; `--argv`, `--edit <toml>` (repeatable), `--skip-plugin <name>` (repeatable); exit status 2 on errors |
+| `kiln plan <vm>` · `--file <toml>` | the start plan; `--argv`, `--with <set>` (repeatable), `--edit <toml>` (repeatable), `--skip-plugin <name>` (repeatable); exit status 2 on errors |
 | `kiln host` | probed host: CPUs, L3 domains, KVM, IOMMU, PCI, USB, bridges, firmware |
 | `kiln host advice` · `status` · `cpus` · `changes` | kernel/BIOS advice, live status, CPU holders, active host changes (undo journals) |
 | `kiln host qemu [<binary>]` · `host config show\|apply\|edit` | check a QEMU binary; view or update `host.toml` |
 | `kiln vm list` · `show` · `apply <file>` · `edit` · `delete` | stored configurations; `delete` keeps history, disks and firmware state |
 | `kiln vm history list\|show\|revert <vm> [<id>]` | earlier versions of a configuration |
-| `kiln vm start <vm>` | plan and start; `--edit`, `--skip-plugin` for this start only |
+| `kiln vm start <vm>` | plan and start; `--with <set>`, `--edit`, `--skip-plugin` for this start only |
 | `kiln vm shutdown <vm> [--timeout <s>]` · `stop` · `reset` · `pause` · `resume` | power control (`shutdown` presses the power button, then stops after the timeout) |
 | `kiln vm status [<vm>]` | state, PID, uptime, CPUs, last exit |
 | `kiln vm adjust <vm>` | `--pin`, `--emulator-cpus`, `--iothread-cpus`, `--nice`, `--isolate-host`, `--migrate-irqs`, `--performance`, `--halt-poll-ns`, `--save` |
@@ -759,7 +768,7 @@ described in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#7-api) (in Chinese) and
 
 | Repository | Role | Latest | Language |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.9.3 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.10.0 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + patches by category | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.4.0 | Python |

@@ -8,7 +8,11 @@
 //! - `_irqs`: the same for host interrupts;
 //! - `_governor`: the `performance` governor on every VM's CPUs;
 //! - `_kvm-<param>`: a KVM module parameter, shared while the VMs agree on
-//!   its value; a VM that wants another value is refused.
+//!   its value; a VM that wants another value is refused;
+//! - `_service-<name>`: a systemd service, on while any VM wants it.
+//!
+//! Services come first and go last: what they set up (a device the desktop
+//! has let go of), the other changes build on.
 //!
 //! When the set of VMs or what one of them wants changes, the merged change
 //! is undone and made again for the new set (or only undone, when no VM
@@ -63,6 +67,22 @@ struct State {
     unknown: BTreeSet<String>,
 }
 
+/// What bringing a shared change in line did.
+#[derive(Default)]
+struct Settled {
+    /// What was done, for the user.
+    notes: Vec<String>,
+    /// What could not be put back as it was.
+    warnings: Vec<String>,
+}
+
+impl Settled {
+    /// All of it, for a change that was made.
+    fn said(self) -> Vec<String> {
+        self.warnings.into_iter().chain(self.notes).collect()
+    }
+}
+
 /// What a VM is known by here: its ID; its name for a plan without one.
 fn key(plan: &Plan) -> String {
     plan.vm_id
@@ -84,18 +104,34 @@ enum SharedOwner {
     Isolate,
     Kvm(String),
     Legacy(String),
+    /// The unit, `kiln-<name>.service`. Last in this order, so that undoing
+    /// every shared change undoes the services after the rest.
+    Service(String),
 }
 
 impl SharedOwner {
+    fn is_service(&self) -> bool {
+        matches!(self, Self::Service(_))
+    }
+
     fn from_journal(s: &str) -> Self {
         match s {
             "_governor" => Self::Governor,
             "_irqs" => Self::Irqs,
             "_isolate" => Self::Isolate,
-            _ => match s.strip_prefix("_kvm-") {
-                Some(name) => Self::Kvm(name.into()),
-                None => Self::Legacy(s.into()),
+            _ => match (s.strip_prefix("_kvm-"), s.strip_prefix("_service-")) {
+                (Some(name), _) => Self::Kvm(name.into()),
+                (_, Some(name)) => Self::Service(format!("{name}.service")),
+                _ => Self::Legacy(s.into()),
             },
+        }
+    }
+
+    /// What a journal of this owner holds, when its name says it all.
+    fn known_change(&self) -> Option<HostChange> {
+        match self {
+            Self::Service(unit) => Some(HostChange::Service { unit: unit.clone() }),
+            _ => None,
         }
     }
 }
@@ -108,6 +144,10 @@ impl std::fmt::Display for SharedOwner {
             Self::Isolate => f.write_str("_isolate"),
             Self::Kvm(name) => write!(f, "_kvm-{name}"),
             Self::Legacy(s) => f.write_str(s),
+            Self::Service(unit) => {
+                let name = unit.strip_suffix(".service").unwrap_or(unit);
+                write!(f, "_service-{name}")
+            }
         }
     }
 }
@@ -119,6 +159,7 @@ fn shared_owner(change: &HostChange) -> Option<SharedOwner> {
         HostChange::IrqAffinity { .. } => Some(SharedOwner::Irqs),
         HostChange::KvmParam { name, .. } => Some(SharedOwner::Kvm(name.clone())),
         HostChange::CpuGovernor { .. } => Some(SharedOwner::Governor),
+        HostChange::Service { unit } => Some(SharedOwner::Service(unit.clone())),
         HostChange::VfioBind { .. } => None,
     }
 }
@@ -229,7 +270,10 @@ impl HostChanges {
         if root == std::path::Path::new("/") {
             match kiln_exec::Systemd::system() {
                 Ok(s) => host = host.with_units(s),
-                Err(e) => tracing::warn!(error = %e, "no systemd; cpu.isolate_host will fail"),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "no systemd; cpu.isolate_host and lifecycle.services will fail"
+                ),
             }
         }
         HostChanges::new(host, dir)
@@ -273,39 +317,56 @@ impl HostChanges {
         let vm = &key(plan);
         clashes(&st, plan)?;
         st.names.insert(vm.clone(), plan.vm.clone());
-        let mut notes = Vec::new();
-        let own: Vec<HostChangeEntry> = plan
-            .host_changes
-            .iter()
-            .filter(|e| shared_owner(&e.change).is_none())
-            .cloned()
-            .collect();
-        if !own.is_empty() {
-            let applied = kiln_exec::apply(&self.host, &self.dir, vm, &own)
-                .map_err(|f| AcquireError::Failed(f.to_string()))?;
-            notes.extend(applied.notes.iter().cloned());
-            st.own.insert(vm.clone(), applied);
-        }
-        let mut owners = BTreeSet::new();
+        let mut own = Vec::new();
+        let mut services = Vec::new();
+        let mut others = BTreeSet::new();
         for entry in &plan.host_changes {
-            if let Some(owner) = shared_owner(&entry.change) {
-                st.wants
-                    .entry(owner.clone())
-                    .or_default()
-                    .insert(vm.clone(), entry.change.clone());
-                owners.insert(owner);
+            let Some(owner) = shared_owner(&entry.change) else {
+                own.push(entry.clone());
+                continue;
+            };
+            st.wants
+                .entry(owner.clone())
+                .or_default()
+                .insert(vm.clone(), entry.change.clone());
+            if owner.is_service() {
+                services.push(owner);
+            } else {
+                others.insert(owner);
             }
         }
-        for owner in owners {
-            match self.settle(&mut st, &owner) {
-                Ok(n) => notes.extend(n),
-                Err(e) => {
-                    for w in self.release_locked(&mut st, vm) {
-                        tracing::warn!(vm = %vm, warning = %w, "undoing host changes");
-                    }
-                    return Err(AcquireError::Failed(e));
-                }
+        let made = self.make(&mut st, vm, &services, &own, &others);
+        made.map_err(|mut e| {
+            for w in self.release_locked(&mut st, vm) {
+                tracing::warn!(vm = %vm, warning = %w, "undoing host changes");
+                e.push_str(&format!("；还原时：{w}"));
             }
+            AcquireError::Failed(e)
+        })
+    }
+
+    /// Makes the changes VM `vm` asked for, in order: its services as they
+    /// are listed, its own changes, the other shared ones.
+    fn make(
+        &self,
+        st: &mut State,
+        vm: &str,
+        services: &[SharedOwner],
+        own: &[HostChangeEntry],
+        others: &BTreeSet<SharedOwner>,
+    ) -> Result<Vec<String>, String> {
+        let mut notes = Vec::new();
+        for owner in services {
+            notes.extend(self.settle(st, owner)?.said());
+        }
+        if !own.is_empty() {
+            let applied =
+                kiln_exec::apply(&self.host, &self.dir, vm, own).map_err(|f| f.to_string())?;
+            notes.extend(applied.notes.iter().cloned());
+            st.own.insert(vm.to_string(), applied);
+        }
+        for owner in others {
+            notes.extend(self.settle(st, owner)?.said());
         }
         Ok(notes)
     }
@@ -355,7 +416,7 @@ impl HostChanges {
         let mut notes = Vec::new();
         for owner in &owners {
             match self.settle(&mut st, owner) {
-                Ok(n) => notes.extend(n),
+                Ok(done) => notes.extend(done.said()),
                 Err(e) => {
                     for (owner, change) in &before {
                         want(&mut st, owner, change.clone());
@@ -416,17 +477,18 @@ impl HostChanges {
             .iter_mut()
             .filter_map(|(o, w)| w.remove(vm).map(|_| o.clone()))
             .collect();
-        for owner in owners {
-            if st.wants.get(&owner).is_some_and(BTreeMap::is_empty) {
-                st.wants.remove(&owner);
-            }
-            match self.settle(st, &owner) {
-                Ok(_) => {}
-                Err(e) => warnings.push(e),
-            }
+        st.wants.retain(|_, w| !w.is_empty());
+        // The reverse of [`HostChanges::make`].
+        let (services, others): (Vec<_>, Vec<_>) =
+            owners.into_iter().partition(SharedOwner::is_service);
+        for owner in &others {
+            warnings.extend(self.unsettled(st, owner));
         }
         if let Some(applied) = st.own.remove(vm) {
             warnings.extend(applied.rollback(&self.host).warnings);
+        }
+        for owner in services.iter().rev() {
+            warnings.extend(self.unsettled(st, owner));
         }
         // The last VM of unknown needs is gone: shared changes follow the
         // known ones again.
@@ -440,21 +502,28 @@ impl HostChanges {
         let owners: BTreeSet<SharedOwner> =
             st.applied.keys().chain(st.wants.keys()).cloned().collect();
         owners
-            .into_iter()
-            .filter_map(|owner| self.settle(st, &owner).err())
+            .iter()
+            .flat_map(|owner| self.unsettled(st, owner))
             .collect()
     }
 
+    /// [`HostChanges::settle`] for a VM that is gone: only what went wrong.
+    fn unsettled(&self, st: &mut State, owner: &SharedOwner) -> Vec<String> {
+        self.settle(st, owner)
+            .map_or_else(|e| vec![e], |done| done.warnings)
+    }
+
     /// Brings the shared change of `owner` in line with who wants it.
-    fn settle(&self, st: &mut State, owner: &SharedOwner) -> Result<Vec<String>, String> {
+    fn settle(&self, st: &mut State, owner: &SharedOwner) -> Result<Settled, String> {
         let desired = merge(st.wants.get(owner));
+        let mut done = Settled::default();
         if let Some((current, _)) = st.applied.get(owner) {
             if current.is_some() && *current == desired {
-                return Ok(Vec::new());
+                return Ok(done);
             }
             if !st.unknown.is_empty() {
                 if desired.is_none() {
-                    return Ok(Vec::new());
+                    return Ok(done);
                 }
                 return Err(format!(
                     "共享的宿主机设置 {owner} 可能正被状态不明的虚拟机（{}）依赖，现在不能改；它们停止后再试",
@@ -467,12 +536,10 @@ impl HostChanges {
             }
         }
         if let Some((_, applied)) = st.applied.remove(owner) {
-            for w in applied.rollback(&self.host).warnings {
-                tracing::warn!(%owner, warning = %w, "undoing a shared host change");
-            }
+            done.warnings = applied.rollback(&self.host).warnings;
         }
         let Some(change) = desired else {
-            return Ok(Vec::new());
+            return Ok(done);
         };
         let entry = HostChangeEntry {
             id: owner.to_string(),
@@ -481,9 +548,9 @@ impl HostChanges {
         };
         let applied = kiln_exec::apply(&self.host, &self.dir, &owner.to_string(), &[entry])
             .map_err(|f| f.to_string())?;
-        let notes = applied.notes.clone();
+        done.notes = applied.notes.clone();
         st.applied.insert(owner.clone(), (Some(change), applied));
-        Ok(notes)
+        Ok(done)
     }
 
     /// After a kilnd restart: keeps the changes of the VMs that still run
@@ -529,6 +596,7 @@ impl HostChanges {
             }
         }
         // Shared journals: taken over with unknown contents, then settled.
+        // A service's is known, so one a running VM needs stays on.
         let shared: Vec<String> = std::fs::read_dir(&self.dir)
             .map(|rd| {
                 rd.flatten()
@@ -544,8 +612,9 @@ impl HostChanges {
         for owner in &shared {
             match kiln_exec::adopt(&self.host, &self.dir, owner) {
                 Ok(Some(a)) => {
-                    st.applied
-                        .insert(SharedOwner::from_journal(owner), (None, a));
+                    let owner = SharedOwner::from_journal(owner);
+                    let change = owner.known_change();
+                    st.applied.insert(owner, (change, a));
                 }
                 Ok(None) => {}
                 Err(e) => warnings.push(e.to_string()),
@@ -637,6 +706,12 @@ fn step_view(step: &kiln_exec::Step) -> kiln_api::HostChangeStep {
                 Some(all(after)),
             )
         }
+        Step::Service { unit, .. } => (
+            "service",
+            unit.clone(),
+            Some("没开".to_string()),
+            Some("已启动".to_string()),
+        ),
     };
     kiln_api::HostChangeStep {
         change,

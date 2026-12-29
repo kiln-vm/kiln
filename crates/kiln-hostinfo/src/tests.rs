@@ -420,6 +420,27 @@ fn finds_devices_the_host_uses() {
         uses("0000:02:00.0")[1].to_string(),
         "nvme0n1p1 挂载在 /boot"
     );
+    // Asked about one device, the answer is the same.
+    for d in &h.pci {
+        assert_eq!(host_use(r, &d.address), d.host_use, "{}", d.address);
+    }
+    assert!(host_use(r, "0000:09:00.0").is_empty());
+}
+
+#[test]
+fn units_are_found_where_systemd_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(r, "etc/systemd/system/kiln-a.service", "[Service]\n");
+    write(r, "usr/lib/systemd/system/kiln-b.service", "[Service]\n");
+    // A link counts, also when it points out of this tree.
+    link(r, "etc/systemd/system/kiln-c.service", "/opt/c.service");
+    for unit in ["kiln-a.service", "kiln-b.service", "kiln-c.service"] {
+        assert!(has_unit(r, unit), "{unit}");
+    }
+    for unit in ["kiln-d.service", "", "..", "../system/kiln-a.service"] {
+        assert!(!has_unit(r, unit), "{unit}");
+    }
 }
 
 #[test]

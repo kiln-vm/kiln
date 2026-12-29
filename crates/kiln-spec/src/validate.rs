@@ -582,6 +582,19 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
     }
     v.extend(check_arg_edits(&spec.qemu.arg, "qemu.arg"));
 
+    let mut services = HashSet::new();
+    for (i, unit) in spec.lifecycle.services.iter().enumerate() {
+        let p = format!("lifecycle.services[{i}]");
+        if !crate::valid_service(unit) {
+            v.push(Issue::new(
+                &p,
+                "应写成 kiln-<名称>.service，名称只能用小写字母、数字、- 和 _，最长 48 个字符",
+            ));
+        } else if !services.insert(unit) {
+            v.push(Issue::new(&p, format!("{unit} 重复")));
+        }
+    }
+
     v
 }
 
@@ -593,6 +606,12 @@ pub fn check_arg_edits(edits: &[ArgEdit], at: &str) -> Vec<Issue> {
     let mut v = Vec::new();
     for (i, e) in edits.iter().enumerate() {
         let p = format!("{at}[{i}]");
+        if e.with.as_deref().is_some_and(|w| !valid_id(w)) {
+            v.push(Issue::new(
+                &format!("{p}.with"),
+                "参数组的名称只能用小写字母、数字、- 和 _，以字母开头，最长 32 个字符",
+            ));
+        }
         if let Some(id) = &e.id
             && !token(id)
         {
@@ -788,6 +807,20 @@ mod tests {
             "[tuning]\nisolate_host = true",
         );
         assert_eq!(p[0].path, "cpu.pin");
+    }
+
+    #[test]
+    fn services_are_named_for_kiln_and_listed_once() {
+        assert_eq!(
+            issues("[lifecycle]\nservices = [\"kiln-gpu.service\"]\n"),
+            vec![]
+        );
+        assert_eq!(
+            paths(
+                "[lifecycle]\nservices = [\"kiln-gpu.service\", \"sshd.service\", \"kiln-gpu.service\"]\n"
+            ),
+            ["lifecycle.services[1]", "lifecycle.services[2]"]
+        );
     }
 
     #[test]

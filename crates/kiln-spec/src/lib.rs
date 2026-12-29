@@ -5,6 +5,7 @@
 //! the schema version, migrates older files, deserializes (rejecting unknown
 //! keys) and validates.
 
+mod arg_sets;
 pub mod checked;
 mod cpulist;
 mod edit;
@@ -25,7 +26,7 @@ pub use flag::{BadFlag, Flag};
 pub use host::{
     HOST_SCHEMA, HostConfig, HostCpu, HostQemu, HostShutdown, Reserved, ShutdownTimeout, parse_host,
 };
-pub use lifecycle::{Delay, Lifecycle, OnCrash, RestartLimit, VmId};
+pub use lifecycle::{Delay, Lifecycle, OnCrash, RestartLimit, VmId, valid_service};
 pub use migrate::{Migration, migrate_text, migrate_with};
 pub use model::*;
 pub use size::{MemSize, SizeError};

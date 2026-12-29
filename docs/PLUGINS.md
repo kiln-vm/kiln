@@ -272,13 +272,16 @@ notes
 
 | kind | 字段 | 作用 |
 | :--- | :--- | :--- |
-| `vfio_bind` | `address`, `from_driver` | 把 PCI 设备改绑到 vfio-pci |
+| `service` | `unit` | 虚拟机运行期间打开宿主机服务；只在配置写了 `[lifecycle] services` 时出现 |
+| `vfio_bind` | `address`, `from_driver`, `force`（可省略） | 把 PCI 设备改绑到 vfio-pci |
 | `kvm_param` | `name`, `from`, `to` | 修改 KVM 模块参数 |
 | `cpu_governor` | `cpus`, `from`, `to` | 修改 CPU 调频策略 |
 | `isolate_host` | `allowed_cpus`, `units` | 把宿主机的 systemd 单元限制在指定 CPU |
 | `irq_affinity` | `cpus` | 把宿主机中断移到指定 CPU |
 
-Kiln 自己用的 ID：`vfio:<PCI 地址>`、`kvm:halt_poll_ns`、`cpu-governor`、`isolate-host`、`irq-affinity`。
+Kiln 自己用的 ID：`service:<单元>`、`vfio:<PCI 地址>`、`kvm:halt_poll_ns`、`cpu-governor`、`isolate-host`、`irq-affinity`。
+
+以后的版本可能新增种类。插件遇到不认识的 `kind`，原样放回输出即可。
 
 ### 版本规则
 

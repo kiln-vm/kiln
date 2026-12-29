@@ -119,6 +119,10 @@ enum Command {
 /// Changes for one start only; the configuration stays as it is.
 #[derive(clap::Args, Default)]
 struct OnceArgs {
+    /// Apply this argument set of the configuration: the `[[qemu.arg]]`
+    /// entries with `with = "<NAME>"`. Repeatable.
+    #[arg(long = "with", value_name = "NAME")]
+    with: Vec<String>,
     /// Edit a QEMU argument for this start, written like one `[[qemu.arg]]`
     /// entry as a TOML inline table, e.g. '{ id = "cpu", unset = ["invtsc"] }'
     /// or '{ flag = "-device", value = "virtio-rng-pci" }'. Repeatable.
@@ -142,6 +146,7 @@ impl OnceArgs {
             .map(|r: anyhow::Result<_>| r.with_context(|| "--edit takes a TOML inline table"))
             .collect::<anyhow::Result<_>>()?;
         Ok(kiln_api::StartOptions {
+            with: self.with.clone(),
             args,
             skip_plugins: self.skip_plugins.clone(),
         })
@@ -1061,7 +1066,9 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
             let once = once.options()?;
             let plan = match (name, file) {
                 (_, Some(_)) if !once.is_empty() => {
-                    anyhow::bail!("--edit and --skip-plugin work on a stored VM, not with --file")
+                    anyhow::bail!(
+                        "--with, --edit and --skip-plugin work on a stored VM, not with --file"
+                    )
                 }
                 (_, Some(f)) => {
                     let text = std::fs::read_to_string(f)

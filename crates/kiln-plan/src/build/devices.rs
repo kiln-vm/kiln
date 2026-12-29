@@ -51,19 +51,31 @@ impl Builder<'_> {
                             self.notes
                                 .error("pci.bridge", format!("{addr} 是桥设备，不能直通"));
                         }
+                        let forced = self.spec.pci.iter().any(|p| {
+                            p.force
+                                && normalize_pci_address(&p.address).as_deref()
+                                    == Some(addr.as_str())
+                        });
                         if !dev.host_use.is_empty() {
                             let why: Vec<String> =
                                 dev.host_use.iter().map(|u| u.to_string()).collect();
                             let why = why.join("；");
-                            let forced = self.spec.pci.iter().any(|p| {
-                                p.force
-                                    && normalize_pci_address(&p.address).as_deref()
-                                        == Some(addr.as_str())
-                            });
+                            let services = &self.spec.lifecycle.services;
                             if forced {
                                 self.notes.warn(
                                     "pci.host_in_use",
                                     format!("{addr} 宿主机正在用（{why}），按 force = true 强制直通；虚拟机运行期间宿主机会失去它"),
+                                );
+                            } else if !services.is_empty() {
+                                // They may be what makes the host let go
+                                // of it; kiln-exec looks again before it
+                                // takes the device.
+                                self.notes.warn(
+                                    "pci.host_in_use",
+                                    format!(
+                                        "{addr} 宿主机正在用（{why}）。启动时先打开服务 {}，之后宿主机还在用它就不启动",
+                                        services.join("、")
+                                    ),
                                 );
                             } else {
                                 self.notes.error(
@@ -115,6 +127,7 @@ impl Builder<'_> {
                                 HostChange::VfioBind {
                                     address: addr.clone(),
                                     from_driver: dev.driver.clone(),
+                                    force: forced,
                                 },
                             );
                         }

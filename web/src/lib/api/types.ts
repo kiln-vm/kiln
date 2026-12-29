@@ -69,6 +69,9 @@ export type Arg = {
  *   to set, added when missing) and `unset` (options to drop).
  * - Remove: `id` and `remove = true`.
  * - Add: `flag`, optionally `value` and `id` (default `user:<n>`).
+ *
+ * With `with`, the entry belongs to that argument set and applies only to
+ * starts that ask for it.
  */
 export type ArgEdit = {
   /** Adds a new argument with this flag, e.g. `-device`. */
@@ -79,6 +82,12 @@ export type ArgEdit = {
   unset?: string[];
   /** The whole value in QEMU syntax, e.g. `virtio-rng-pci,id=rng0`. */
   value?: string | null;
+  /**
+   * The argument set this entry belongs to: it applies only when the VM
+   * is started with it (`kiln vm start <name> --with <set>`). Several
+   * entries may share a set. Without it the entry always applies.
+   */
+  with?: string | null;
 };
 
 /**
@@ -607,7 +616,12 @@ export type HostBridge = {
  * exist: a new kind is a core change in `kiln-exec`, with its own undo.
  */
 export type HostChange = {
+  kind: 'service';
+  unit: string;
+} | {
   address: string;
+  /** Also when the host is using it (`[[pci]] force`). */
+  force?: boolean;
   from_driver?: string | null;
   kind: 'vfio_bind';
 } | {
@@ -940,6 +954,15 @@ export type Lifecycle = {
    * it the VM stays stopped and the event log says why.
    */
   restart_limit?: string;
+  /**
+   * systemd services that are on while the VM runs, for setup of one's
+   * own, e.g. taking a graphics card from the desktop: started in this
+   * order before Kiln changes anything on the host, stopped after its
+   * changes are undone. Only units named `kiln-<name>.service`: root
+   * installs them, so whoever may edit a VM cannot switch other
+   * services.
+   */
+  services?: string[];
 };
 
 /** One locked argument or flag, with why. */
@@ -1323,14 +1346,19 @@ export type Snapshot = {
 };
 
 /**
- * Changes for one start only; the configuration stays as it is. Applied
- * after `[[qemu.arg]]` and before plugins.
+ * Changes for one start only; the configuration stays as it is. `args`
+ * are applied after `[[qemu.arg]]` and before plugins.
  */
 export type StartOptions = {
-  /** QEMU argument edits, in the form of `[[qemu.arg]]`. */
+  /** QEMU argument edits, in the form of `[[qemu.arg]]` (without `with`). */
   args?: ArgEdit[];
   /** Plugins of the configuration not to run this time. */
   skip_plugins?: string[];
+  /**
+   * Argument sets of the configuration to apply this time: the
+   * `[[qemu.arg]]` entries whose `with` is one of these names.
+   */
+  with?: string[];
 };
 
 /** A change of state; also what `GET /v1/events` sends. */

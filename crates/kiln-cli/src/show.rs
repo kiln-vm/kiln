@@ -247,9 +247,11 @@ pub fn plan(p: &Plan) -> String {
         );
         for entry in &p.host_changes {
             let line = match &entry.change {
+                HostChange::Service { unit } => format!("start {unit}"),
                 HostChange::VfioBind {
                     address,
                     from_driver,
+                    ..
                 } => {
                     format!(
                         "bind {address} to vfio-pci (now {})",
