@@ -22,7 +22,7 @@
 <text x="52" y="176" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">生成一致的 OEM 身份</text>
 <text x="52" y="195" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">写进启动计划</text>
 <rect x="52" y="224" width="60.26" height="23" rx="11.5" fill="#1c232c" stroke="none" stroke-width="1"/><rect x="52.5" y="224.5" width="59.26" height="22" rx="11.5" fill="none" stroke="#3d444d" stroke-width="1"/><text x="82.13" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#9198a1">Python</text>
-<rect x="118.26" y="224" width="60.26" height="23" rx="11.5" fill="#a78bfa" stroke="none" stroke-width="1" fill-opacity="0.16"/><rect x="118.76" y="224.5" width="59.26" height="22" rx="11.5" fill="none" stroke="#a78bfa" stroke-width="1" stroke-opacity="0.55"/><text x="148.39" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#a78bfa">v1.3.0</text>
+<rect x="118.26" y="224" width="60.26" height="23" rx="11.5" fill="#a78bfa" stroke="none" stroke-width="1" fill-opacity="0.16"/><rect x="118.76" y="224.5" width="59.26" height="22" rx="11.5" fill="none" stroke="#a78bfa" stroke-width="1" stroke-opacity="0.55"/><text x="148.39" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#a78bfa">v1.4.0</text>
 <path d="M232,180 L286,180" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
 <text x="259" y="169" class="mono t-subtle" font-size="10" font-weight="600" text-anchor="middle" xml:space="preserve">plan v2</text>
 <text x="259" y="201" class="mono t-subtle" font-size="10" font-weight="600" text-anchor="middle" xml:space="preserve">JSON</text>
@@ -43,10 +43,10 @@
 <path d="M558,96 h164" stroke="#60a5fa" stroke-width="3.5" stroke-linecap="round"/>
 <text x="560" y="126" class="sans" fill="#60a5fa" font-size="11.5" font-weight="700" text-anchor="start" xml:space="preserve">虚拟机监控器</text>
 <text x="560" y="150" class="sans t-text" font-size="16" font-weight="700" text-anchor="start" xml:space="preserve">kiln-qemu</text>
-<text x="560" y="176" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">QEMU 11.1.4 加 5 个</text>
-<text x="560" y="195" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">子系统补丁</text>
+<text x="560" y="176" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">QEMU 11.1.4 加</text>
+<text x="560" y="195" class="sans t-muted" font-size="12.5" font-weight="400" text-anchor="start" xml:space="preserve">按子系统划分的补丁</text>
 <rect x="560" y="224" width="26.71" height="23" rx="11.5" fill="#1c232c" stroke="none" stroke-width="1"/><rect x="560.5" y="224.5" width="25.71" height="22" rx="11.5" fill="none" stroke="#3d444d" stroke-width="1"/><text x="573.355" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#9198a1">C</text>
-<rect x="592.71" y="224" width="60.26" height="23" rx="11.5" fill="#60a5fa" stroke="none" stroke-width="1" fill-opacity="0.16"/><rect x="593.21" y="224.5" width="59.26" height="22" rx="11.5" fill="none" stroke="#60a5fa" stroke-width="1" stroke-opacity="0.55"/><text x="622.84" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#60a5fa">v1.1.4</text>
+<rect x="592.71" y="224" width="60.26" height="23" rx="11.5" fill="#60a5fa" stroke="none" stroke-width="1" fill-opacity="0.16"/><rect x="593.21" y="224.5" width="59.26" height="22" rx="11.5" fill="none" stroke="#60a5fa" stroke-width="1" stroke-opacity="0.55"/><text x="622.84" y="239.35" class="mono" font-size="11" font-weight="600" text-anchor="middle" fill="#60a5fa">v1.2.0</text>
 <path d="M740,180 L794,180" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arrow-base)"/>
 <text x="767" y="169" class="mono t-subtle" font-size="10" font-weight="600" text-anchor="middle" xml:space="preserve">pflash</text>
 <text x="767" y="201" class="mono t-subtle" font-size="10" font-weight="600" text-anchor="middle" xml:space="preserve">+ fw_cfg</text>
