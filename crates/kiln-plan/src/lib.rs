@@ -211,7 +211,7 @@ pub struct HostChangeEntry {
 pub enum HostChange {
     /// Have this systemd service on while the VM runs. Made before every
     /// other change and undone after them; a service that is on already
-    /// stays on.
+    /// stays on. The VM starts without one that fails.
     Service { unit: String },
     /// Rebind a PCI function to vfio-pci.
     VfioBind {
@@ -351,6 +351,16 @@ impl Plan {
     /// that are not sockets, backing images that do not exist.
     pub fn resource_problems(&self) -> Vec<String> {
         resources::problems(self)
+    }
+
+    /// Adds a warning; the plan can be started all the same.
+    pub fn warn(&mut self, code: &str, message: impl Into<String>) {
+        self.notes.push(Note {
+            level: Level::Warn,
+            code: code.into(),
+            message: message.into(),
+            source: "kiln".into(),
+        });
     }
 
     /// Adds an error note, so the plan cannot be started.

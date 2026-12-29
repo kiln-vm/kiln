@@ -101,9 +101,9 @@ pub struct Lifecycle {
     /// systemd services that are on while the VM runs, for setup of one's
     /// own, e.g. taking a graphics card from the desktop: started in this
     /// order before Kiln changes anything on the host, stopped after its
-    /// changes are undone. Only units named `kiln-<name>.service`: root
-    /// installs them, so whoever may edit a VM cannot switch other
-    /// services.
+    /// changes are undone. The VM starts without one that fails or is
+    /// missing. Only units named `kiln-<name>.service`: root installs
+    /// them, so whoever may edit a VM cannot switch other services.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
 }

@@ -121,13 +121,17 @@ impl Service<'_> {
     }
 
     /// Waits until systemd has nothing left to do for it, and returns the
-    /// state it ended in.
+    /// state it ended in. A failed start is over for systemd before the
+    /// service's own `ExecStopPost=` is; that is waited for too.
     fn settled(&self) -> Result<String, String> {
         let deadline = Instant::now() + SERVICE_WAIT;
         loop {
             let (job, _): (u32, OwnedObjectPath) = self.unit.get_property("Job").map_err(err)?;
             if job == 0 {
-                return self.state();
+                let state = self.state()?;
+                if state != "deactivating" {
+                    return Ok(state);
+                }
             }
             if Instant::now() > deadline {
                 let waited = SERVICE_WAIT.as_secs();

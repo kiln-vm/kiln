@@ -303,7 +303,7 @@
       "description": "A change to host state. `from` is the value seen when planning; the\nexecutor records the actual value before changing it. Only these kinds\nexist: a new kind is a core change in `kiln-exec`, with its own undo.",
       "oneOf": [
         {
-          "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on.",
+          "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on. The VM starts without one that fails.",
           "properties": {
             "kind": {
               "enum": [

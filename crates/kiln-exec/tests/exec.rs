@@ -551,6 +551,24 @@ fn devices_in_use_by_host_processes_are_not_taken() {
         failed.error
     );
     assert_eq!(snapshot(root), before);
+
+    // Not allowed to see what the process has open: that is told.
+    use std::os::unix::fs::PermissionsExt;
+    let fds = root.join("proc/4242/fd");
+    let mode = |m| fs::set_permissions(&fds, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    if fs::read_link(fds.join("7")).is_ok() {
+        return; // root may see everything
+    }
+    let applied = apply(&host, &root.join("journal"), "win11", &gpu_changes()).unwrap();
+    mode(0o700);
+    assert!(
+        applied.warnings[0].contains("CAP_SYS_PTRACE"),
+        "{:?}",
+        applied.warnings
+    );
+    assert!(applied.rollback(&host).complete);
+    assert_eq!(snapshot(root), before);
 }
 
 /// The plan looked before the services ran; what the host still uses when
@@ -890,6 +908,20 @@ fn user_systemd_services() {
     // It failed: stopping it has nothing to do.
     systemd.stop(&says).unwrap();
 
+    // What cleans up after a failed start has the last word, and is done
+    // before the failure is told.
+    let tidies = unit(
+        "tidies",
+        "ExecStart=/bin/false\n\
+         ExecStopPost=/bin/sh -c 'sleep 0.5; systemd-notify --status=\"屏幕还亮着；已还原\"'",
+    );
+    let e = systemd.start(&tidies).unwrap_err();
+    assert_eq!(
+        e,
+        format!("屏幕还亮着；已还原（详细记录：journalctl -u {tidies}）")
+    );
+    systemd.stop(&tidies).unwrap();
+
     let mute = unit("mute", "ExecStart=/bin/false");
     let e = systemd.start(&mute).unwrap_err();
     assert!(e.starts_with("它的启动命令失败了"), "{e}");
@@ -899,7 +931,7 @@ fn user_systemd_services() {
     let e = systemd.stop(&stays).unwrap_err();
     assert!(e.starts_with("它的停止命令失败了"), "{e}");
     assert!(!systemd.is_on(&stays).unwrap());
-    for failed in [&says, &mute, &stays] {
+    for failed in [&says, &tidies, &mute, &stays] {
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "reset-failed", failed])
             .status();

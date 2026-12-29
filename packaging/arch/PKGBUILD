@@ -59,9 +59,11 @@ check() {
 package() {
   cd "$pkgname"
   install -Dm755 -t "$pkgdir/usr/bin/" \
-    target/release/kilnd target/release/kiln target/release/kiln-gateway
+    target/release/kilnd target/release/kiln target/release/kiln-gateway \
+    packaging/gpu-handoff/kiln-gpu-handoff
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system/" \
-    packaging/systemd/kilnd.service packaging/systemd/kilnd.socket
+    packaging/systemd/kilnd.service packaging/systemd/kilnd.socket \
+    packaging/gpu-handoff/kiln-gpu-handoff.service
   install -Dm644 -t "$pkgdir/usr/lib/systemd/user/" \
     packaging/systemd/kiln-gateway.service
   install -Dm644 packaging/sysusers.d/kiln.conf "$pkgdir/usr/lib/sysusers.d/kiln.conf"

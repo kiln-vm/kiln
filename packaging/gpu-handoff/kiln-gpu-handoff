@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# 不注销 KDE，把 NVIDIA 显卡在桌面和虚拟机之间切换。用法和原理见 docs/GPU_HANDOFF.md
+#   release   放开显卡：Kiln 启动虚拟机之前
+#   restore   还给 Linux：虚拟机关机之后；放开失败时也会运行
+#   test      自己试一次：放开显卡，5 秒后还给 Linux（sudo kiln-gpu-handoff test）
+# release 和 restore 由 kiln-gpu-handoff.service 调用，不用自己运行。
+# 不结束任何程序。记录：journalctl -u kiln-gpu-handoff
+set -uo pipefail
+
+UNIT=kiln-gpu-handoff
+GPU=${GPU:-}                # 要切换的显卡；空着就自动找，见 find_gpu
+SYS=${SYS:-/sys}
+PROC=${PROC:-/proc}
+STATE=${RUNTIME_DIRECTORY:-/run/kiln-gpu-handoff}
+LET_GO=${LET_GO:-15}        # 等桌面放开的秒数
+COME_BACK=${COME_BACK:-20}  # 等外接屏恢复的秒数
+# 桌面本身的进程：会让它们自己放手。其他程序占着显卡时直接停下，不碰它们。
+DESKTOP='^(kwin_wayland|Xwayland|systemd|systemd-logind|nvidia-powerd)$'
+MODULES=(nvidia_uvm nvidia_drm nvidia_modeset nvidia)
+
+say() { echo "$*"; }
+# 给 Kiln 看的一句话：启动失败时它会原样显示。
+status() { [ -z "${NOTIFY_SOCKET:-}" ] || systemd-notify --status="$*"; }
+fail() { say "停下：$*"; echo "$*" > "$STATE/why"; status "$*"; exit 1; }
+# 动手前记下要还原什么。没有记录，restore 什么也不做。
+note() { echo "$1" >> "$STATE/had" || fail "$STATE 写不进去，没有动显卡"; }
+had() { grep -qsx "$1" "$STATE/had"; }
+
+# 电脑里只有一张 NVIDIA 显卡时就是它；有多张时不猜，要写明。
+find_gpu() {
+  local d found=()
+  [ -z "$GPU" ] || return 0
+  for d in "$SYS"/bus/pci/devices/*; do
+    case "$(cat "$d/vendor" 2>/dev/null) $(cat "$d/class" 2>/dev/null)" in
+      '0x10de 0x03'*) found+=("${d##*/}") ;;
+    esac
+  done
+  case ${#found[@]} in
+    1) GPU=${found[0]} ;;
+    0) fail "没有找到 NVIDIA 显卡" ;;
+    *) fail "有多张 NVIDIA 显卡（${found[*]}），先写明用哪张：sudo systemctl edit $UNIT，写 [Service] 和 Environment=GPU=<地址>" ;;
+  esac
+}
+
+driver() { basename "$(readlink "$SYS/bus/pci/devices/$GPU/driver" 2>/dev/null)"; }
+nodes() { ls "$SYS/bus/pci/devices/$GPU/drm" 2>/dev/null | grep -E '^(card|renderD)[0-9]+$'; }
+loaded() { [ -d "$SYS/module/$1" ]; }
+# 开机会自己启动，或者现在开着
+powerd() { systemctl is-enabled --quiet nvidia-powerd || systemctl is-active --quiet nvidia-powerd; }
+
+# 给显卡的每个设备节点发一个事件：remove 让桌面以为它被拔掉，add 是插回来。
+tell() {
+  local n
+  for n in $(nodes); do echo "$1" > "$SYS/bus/pci/devices/$GPU/drm/$n/uevent"; done
+}
+
+# 每行一个：进程名 进程号 设备。同时看打开的文件和内存映射。
+holders() {
+  local n pid dev comm open=(-lname '/dev/nvidia*') mapped='nvidia.*'
+  for n in $(nodes); do
+    open+=(-o -lname "/dev/dri/$n")
+    mapped="$mapped|dri/$n"
+  done
+  { find "$PROC"/[0-9]*/fd -maxdepth 1 \( "${open[@]}" \) -printf '%h %l\n'
+    grep -HoE "/dev/($mapped)\$" "$PROC"/[0-9]*/maps
+  } 2>/dev/null | sed -E "s|^$PROC/([0-9]+)/[a-z]+[ :]|\1 |" | sort -u |
+    while read -r pid dev; do
+      comm=$(cat "$PROC/$pid/comm" 2>/dev/null) || continue
+      echo "${comm//[^A-Za-z0-9_.:-]/_} $pid $dev"
+    done
+}
+names() { awk 'NF {print $1}' <<< "$1" | sort -u; }
+show() {
+  if [ -z "$1" ]; then say "    （没有程序在用）"; return; fi
+  awk '{k=$1"（"$2"）"; d[k]=d[k]" "$3} END {for (k in d) print "    " k ":" d[k]}' <<< "$1"
+}
+
+# 这张显卡上的接口：plugged 接着屏幕的，lit 其中亮着的。
+plugged() {
+  local c
+  for c in "$SYS/bus/pci/devices/$GPU"/drm/card*/card*-*; do
+    [ "$(cat "$c/status" 2>/dev/null)" = connected ] && echo "$c"
+  done
+}
+lit() {
+  local c
+  for c in $(plugged); do [ "$(cat "$c/enabled" 2>/dev/null)" = enabled ] && echo "${c##*/}"; done
+}
+# 别的显卡上亮着的屏幕。
+others_lit() {
+  local c
+  for c in "$SYS"/class/drm/card*-*; do
+    case "$(readlink -f "$c")" in */"$GPU"/*) continue ;; esac
+    [ "$(cat "$c/status" 2>/dev/null)" = connected ] && [ "$(cat "$c/enabled" 2>/dev/null)" = enabled ] && echo "${c##*/}"
+  done
+}
+
+release() {
+  local list others pid end m
+  find_gpu
+  case "$(driver)" in
+    '')
+      # 显卡本来就空着，比如上次没有收回来。关机后照样交给 Linux。
+      note card
+      powerd && note powerd
+      say "显卡空着，不用放开"
+      status "显卡空着，不用放开"
+      return 0
+      ;;
+    nvidia) ;;
+    *) fail "显卡 $GPU 现在由 $(driver) 使用" ;;
+  esac
+
+  list=$(holders)
+  say "现在谁在用显卡："
+  show "$list"
+  others=$(names "$list" | grep -vE "$DESKTOP" | xargs)
+  [ -z "$others" ] || fail "有其他程序在用显卡，先关掉它们：$others"
+  if [ -n "$(lit)" ] && [ -z "$(others_lit)" ]; then
+    fail "没有别的屏幕亮着，放开显卡后就看不到画面了，先打开笔记本屏幕"
+  fi
+  for pid in $(awk '$1 == "kwin_wayland" {print $2}' <<< "$list" | sort -u); do
+    grep -qz '^KWIN_RENDER_NODES=' "$PROC/$pid/environ" ||
+      fail "桌面还没设置成只用核显画图，设置方法见 Kiln 的 docs/GPU_HANDOFF.md"
+  done
+
+  # 从这里开始动手
+  note card
+  loaded nvidia_uvm && note uvm
+  powerd && note powerd
+  say "请桌面放开显卡，外接屏会变黑"
+  systemctl stop nvidia-powerd
+  tell remove
+  end=$((SECONDS + LET_GO))
+  while list=$(holders); [ -n "$list" ] && [ "$SECONDS" -lt "$end" ]; do sleep 0.5; done
+  if [ -n "$list" ]; then
+    show "$list"
+    fail "等了 $LET_GO 秒，还有程序没放开显卡：$(names "$list" | xargs)"
+  fi
+
+  # 用 rmmod 一次只卸一个；modprobe -r 会连带去卸还在用的依赖模块，顺序不对就报错。
+  for m in "${MODULES[@]}"; do
+    loaded "$m" || continue
+    timeout 10 rmmod "$m" || fail "没有程序占着显卡，但驱动模块 $m 卸不下来"
+  done
+  say "显卡已空出来"
+  status "显卡已空出来"
+}
+
+# 屏幕亮了还不够（控制台也会点亮它），桌面也要重新打开这张显卡。
+back() {
+  [ -n "$(lit)" ] || return 1
+  grep -qsx kwin_wayland "$PROC"/[0-9]*/comm || return 0
+  [ -n "$(holders | grep '^kwin_wayland [0-9]* /dev/dri/card')" ]
+}
+
+restore() {
+  local why begin problem=
+  had card || return 0
+  find_gpu
+  why=$(cat "$STATE/why" 2>/dev/null)
+  if [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then
+    say "电脑正在关机，不用还"
+    return 0
+  fi
+  if [ "$(driver)" = vfio-pci ]; then
+    problem="虚拟机还在用显卡，没有收回。它关机后运行 sudo kiln-gpu-handoff test 可以收回"
+  elif ! modinfo nvidia > /dev/null 2>&1; then
+    say "这个内核没有 NVIDIA 驱动，显卡就空着"
+  else
+    say "把显卡还给 Linux"
+    modprobe nvidia
+    modprobe nvidia_modeset
+    # 驱动没卸掉时设备节点还是原来那些，要告诉桌面它们回来了；新加载的内核自己会说。
+    if loaded nvidia_drm; then tell add; else modprobe nvidia_drm; fi
+    if had uvm && ! loaded nvidia_uvm; then modprobe nvidia_uvm; fi
+    if had powerd; then
+      # 它自己规定每次开机最多启动 5 次，来回切换会用完；清掉计数再启动。
+      systemctl reset-failed nvidia-powerd 2>/dev/null
+      systemctl start nvidia-powerd || say "nvidia-powerd 没能启动，不影响显示"
+    fi
+    begin=$SECONDS
+    until back || [ $((SECONDS - begin)) -ge "$COME_BACK" ]; do
+      [ $((SECONDS - begin)) -ge 5 ] && [ -z "$(plugged)" ] && break
+      sleep 0.5
+    done
+    if back; then
+      say "外接屏已恢复：$(lit | xargs)"
+    elif [ "$(driver)" != nvidia ]; then
+      problem="显卡没有回到 Linux，重启电脑可以恢复"
+    elif [ -z "$(plugged)" ]; then
+      say "显卡已回到 Linux，上面没有接屏幕"
+    else
+      problem="外接屏没有自动恢复。先拔插一次 HDMI 线，不行就注销再登录"
+    fi
+  fi
+  if [ -n "$problem" ]; then
+    say "$problem"
+    status "${why:+$why；而且}$problem"
+    return 1
+  fi
+  status "${why:-显卡已还给 Linux}"
+}
+
+try() {
+  local since ok=1
+  [ "$(id -u)" -eq 0 ] || { echo "请用 sudo 运行" >&2; exit 1; }
+  if systemctl is-active --quiet "$UNIT"; then
+    echo "显卡已经交出去了，虚拟机还在运行？先关机" >&2
+    exit 1
+  fi
+  echo "外接屏会黑几秒再回来。先保存好工作，5 秒后开始，按 Ctrl-C 取消。"
+  sleep 5
+  since=$(date '+%F %T')
+  trap 'systemctl stop "$UNIT"' EXIT   # 中途按 Ctrl-C 也要还回去
+  if systemctl start "$UNIT" 2>/dev/null; then sleep 5; else ok=0; fi
+  systemctl stop "$UNIT" 2>/dev/null
+  trap - EXIT
+  if systemctl is-failed --quiet "$UNIT"; then ok=0; fi
+  journalctl --sync
+  journalctl _SYSTEMD_UNIT="$UNIT.service" --since "$since" -o cat --no-pager
+  if [ "$ok" = 0 ]; then echo "结论：没有成功，原因见上面"; exit 1; fi
+  echo "结论：成功，不注销就能切换显卡"
+}
+
+usage() { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 1; }
+
+case "${1:-}" in
+  release | restore) [ -d "$STATE" ] || usage; "$1" ;;
+  test) try ;;
+  *) usage ;;
+esac

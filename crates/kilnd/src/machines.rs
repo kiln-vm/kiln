@@ -675,14 +675,19 @@ impl Machines {
             .await
             .unwrap_or_else(|e| Err(AcquireError::Failed(e.to_string())));
         match acquired {
-            Ok(notes) => {
-                if !plan.host_changes.is_empty() {
+            Ok(done) => {
+                for w in done.warnings {
+                    tracing::warn!(vm = %plan.vm, "{w}");
+                    self.log.warn(Some((&id, &plan.vm)), w);
+                }
+                let made = plan.host_changes.len() - done.missed;
+                if made > 0 {
                     self.log.info(
                         Some((&id, &plan.vm)),
-                        format!("宿主机改动已完成：{} 项", plan.host_changes.len()),
+                        format!("宿主机改动已完成：{made} 项"),
                     );
                 }
-                for n in notes {
+                for n in done.notes {
                     tracing::info!(vm = %plan.vm, "{n}");
                     self.log.info(Some((&id, &plan.vm)), n);
                 }

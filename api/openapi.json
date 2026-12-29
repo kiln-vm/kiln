@@ -4667,7 +4667,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on.",
+            "description": "Have this systemd service on while the VM runs. Made before every\nother change and undone after them; a service that is on already\nstays on. The VM starts without one that fails.",
             "required": [
               "unit",
               "kind"
@@ -5631,7 +5631,7 @@
             "items": {
               "type": "string"
             },
-            "description": "systemd services that are on while the VM runs, for setup of one's\nown, e.g. taking a graphics card from the desktop: started in this\norder before Kiln changes anything on the host, stopped after its\nchanges are undone. Only units named `kiln-<name>.service`: root\ninstalls them, so whoever may edit a VM cannot switch other\nservices."
+            "description": "systemd services that are on while the VM runs, for setup of one's\nown, e.g. taking a graphics card from the desktop: started in this\norder before Kiln changes anything on the host, stopped after its\nchanges are undone. The VM starts without one that fails or is\nmissing. Only units named `kiln-<name>.service`: root installs\nthem, so whoever may edit a VM cannot switch other services."
           }
         },
         "additionalProperties": false

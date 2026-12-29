@@ -389,9 +389,9 @@ pub(crate) async fn make_plan(
             .cloned()
             .collect();
         for unit in missing {
-            plan.reject(
+            plan.warn(
                 "service.not_found",
-                format!("宿主机上没有服务 {unit}：先把它装到 /etc/systemd/system"),
+                format!("宿主机上没有服务 {unit}，启动时会跳过它"),
             );
         }
         plan

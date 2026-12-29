@@ -48,14 +48,19 @@ TimeoutStopSec=10min
 # To loosen or tighten for one host, use a drop-in
 # (systemctl edit kilnd), not this file.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_NICE CAP_SYS_RESOURCE CAP_IPC_LOCK
+# CAP_SYS_PTRACE is for reading: which programs have a device open that is
+# about to be passed through (/proc/<pid>/fd).
+# CAP_SYS_ADMIN is for plan plugins: each runs in a network namespace of its
+# own, without a network. RestrictNamespaces= and @mount below still forbid
+# the other namespaces and mounting.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_MODULE CAP_SYS_NICE CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_IPC_LOCK
 # /usr, /boot, /efi and /etc read-only, except kilnd's own configuration.
 ProtectSystem=full
 ReadWritePaths=/etc/kiln
 ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-RestrictNamespaces=yes
+RestrictNamespaces=net
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6

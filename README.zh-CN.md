@@ -131,8 +131,9 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 - **宿主机关机。** 整台宿主机关机时，kilnd 给所有虚拟机按电源键，最多等 `host.toml` 的 `[shutdown] timeout`
   （默认 2 分钟，最多 9 分钟），之后强制关掉剩下的。
 - **宿主机服务。** `[lifecycle] services` 列出虚拟机运行期间要打开的 systemd 服务（只限 `kiln-<名称>.service`），
-  用来做自己的准备和收尾，例如先让桌面放开显卡，关机后再还给它。服务在其他宿主机改动之前打开，全部还原后才关；
-  打不开就不启动，并说明原因。
+  用来做自己的准备和收尾。服务在其他宿主机改动之前打开，全部还原后才关；打不开时给出警告，写明原因，照常启动。
+- **不注销桌面切换显卡。** 自带的 `kiln-gpu-handoff.service` 在启动虚拟机前让 KDE 桌面放开 NVIDIA 显卡，关机后再还给桌面。
+  虚拟机配置里写了才会运行，见 [docs/GPU_HANDOFF.md](docs/GPU_HANDOFF.md)。
 
 ### 设备
 
@@ -227,7 +228,7 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 | `kiln-hostinfo` | 只读宿主机探测：CPU 拓扑、L3 域、核排名、IOMMU 组、PCI/USB、KVM、固件描述文件、网桥 |
 | `kiln-plan` | 纯函数计划引擎：配置 + 宿主机信息 → 计划 v2。不读文件、不取时间、不用随机数，用快照测试；插件规则也在这里 |
 | `kiln-plugin` | 插件清单、文件信任检查、沙箱运行、安装和测试用例；kilnd 与 `kiln plugin` 共用 |
-| `kiln-exec` | 宿主机改动及回滚日志：VFIO 绑定、调频、中断、KVM 参数、systemd `AllowedCPUs` 和 scope |
+| `kiln-exec` | 宿主机改动及回滚日志：VFIO 绑定、调频、中断、KVM 参数、systemd `AllowedCPUs`、scope 和宿主机服务 |
 | `kiln-qmp` | 异步 QMP 客户端：按 ID 对应回复、事件流、vCPU 和 IO 线程、`cont`、`device_add`/`device_del` |
 | `kiln-api` · `kiln-client` | 线上数据类型（OpenAPI 3.1，见 [`api/openapi.json`](api/openapi.json)）和走 Unix socket 的 HTTP 客户端 |
 | `kilnd` · `kiln-cli` | 守护进程（API、虚拟机索引、启动编排、进程监管、生命周期、审计）和 `kiln` 可执行文件 |
@@ -399,23 +400,24 @@ Debian/Ubuntu 上 CI 安装的是 `qemu-system-x86 qemu-utils swtpm`。Arch Linu
 
 ### 预编译版本
 
-每个 [发布版本](https://github.com/kiln-vm/kiln/releases) 都附有 Linux x86_64 压缩包（含 `kiln` 和 `kilnd`）
-和 `SHA256SUMS.txt`：
+每个 [发布版本](https://github.com/kiln-vm/kiln/releases) 都附有 Linux x86_64 压缩包（含 `kiln`、`kilnd` 和安装服务用的
+`packaging/`）和 `SHA256SUMS.txt`：
 
 ```bash
 curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
 curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
+cd kiln-v0.10.0-linux-x86_64
+sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
-把解压出的 `kiln` 和 `kilnd` 复制到 `/usr/bin`（在它们所在的目录里执行
-`sudo install -Dm755 -t /usr/bin kilnd kiln`），然后[设置系统服务](#设置系统服务)。
+然后在同一个目录里[设置系统服务](#设置系统服务)。
 
 ### Arch Linux
 
 [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) 从发布标签构建，在 `check()` 里跑全部测试，并安装可执行文件、
-systemd 单元、sysusers 配置和 `/usr/lib/kiln/plugins`：
+systemd 单元、显卡切换脚本、sysusers 配置和 `/usr/lib/kiln/plugins`：
 
 ```bash
 cd packaging/arch && makepkg -si
@@ -432,12 +434,14 @@ sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
 
 ### 设置系统服务
 
-在源码目录（同一标签的克隆）里执行：
+在解压出的目录或源码目录里执行：
 
 ```bash
 sudo install -Dm644 packaging/sysusers.d/kiln.conf /usr/lib/sysusers.d/kiln.conf
 sudo systemd-sysusers /usr/lib/sysusers.d/kiln.conf      # 组 kiln，用户 kiln-qemu 和 kiln-plugin
 sudo install -Dm644 -t /usr/lib/systemd/system packaging/systemd/kilnd.socket packaging/systemd/kilnd.service
+sudo install -Dm755 -t /usr/bin packaging/gpu-handoff/kiln-gpu-handoff                          # 可选：显卡切换
+sudo install -Dm644 -t /usr/lib/systemd/system packaging/gpu-handoff/kiln-gpu-handoff.service   # 可选：显卡切换
 sudo install -dm755 /usr/lib/kiln/plugins
 sudo systemctl daemon-reload
 ```
@@ -700,6 +704,7 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
 | [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) | kilnd、命令行和 API 的现行行为；文件位置；测试 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 进程、信任边界、crate 依赖、启动数据流 |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | 插件协议 v2、沙箱、规则、测试、完整示例源码 |
+| [docs/GPU_HANDOFF.md](docs/GPU_HANDOFF.md) | 不注销桌面，把显卡交给虚拟机 |
 | [docs/HOST_TSC.md](docs/HOST_TSC.md) | 排查宿主机 TSC 不同步 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/CHANGELOG.md](docs/CHANGELOG.md) | 当前进度、待验收项、版本历史 |
 | [docs/REDESIGN.md](docs/REDESIGN.md) · [docs/MILESTONES.md](docs/MILESTONES.md) | 设计取舍和历史测试记录 |
@@ -744,7 +749,7 @@ kiln/
 │   └── xtask/           # cargo xtask codegen
 ├── api/                 # 生成的 OpenAPI 和插件 v2 Schema
 ├── plugins/             # asset-tag 及示例插件（Rust、Go、jq）
-├── packaging/           # systemd 单元、sysusers.d、Arch PKGBUILD
+├── packaging/           # systemd 单元、sysusers.d、显卡切换服务、Arch PKGBUILD
 ├── docs/                # 文档和 README 图片
 └── web/                 # 网页界面
 ```

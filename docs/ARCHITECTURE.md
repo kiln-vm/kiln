@@ -53,7 +53,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `kiln-plan` | 计划引擎：配置 + 宿主机信息 → 计划；纯函数，不依赖 tokio，不需要 root，用快照测试；插件协议与插件结果的检查规则 | M1 |
 | `kiln-plugin` | 插件的清单、文件信任检查、沙箱运行、资源路径规范化、安装、测试用例；kilnd 和 `kiln plugin` 命令共用 | v0.1.1 |
 | `kiln-qmp` | 异步 QMP 客户端：按 ID 对应回复、事件流；一次只服务一个客户端，前一个离开后新的可以接管 | M2 |
-| `kiln-exec` | 宿主机改动的执行与回滚日志：VFIO 绑定、调频、中断迁移、KVM 参数、systemd 单元的 `AllowedCPUs` 和虚拟机的 scope | M3 |
+| `kiln-exec` | 宿主机改动的执行与回滚日志：VFIO 绑定、调频、中断迁移、KVM 参数、systemd 单元的 `AllowedCPUs`、虚拟机的 scope、配置里的宿主机服务 | M3 |
 
 `kilnd` 负责 API 路由、配置索引、启动编排、进程监督、存储迁移和生命周期策略。
 
@@ -65,7 +65,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 kilnd ──▶ kiln-exec · kiln-qmp · kiln-plugin · kiln-plan · kiln-hostinfo · kiln-spec · kiln-api
 kiln-plugin ──▶ kiln-plan（规则）· kiln-spec · kiln-hostinfo
 kiln-plan ──▶ kiln-spec、kiln-hostinfo 的数据类型
-kiln-exec ──▶ kiln-plan · kiln-spec
+kiln-exec ──▶ kiln-plan · kiln-spec · kiln-hostinfo
 kiln-cli ──▶ kiln-plugin · kiln-plan · kiln-spec · kiln-hostinfo · kiln-api
 kiln-gateway ──▶ kiln-api
 kiln-api ──▶ kiln-spec · kiln-hostinfo · kiln-plan（只用数据类型）
@@ -114,7 +114,7 @@ crates/        各 crate（见第 2 节）
 api/           OpenAPI 与插件 v2 Schema（生成文件，纳入版本库）
 plugins/       asset-tag 及多语言示例
 web/           前端（M4）
-packaging/     systemd 单元、sysusers 配置；arch/PKGBUILD
+packaging/     systemd 单元、sysusers 配置、显卡切换服务；arch/PKGBUILD
 docs/          项目说明、更新日志、项目规划、架构
 .cargo/        cargo xtask 别名
 ```

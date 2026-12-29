@@ -2,8 +2,9 @@
 //! journal.
 //!
 //! A VM's own changes (its VFIO devices) are journaled under its ID (a VM
-//! kilnd 0.7 started: its name) and undone when it stops. The others are merged across the VMs that want
-//! them and journaled under an owner of their own:
+//! kilnd 0.7 started: its name) and undone when it stops. The others are
+//! merged across the VMs that want them and journaled under an owner of
+//! their own:
 //! - `_isolate`: host units may use only the CPUs no isolating VM holds;
 //! - `_irqs`: the same for host interrupts;
 //! - `_governor`: the `performance` governor on every VM's CPUs;
@@ -12,7 +13,10 @@
 //! - `_service-<name>`: a systemd service, on while any VM wants it.
 //!
 //! Services come first and go last: what they set up (a device the desktop
-//! has let go of), the other changes build on.
+//! has let go of), the other changes build on. They help, they are no
+//! condition: the start goes on without one that fails, and whether the VM
+//! can have its devices shows when those are taken. Only a start turns one
+//! on, never a VM that runs already.
 //!
 //! When the set of VMs or what one of them wants changes, the merged change
 //! is undone and made again for the new set (or only undone, when no VM
@@ -67,16 +71,36 @@ struct State {
     unknown: BTreeSet<String>,
 }
 
-/// What bringing a shared change in line did.
-#[derive(Default)]
-struct Settled {
-    /// What was done, for the user.
-    notes: Vec<String>,
-    /// What could not be put back as it was.
-    warnings: Vec<String>,
+impl State {
+    /// VM `vm` does without the shared change of `owner`.
+    fn unwant(&mut self, owner: &SharedOwner, vm: &str) {
+        if let Some(w) = self.wants.get_mut(owner) {
+            w.remove(vm);
+            if w.is_empty() {
+                self.wants.remove(owner);
+            }
+        }
+    }
 }
 
-impl Settled {
+/// What making host changes did.
+#[derive(Debug, Default)]
+pub struct Done {
+    /// What was done, for the user.
+    pub notes: Vec<String>,
+    /// What did not go as asked: a service that failed, a value that could
+    /// not be put back.
+    pub warnings: Vec<String>,
+    /// How many of the VM's services failed.
+    pub missed: usize,
+}
+
+impl Done {
+    fn add(&mut self, other: Done) {
+        self.notes.extend(other.notes);
+        self.warnings.extend(other.warnings);
+    }
+
     /// All of it, for a change that was made.
     fn said(self) -> Vec<String> {
         self.warnings.into_iter().chain(self.notes).collect()
@@ -310,9 +334,8 @@ impl HostChanges {
         }
     }
 
-    /// Makes the host changes of `plan`; returns notes on what was done.
-    /// Blocking.
-    pub fn acquire(&self, plan: &Plan) -> Result<Vec<String>, AcquireError> {
+    /// Makes the host changes of `plan`. Blocking.
+    pub fn acquire(&self, plan: &Plan) -> Result<Done, AcquireError> {
         let mut st = self.state.lock().unwrap();
         let vm = &key(plan);
         clashes(&st, plan)?;
@@ -346,7 +369,8 @@ impl HostChanges {
     }
 
     /// Makes the changes VM `vm` asked for, in order: its services as they
-    /// are listed, its own changes, the other shared ones.
+    /// are listed, its own changes, the other shared ones. A failure names
+    /// the services that failed before it: they may be the reason.
     fn make(
         &self,
         st: &mut State,
@@ -354,27 +378,38 @@ impl HostChanges {
         services: &[SharedOwner],
         own: &[HostChangeEntry],
         others: &BTreeSet<SharedOwner>,
-    ) -> Result<Vec<String>, String> {
-        let mut notes = Vec::new();
+    ) -> Result<Done, String> {
+        let mut done = Done::default();
+        let mut without = String::new();
         for owner in services {
-            notes.extend(self.settle(st, owner)?.said());
+            match self.settle(st, owner) {
+                Ok(d) => done.add(d),
+                Err(e) => {
+                    st.unwant(owner, vm);
+                    without.push_str(&format!("；{e}"));
+                    done.warnings.push(format!("{e}。不靠它，继续启动"));
+                    done.missed += 1;
+                }
+            }
         }
+        let failed = |e: String| format!("{e}{without}");
         if !own.is_empty() {
-            let applied =
-                kiln_exec::apply(&self.host, &self.dir, vm, own).map_err(|f| f.to_string())?;
-            notes.extend(applied.notes.iter().cloned());
+            let applied = kiln_exec::apply(&self.host, &self.dir, vm, own)
+                .map_err(|f| failed(f.to_string()))?;
+            done.notes.extend(applied.notes.iter().cloned());
+            done.warnings.extend(applied.warnings.iter().cloned());
             st.own.insert(vm.to_string(), applied);
         }
         for owner in others {
-            notes.extend(self.settle(st, owner)?.said());
+            done.add(self.settle(st, owner).map_err(failed)?);
         }
-        Ok(notes)
+        Ok(done)
     }
 
     /// Changes what the running VM of `old` needs to what `new` asks for;
     /// returns notes on what was done. Only shared changes can differ: a
-    /// VM's own (its devices) take a restart. On failure the earlier
-    /// changes are made again. Blocking.
+    /// VM's own (its devices) take a restart, and its services were for the
+    /// start. On failure the earlier changes are made again. Blocking.
     pub fn update(&self, old: &Plan, new: &Plan) -> Result<Vec<String>, AcquireError> {
         let mut st = self.state.lock().unwrap();
         clashes(&st, new)?;
@@ -383,6 +418,7 @@ impl HostChanges {
             p.host_changes
                 .iter()
                 .filter_map(|e| Some((shared_owner(&e.change)?, e.change.clone())))
+                .filter(|(owner, _)| !owner.is_service())
                 .collect()
         };
         let after = shared(new);
@@ -401,14 +437,7 @@ impl HostChanges {
                     .or_default()
                     .insert(vm.clone(), c);
             }
-            None => {
-                if let Some(w) = st.wants.get_mut(owner) {
-                    w.remove(vm);
-                    if w.is_empty() {
-                        st.wants.remove(owner);
-                    }
-                }
-            }
+            None => st.unwant(owner, vm),
         };
         for owner in &owners {
             want(&mut st, owner, after.get(owner).cloned());
@@ -514,9 +543,9 @@ impl HostChanges {
     }
 
     /// Brings the shared change of `owner` in line with who wants it.
-    fn settle(&self, st: &mut State, owner: &SharedOwner) -> Result<Settled, String> {
+    fn settle(&self, st: &mut State, owner: &SharedOwner) -> Result<Done, String> {
         let desired = merge(st.wants.get(owner));
-        let mut done = Settled::default();
+        let mut done = Done::default();
         if let Some((current, _)) = st.applied.get(owner) {
             if current.is_some() && *current == desired {
                 return Ok(done);
@@ -548,7 +577,8 @@ impl HostChanges {
         };
         let applied = kiln_exec::apply(&self.host, &self.dir, &owner.to_string(), &[entry])
             .map_err(|f| f.to_string())?;
-        done.notes = applied.notes.clone();
+        done.notes.extend(applied.notes.iter().cloned());
+        done.warnings.extend(applied.warnings.iter().cloned());
         st.applied.insert(owner.clone(), (Some(change), applied));
         Ok(done)
     }
@@ -620,6 +650,9 @@ impl HostChanges {
                 Err(e) => warnings.push(e.to_string()),
             }
         }
+        // A service that is not on was for a start that did without it.
+        let State { wants, applied, .. } = &mut *st;
+        wants.retain(|owner, _| !owner.is_service() || applied.contains_key(owner));
         for (owner, result) in kiln_exec::recover(&self.host, &self.dir, |o| {
             running.contains(o) || o.starts_with('_')
         }) {

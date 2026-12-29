@@ -282,15 +282,28 @@ pub struct Applied {
     journal: Journal,
     /// What was done, for the user (e.g. how many IRQs moved).
     pub notes: Vec<String>,
+    /// What the user should know although it was done.
+    pub warnings: Vec<String>,
 }
 
 /// Applying failed: what went wrong, and how undoing what was done went.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{error}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub error: ExecError,
     /// `None` when nothing was undone (a simulated crash).
     pub undone: Option<Undone>,
+}
+
+impl std::error::Error for Failed {}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)?;
+        for w in self.undone.iter().flat_map(|u| &u.warnings) {
+            write!(f, "；还原时：{w}")?;
+        }
+        Ok(())
+    }
 }
 
 impl Applied {
@@ -321,6 +334,7 @@ pub fn apply(
         host,
         journal,
         notes: Vec::new(),
+        warnings: Vec::new(),
     };
     // Planned VFIO devices keep their IRQs, as do devices already on vfio-pci.
     let vfio: BTreeSet<String> = changes
@@ -345,6 +359,7 @@ pub fn apply(
     Ok(Applied {
         journal: run.journal,
         notes: run.notes,
+        warnings: run.warnings,
     })
 }
 
@@ -364,6 +379,7 @@ pub fn adopt(host: &Host, dir: &Path, owner: &str) -> Result<Option<Applied>, Ex
     Ok(Some(Applied {
         journal,
         notes: Vec::new(),
+        warnings: Vec::new(),
     }))
 }
 
@@ -660,6 +676,7 @@ struct Run<'a> {
     host: &'a Host,
     journal: Journal,
     notes: Vec<String>,
+    warnings: Vec<String>,
 }
 
 impl Run<'_> {
@@ -896,7 +913,12 @@ impl Run<'_> {
 
     /// Refuses to take a device from host processes that have it open:
     /// unbinding a driver in use can hang or crash them.
-    fn check_users(&self, id: &str, address: &str, driver: Option<&str>) -> Result<(), ExecError> {
+    fn check_users(
+        &mut self,
+        id: &str,
+        address: &str,
+        driver: Option<&str>,
+    ) -> Result<(), ExecError> {
         let nodes: Vec<String> = self
             .host
             .list(&format!("/sys/bus/pci/devices/{address}/drm"))
@@ -906,14 +928,21 @@ impl Run<'_> {
             .collect();
         let nvidia = driver == Some("nvidia");
         let mut users = BTreeSet::new();
+        // Seeing what other users' processes have open takes
+        // CAP_SYS_PTRACE; without it nobody seems to use the device.
+        let mut hidden = false;
         for pid in self.host.list("/proc") {
             if pid.parse::<u32>().is_err() {
                 continue;
             }
             for fd in self.host.list(&format!("/proc/{pid}/fd")) {
-                let Ok(target) = fs::read_link(self.host.path(&format!("/proc/{pid}/fd/{fd}")))
-                else {
-                    continue;
+                let link = self.host.path(&format!("/proc/{pid}/fd/{fd}"));
+                let target = match fs::read_link(link) {
+                    Ok(target) => target,
+                    Err(e) => {
+                        hidden |= e.kind() == std::io::ErrorKind::PermissionDenied;
+                        continue;
+                    }
                 };
                 let target = target.to_string_lossy();
                 if nodes.iter().any(|n| *n == target)
@@ -929,6 +958,11 @@ impl Run<'_> {
             }
         }
         if users.is_empty() {
+            if hidden {
+                self.warnings.push(format!(
+                    "kilnd 没有权限看其他程序打开的文件（缺 CAP_SYS_PTRACE），不能确认有没有程序在用 {address}"
+                ));
+            }
             return Ok(());
         }
         Err(ExecError::Invalid(format!(

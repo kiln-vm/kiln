@@ -171,10 +171,13 @@ English; some plan notes and host advice are still printed in Chinese.
   waits up to `host.toml` `[shutdown] timeout` (default 2 min, at most 9 min) before forcing
   the rest off.
 - **Host services.** `[lifecycle] services` names systemd services (only
-  `kiln-<name>.service`) that are on while the VM runs, for setup and cleanup of your own,
-  such as taking a graphics card from the desktop and handing it back after shutdown. They
-  start before every other host change and stop once all of those are undone. If one fails,
-  the VM does not start and you are told why.
+  `kiln-<name>.service`) that are on while the VM runs, for setup and cleanup of your own.
+  They start before every other host change and stop once all of those are undone. If one
+  fails, you are warned and told why, and the VM starts without it.
+- **A graphics card without logging out.** The bundled `kiln-gpu-handoff.service` takes an
+  NVIDIA card from a running KDE desktop before the VM starts and hands it back after
+  shutdown. It runs only for VMs that list it; see
+  [docs/GPU_HANDOFF.md](docs/GPU_HANDOFF.md) (in Chinese).
 
 ### Devices
 
@@ -301,7 +304,7 @@ work flows left to right through library crates that do not depend on the daemon
 | `kiln-hostinfo` | Read-only host probe: CPU topology, L3 domains, core ranks, IOMMU groups, PCI/USB, KVM, firmware descriptors, bridges |
 | `kiln-plan` | Pure planner: config + host info → plan v2. No I/O, no clock, no randomness; snapshot-tested. Also the plugin rules |
 | `kiln-plugin` | Plugin manifests, trust checks, sandboxed execution, install and fixtures; shared by kilnd and `kiln plugin` |
-| `kiln-exec` | Host changes and their undo journal: VFIO binding, cpufreq, IRQs, KVM parameters, systemd `AllowedCPUs` and scopes |
+| `kiln-exec` | Host changes and their undo journal: VFIO binding, cpufreq, IRQs, KVM parameters, systemd `AllowedCPUs`, scopes and host services |
 | `kiln-qmp` | Async QMP client: replies matched by ID, event stream, vCPU and IO threads, `cont`, `device_add`/`device_del` |
 | `kiln-api` · `kiln-client` | Wire types (OpenAPI 3.1 in [`api/openapi.json`](api/openapi.json)) and the HTTP-over-Unix-socket client |
 | `kilnd` · `kiln-cli` | The daemon (API, VM index, start orchestration, supervision, lifecycle, audit) and the `kiln` binary |
@@ -478,23 +481,24 @@ depends on `qemu-system-x86 qemu-img swtpm iproute2 kmod systemd` with `edk2-ovm
 ### Prebuilt release
 
 Each [release](https://github.com/kiln-vm/kiln/releases) has a Linux x86_64 archive with the
-`kiln` and `kilnd` binaries and a `SHA256SUMS.txt`:
+`kiln` and `kilnd` binaries and `packaging/` for the service setup, and a `SHA256SUMS.txt`:
 
 ```bash
 curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
 curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
+cd kiln-v0.10.0-linux-x86_64
+sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
-Copy the extracted `kiln` and `kilnd` to `/usr/bin` (from the directory that holds them:
-`sudo install -Dm755 -t /usr/bin kilnd kiln`), then [set up the service](#set-up-the-service).
+Then, in the same directory, [set up the service](#set-up-the-service).
 
 ### Arch Linux
 
 [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds the tagged release, runs the test
-suite in `check()`, and installs the binaries, the systemd units, the sysusers file and
-`/usr/lib/kiln/plugins`:
+suite in `check()`, and installs the binaries, the systemd units, the card switching script,
+the sysusers file and `/usr/lib/kiln/plugins`:
 
 ```bash
 cd packaging/arch && makepkg -si
@@ -511,12 +515,14 @@ sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
 
 ### Set up the service
 
-From the source tree (a clone of the same tag):
+From the extracted archive or the source tree:
 
 ```bash
 sudo install -Dm644 packaging/sysusers.d/kiln.conf /usr/lib/sysusers.d/kiln.conf
 sudo systemd-sysusers /usr/lib/sysusers.d/kiln.conf      # group kiln, users kiln-qemu and kiln-plugin
 sudo install -Dm644 -t /usr/lib/systemd/system packaging/systemd/kilnd.socket packaging/systemd/kilnd.service
+sudo install -Dm755 -t /usr/bin packaging/gpu-handoff/kiln-gpu-handoff                          # optional: card switching
+sudo install -Dm644 -t /usr/lib/systemd/system packaging/gpu-handoff/kiln-gpu-handoff.service   # optional: card switching
 sudo install -dm755 /usr/lib/kiln/plugins
 sudo systemctl daemon-reload
 ```
@@ -789,6 +795,7 @@ All documents are in Chinese.
 | [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) | current behaviour of kilnd, CLI and API; file locations; tests |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | processes, trust boundaries, crate dependencies, start data flow |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | plugin protocol v2, sandbox, rules, testing, full example sources |
+| [docs/GPU_HANDOFF.md](docs/GPU_HANDOFF.md) | handing the graphics card to a VM without logging out |
 | [docs/HOST_TSC.md](docs/HOST_TSC.md) | diagnosing an unsynchronized host TSC |
 | [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/CHANGELOG.md](docs/CHANGELOG.md) | status, pending acceptance, release history |
 | [docs/REDESIGN.md](docs/REDESIGN.md) · [docs/MILESTONES.md](docs/MILESTONES.md) | design decisions and historical test records |
@@ -834,7 +841,7 @@ kiln/
 │   └── xtask/           # cargo xtask codegen
 ├── api/                 # generated OpenAPI and plugin v2 schemas
 ├── plugins/             # asset-tag and example plugins (Rust, Go, jq)
-├── packaging/           # systemd units, sysusers.d, Arch PKGBUILD
+├── packaging/           # systemd units, sysusers.d, card switching service, Arch PKGBUILD
 ├── docs/                # documentation (Chinese) and README images
 └── web/                 # web UI
 ```

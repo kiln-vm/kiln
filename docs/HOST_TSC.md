@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [确认问题](#2-确认是不是这个问题) · [处理步骤](#3-修复tscsync) · [时钟配置](CONFIG.md#clock)
 
-Kiln 在宿主机检查（`kiln host --advice`、`GET /v1/host/advice`，提示代码 `bios.tsc_unstable`）和虚拟机计划的时钟说明（`clock.invtsc_off`、`clock.tsc_unstable`）里发现宿主机 TSC 不稳定时，会指向这份文档。
+Kiln 在宿主机检查（`kiln host advice`、`GET /v1/host/advice`，提示代码 `bios.tsc_unstable`）和虚拟机计划的时钟说明（`clock.invtsc_off`、`clock.tsc_unstable`）里发现宿主机 TSC 不稳定时，会指向这份文档。
 
 Kiln 只负责检测和提示，不安装、不下载任何修复工具，也不改启动配置。下面的修复都在 Kiln 之外，由你自己决定、自己执行。
 
@@ -92,7 +92,7 @@ tscsync 的 `scripts/install.sh` 支持 GRUB、systemd-boot 和 rEFInd。用其�
 
 - Windows 客户机：用 Hyper-V 参考时钟（`hv-time`），开 invtsc；
 - 计划里不再有 `clock.invtsc_off` 和 `clock.tsc_unstable`；
-- `kiln host --advice` 不再有 `bios.tsc_unstable`。
+- `kiln host advice` 不再有 `bios.tsc_unstable`。
 
 每次开机都要靠 tscsync 对齐。BIOS 更新后，或者想确认它是否还在起作用，再运行一次 `tscsync-status`。
 

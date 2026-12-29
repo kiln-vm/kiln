@@ -244,9 +244,9 @@ CPU 由宿主机统一分配：宿主机先留出自己用的核（见下面的�
 - **期望状态**：`kiln vm start` 之后这台「应该运行」，`shutdown`、`stop` 或客户机自己关机之后「应该停止」。kilnd 按它行事，记在存储目录的 `desired.json`。
 - **开机自启**：宿主机重新开机后，只有 `autostart = true` 的虚拟机会启动，关机前在运行、但没有设 `autostart` 的不会。按 `autostart_order` 从小到大启动，同序按名称，每台启动成功后等该台设置的 `autostart_delay` 再启动下一台。启动失败会记为停止，同一次开机内重启 kilnd 不会再自动尝试。要 kilnd 开机就运行：`systemctl enable kilnd.service`。
 - **崩溃**：客户机崩溃（需要 `pvpanic` 设备和客户机系统自带的驱动）、QEMU 异常退出，或者 kilnd 不在时虚拟机停了，都算崩溃。`on_crash = "stop"` 时保持停止；`"restart"` 时重新启动，在 `restart_limit` 的时间窗里超过次数就停下，并在事件日志里记一笔。
-- **宿主机服务**：`services` 列出虚拟机运行期间要打开的 systemd 服务，用来做自己的准备和收尾，比如先让桌面放开要直通的显卡。启动时，先按顺序打开它们，再做 Kiln 的宿主机改动；停止时，改动全部还原后再倒着关掉。启动失败也会关掉。
-  - 只能写名为 `kiln-<名称>.service` 的服务，由 root 装到 `/etc/systemd/system`。这样，能改虚拟机配置的人开不了宿主机的其他服务。
-  - 服务打不开，虚拟机就不启动，并说明原因。服务用 `systemd-notify --status=…` 说的话会原样显示，单元里要写 `NotifyAccess=all`。
+- **宿主机服务**：`services` 列出虚拟机运行期间要打开的 systemd 服务，用来做自己的准备和收尾。Kiln 自带一个 `kiln-gpu-handoff.service`：启动前让桌面放开要直通的显卡，关机后再还给桌面，见 [GPU_HANDOFF.md](GPU_HANDOFF.md)。启动时，先按顺序打开它们，再做 Kiln 的宿主机改动；停止时，改动全部还原后再倒着关掉。虚拟机启动失败时，已经打开的也会关掉。
+  - 只能写名为 `kiln-<名称>.service` 的服务，自己写的由 root 装到 `/etc/systemd/system`。这样，能改虚拟机配置的人开不了宿主机的其他服务。
+  - 服务只是帮手：没装或打不开时，事件日志里记一条警告，写明原因，虚拟机照常启动。服务用 `systemd-notify --status=…` 说的话会原样显示，单元里要写 `NotifyAccess=all`。
   - 一般写成 `Type=oneshot` 加 `RemainAfterExit=yes`：`ExecStart=` 做准备，`ExecStopPost=` 收尾。准备失败时 `ExecStopPost=` 也会运行。
   - 本来就开着的服务，Kiln 不动，虚拟机停止时也不关。几台虚拟机写了同一个服务，最后一台停止后才关。
   - 打开、关闭各最多等 3 分钟，这期间其他虚拟机要排队等它。服务里不要调用 `kiln`，两边会互相等。

@@ -1,0 +1,22 @@
+# Hands an NVIDIA graphics card from the KDE desktop to a VM and back. Kiln
+# starts it before a VM whose configuration lists it and stops it afterwards:
+#   [lifecycle]
+#   services = ["kiln-gpu-handoff.service"]
+# It is not to be enabled. Setup and how it works: docs/GPU_HANDOFF.md
+[Unit]
+Description=Hand the graphics card over from the desktop
+# When the PC shuts down: kilnd, which shuts its VMs down, stops first.
+Before=kilnd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/kiln-gpu-handoff release
+# Also runs when releasing failed, so the desktop gets the card back.
+ExecStopPost=/usr/bin/kiln-gpu-handoff restore
+RuntimeDirectory=kiln-gpu-handoff
+NotifyAccess=all
+TimeoutStartSec=75
+TimeoutStopSec=60
+# With several NVIDIA cards, name the one to hand over in a drop-in:
+#Environment=GPU=0000:01:00.0

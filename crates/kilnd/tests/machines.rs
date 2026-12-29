@@ -1358,6 +1358,62 @@ async fn services_are_on_from_before_the_changes_until_after_them() {
     assert_eq!(host.journals(), 0);
 }
 
+/// The reason is told, the rest is done; and nobody turns the service on
+/// for a VM that runs already.
+#[tokio::test]
+async fn a_vm_starts_without_a_service_that_fails() {
+    if !have(QEMU) {
+        return;
+    }
+    let dir = common::test_dir();
+    let host = FakeHost::new(dir.path());
+    let services = host.services();
+    let machines = host.machines_with(&services);
+
+    let mut a = vm_named("a");
+    a.host_changes = vec![
+        service("kiln-broken.service"),
+        service("kiln-x.service"),
+        kvm("50000"),
+    ];
+    machines.start(&a).await.unwrap();
+    assert_eq!(
+        services.said(),
+        [
+            "start kiln-broken.service (200000)",
+            "start kiln-x.service (200000)"
+        ]
+    );
+    assert_eq!(host.halt_poll_ns(), "50000");
+    let said: Vec<_> = machines
+        .log()
+        .recent(Some(&id_for("a")), 50)
+        .into_iter()
+        .map(|e| (e.level, e.message))
+        .collect();
+    let told = |level, m: &str| said.contains(&(level, m.to_string()));
+    let why = "服务 kiln-broken.service 没能启动：屏幕还亮着。不靠它，继续启动";
+    assert!(told(kiln_plan::Level::Warn, why), "{said:?}");
+    let made = "宿主机改动已完成：2 项";
+    assert!(told(kiln_plan::Level::Info, made), "{said:?}");
+
+    // Adjusted, and taken over by the next kilnd.
+    let mut nicer = a.clone();
+    nicer.host_changes.push(isolate("2-7"));
+    machines.adjust(&nicer, None).await.unwrap();
+    machines.release().await;
+    let second = host.machines_with(&services);
+    let found = second.recover(&names(&["a"])).await;
+    assert!(found[0].1.is_ok(), "{found:?}");
+    assert_eq!(services.said(), Vec::<String>::new());
+    assert_eq!(services.on(), ["kiln-x.service"]);
+
+    let va = second.get(&id_for("a")).unwrap();
+    va.force_stop().await.unwrap();
+    assert_eq!(services.said(), ["stop kiln-x.service (200000)"]);
+    assert_eq!(host.journals(), 0);
+}
+
 #[tokio::test]
 async fn a_vm_that_does_not_start_gives_its_services_back() {
     if !have(QEMU) {
@@ -1368,20 +1424,29 @@ async fn a_vm_that_does_not_start_gives_its_services_back() {
     let services = host.services();
     let machines = host.machines_with(&services);
 
-    // A service that fails: the reason is told and nothing else happens.
+    // What a failed service was to set up may be what is missing now.
     let mut a = vm_named("a");
     a.host_changes = vec![
-        service("kiln-x.service"),
         service("kiln-broken.service"),
+        service("kiln-x.service"),
+        HostChangeEntry {
+            id: "vfio:0000:01:00.0".into(),
+            source: kiln_plan::ArgSource::Kiln.into(),
+            change: HostChange::VfioBind {
+                address: "0000:01:00.0".into(),
+                from_driver: None,
+                force: false,
+            },
+        },
         kvm("50000"),
     ];
     let err = machines.start(&a).await.unwrap_err().to_string();
-    assert!(
-        err.contains("服务 kiln-broken.service 没能启动：屏幕还亮着"),
-        "{err}"
-    );
+    let why = "宿主机上没有 PCI 设备 0000:01:00.0；\
+               服务 kiln-broken.service 没能启动：屏幕还亮着";
+    assert!(err.ends_with(why), "{err}");
     assert_eq!(host.halt_poll_ns(), "200000");
     assert_eq!(services.on(), Vec::<String>::new());
+    assert_eq!(host.journals(), 0);
 
     // QEMU fails after everything was made: undone, the service last.
     services.said();

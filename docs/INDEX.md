@@ -11,6 +11,8 @@
 | 安装系统服务、设置按需激活 | [systemd 安装](../README.zh-CN.md#安装systemd) · [访问权限](ARCHITECTURE.md#1-进程与信任边界已实现) |
 | 编写虚拟机配置、选择 QEMU | [完整示例](CONFIG.md#完整示例) · [宿主机配置](CONFIG.md#宿主机配置hosttoml) |
 | 设置绑核、调整运行中的虚拟机 | [CPU 分配](CONFIG.md#cpupin) · [运行中调整](CONFIG.md#运行中调整) |
+| 偶尔带几条额外的 QEMU 参数启动 | [带参数启动](CONFIG.md#带参数启动参数组) |
+| 启动虚拟机时自动切换显卡，不注销桌面 | [显卡切换](GPU_HANDOFF.md) · [自己写服务](CONFIG.md#lifecycle) |
 | 设置自启、排查崩溃重启 | [lifecycle 配置](CONFIG.md#lifecycle) · [期望状态与退出原因](PROJECT_SPEC.md#生命周期) |
 | 理解 ID、迁移和同名重建 | [虚拟机 ID](CONFIG.md#虚拟机-id) · [存储与迁移](PROJECT_SPEC.md#存储与迁移) |
 | 使用命令行或直接调用 API | [命令行](PROJECT_SPEC.md#6-kiln命令行) · [接口分组](PROJECT_SPEC.md#7-api) · [OpenAPI](../api/openapi.json) |
@@ -20,6 +22,7 @@
 | 现象 | 先看什么 |
 | :--- | :--- |
 | 显示 `lost`，QEMU 还在 | [接管与失联](PROJECT_SPEC.md#接管与失联)。核对进程身份、QMP 重试和资源保留规则 |
+| 显卡没有切给虚拟机，或没有还给桌面 | [没成功时](GPU_HANDOFF.md#3-没成功时) |
 | USB 插回后没有恢复 | [设备匹配与回插](CONFIG.md#usb-设备) · [事件监听与重试](PROJECT_SPEC.md#usb-热插拔) |
 | 虚拟机启动失败或意外停止 | [进程日志接口](PROJECT_SPEC.md#运行与设备) · [事件日志](PROJECT_SPEC.md#日志) · [文件位置](PROJECT_SPEC.md#9-文件与路径) |
 | 宿主机时钟源异常 | [TSC 问题确认](HOST_TSC.md#2-确认是不是这个问题) · [时钟配置](CONFIG.md#clock) |

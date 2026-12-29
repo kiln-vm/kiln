@@ -251,6 +251,24 @@ mod tests {
         )
     }
 
+    /// Tests run without the service's restrictions, so what `confine`
+    /// needs of them is only seen here.
+    #[test]
+    fn the_packaged_service_allows_the_sandbox() {
+        let unit = include_str!("../../../packaging/systemd/kilnd.service");
+        let value = |key: &str| {
+            let mut lines = unit.lines().filter_map(|l| l.strip_prefix(key));
+            let value = lines.next().and_then(|v| v.strip_prefix('=')).unwrap();
+            assert_eq!(lines.next(), None, "{key} is set twice");
+            value
+        };
+        let capabilities: Vec<&str> = value("CapabilityBoundingSet").split(' ').collect();
+        for needed in ["CAP_SYS_ADMIN", "CAP_SETUID", "CAP_SETGID"] {
+            assert!(capabilities.contains(&needed), "{needed} is missing");
+        }
+        assert_eq!(value("RestrictNamespaces"), "net");
+    }
+
     #[test]
     fn passes_stdin_and_a_clean_environment() {
         let out = go("cat; echo; env | sort | tr '\\n' ' '; pwd", SLOW_OK).unwrap();

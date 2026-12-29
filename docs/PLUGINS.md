@@ -272,7 +272,7 @@ notes
 
 | kind | 字段 | 作用 |
 | :--- | :--- | :--- |
-| `service` | `unit` | 虚拟机运行期间打开宿主机服务；只在配置写了 `[lifecycle] services` 时出现 |
+| `service` | `unit` | 虚拟机运行期间打开宿主机服务，只能是 `kiln-<名称>.service`；配置写了 `[lifecycle] services` 时才有 |
 | `vfio_bind` | `address`, `from_driver`, `force`（可省略） | 把 PCI 设备改绑到 vfio-pci |
 | `kvm_param` | `name`, `from`, `to` | 修改 KVM 模块参数 |
 | `cpu_governor` | `cpus`, `from`, `to` | 修改 CPU 调频策略 |
@@ -395,6 +395,7 @@ args.append({"id": "demo:table", "flag": "-acpitable", "value": "file=@{demo:tab
 | 文件 | 安装目录里的所有文件必须属于 root、不能被其他用户写入、不能有符号链接，否则拒绝运行 |
 
 - **普通用户运行时**：开发时以普通用户运行 kilnd 或 `kiln plugin test`，插件以当前用户运行，通过用户命名空间断网。如果系统禁止普通用户创建用户命名空间，插件会在联网状态下运行，计划里会有一条警告（`plugin.sandbox`）。
+- **系统服务要放行**：断网这一步需要 `kilnd.service` 里的 `CAP_SYS_ADMIN` 和 `RestrictNamespaces=net`，v0.10.0 起自带的服务文件已经写好。用 drop-in 重写这两项时要保留它们，否则插件启动不了。
 - **插件不能依赖网络**：需要的数据请通过 `config` 传入，或放进 `assets/`。
 
 ## 9. 测试
@@ -962,6 +963,7 @@ kiln --json plugin test my-plugin
 | `插件使用计划格式 v1，这个版本的 Kiln 使用 v2` | 清单的 `plan_version` 与 Kiln 不符 | 见 §17 |
 | `plugin.toml 格式错误：unknown field …` | 清单里有拼错或不支持的字段 | 对照 §3 |
 | `无法启动 …：No such file or directory` | 脚本的解释器不存在，或不在 `/usr/local/bin:/usr/bin:/bin` 里 | 见 §15.2 |
+| `无法启动 …：Operation not permitted` | `kilnd.service` 没有放行插件的断网隔离：v0.10.0 之前的服务文件都是这样，或者自己的 drop-in 去掉了 | 换成新的 `kilnd.service`；drop-in 里保留 `CAP_SYS_ADMIN` 和 `RestrictNamespaces=net` |
 | `没有可用的插件用户（kilnd 的 --plugin-user）` | 系统里没有 `kiln-plugin` 用户 | `sudo systemd-sysusers`，安装 `packaging/sysusers.d/kiln.conf` |
 
 ### 运行

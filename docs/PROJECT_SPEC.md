@@ -121,11 +121,11 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 - 虚拟机自己的改动（VFIO 绑定）记在以虚拟机 ID 命名的日志里，停止时还原。
 - 计划里的 `performance` 调频和 `halt_poll_ns` 即使宿主机已经是这个值也会列出，这样共用的虚拟机都停止后才还原，运行中调整也不会把它们漏掉。
 - 其余改动在同时运行的虚拟机之间合并，各有一份日志：`_governor`（所有虚拟机的核的并集设为 `performance`）、`_isolate`（宿主机单元只能用所有开了隔离的虚拟机都不占用的核）、`_irqs`（中断同理）、`_kvm-<参数>`（值相同就共用，最后一台停止时还原；值不同时后启动的返回 409 `host_change_clash`）。虚拟机启停时重新计算。
-- VFIO：设备经 `driver_override` 换到 vfio-pci，需要时加载 vfio-pci 模块；停止时换回原驱动（原来没有驱动就恢复成没有驱动），模块由 Kiln 加载且没有设备在用时卸载，随它加载的 `vfio`、`vfio_pci_core`、`vfio_iommu_type1`（原来没加载、现在没人用的）一并卸载。换驱动前再查一次宿主机是否在用这个设备（`force = true` 时不查），还在用就不启动；宿主机进程打开着设备（`/dev/dri/*`、`/dev/nvidia*`）时拒绝解绑，并列出进程。
-- 服务（`[lifecycle] services`）：经 D-Bus 打开，排在其他改动之前；其他改动全部还原后，按相反顺序关掉。每个服务一份日志 `_service-<名称>`（不带 `.service`），几台虚拟机共用时最后一台停止才关；本来就开着的不动。打开和关闭都等 systemd 的任务结束，最多 3 分钟，失败原因取服务的 `StatusText`。只接受 `kiln-<名称>.service`。宿主机关机时 kilnd 不关服务，由 systemd 按单元里的顺序关。
+- VFIO：设备经 `driver_override` 换到 vfio-pci，需要时加载 vfio-pci 模块；停止时换回原驱动（原来没有驱动就恢复成没有驱动），模块由 Kiln 加载且没有设备在用时卸载，随它加载的 `vfio`、`vfio_pci_core`、`vfio_iommu_type1`（原来没加载、现在没人用的）一并卸载。换驱动前再查一次宿主机是否在用这个设备（`force = true` 时不查），还在用就不启动；宿主机进程打开着设备（`/dev/dri/*`、`/dev/nvidia*`）时拒绝解绑，并列出进程；kilnd 没有权限看其他用户的进程时（缺 `CAP_SYS_PTRACE`）记一条警告，不拦。
+- 服务（`[lifecycle] services`）：经 D-Bus 打开，排在其他改动之前；其他改动全部还原后，按相反顺序关掉。每个服务一份日志 `_service-<名称>`（不带 `.service`），几台虚拟机共用时最后一台停止才关；本来就开着的不动。没装或打不开的跳过，记一条警告写明原因，虚拟机照常启动；之后有别的改动做不成时，错误信息里附上这个原因。只在启动虚拟机时打开，运行中调整和 kilnd 重启时不补开。打开和关闭都等 systemd 的任务结束，最多 3 分钟，失败原因取服务的 `StatusText`。只接受 `kiln-<名称>.service`。宿主机关机时 kilnd 不关服务，由 systemd 按单元里的顺序关。
 - 中断：能移动的都移到宿主机的核上，直通设备的中断不动；每 CPU 中断和由内核管理的中断移不动，跳过；新中断的默认位置（`default_smp_affinity`）同样设置；还原时，运行期间新出现、仍在 Kiln 设的核上的中断改回原来的默认位置。
 - 隔离：经 D-Bus 给 `init.scope`、`system.slice`、`user.slice` 设运行时的 `AllowedCPUs`。QEMU 和辅助进程启动后放进 `machine.slice` 下的 `kiln-<虚拟机 ID>.scope`，不受这个限制；计划里有隔离而放不进 scope 时启动失败，没有隔离时失败只记日志。
-- 启动失败的任何一步（改动、QEMU、QMP）都会还原已做的改动；还原不完全时，原因附在错误信息后面。kilnd 重启后：仍在运行的虚拟机保留其改动，其余日志全部还原，共享改动按正在运行的虚拟机重新计算。kilnd 只是退出时不还原（虚拟机还在运行）。
+- 改动、QEMU、QMP 任何一步失败，都会还原已做的改动；还原不完全时，原因附在错误信息后面。kilnd 重启后：仍在运行的虚拟机保留其改动，其余日志全部还原，共享改动按正在运行的虚拟机重新计算。kilnd 只是退出时不还原（虚拟机还在运行）。
 - 关机和强制停止的等待上限只算到 QEMU 退出，之后还原宿主机改动的时间不计入。
 - kilnd 不是 root 时改动会因权限失败，启动随之失败并说明原因。
 
@@ -137,10 +137,10 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - 写到 `--audit-log`（默认 `/var/log/kiln/audit.log`，0600，一行一个 JSON），同时写进 kilnd 自己的日志（systemd 下即 journal，target `kiln::audit`）。文件超过 8 MiB 时轮转，保留 4 个旧文件（`audit.log.1` … `.4`）。写不进文件时只记错误，kilnd 照常服务。`--audit-log ''` 只写 kilnd 自己的日志。
   - 要被记录的请求，kilnd 先读完请求体（上限 4 MiB，超过 413 `body_too_large`）。
 - **systemd 沙箱**（`kilnd.service`）：
-  - 能力只留 `CAP_CHOWN`、`CAP_DAC_OVERRIDE`、`CAP_DAC_READ_SEARCH`、`CAP_FOWNER`、`CAP_KILL`、`CAP_SETUID`、`CAP_SETGID`、`CAP_NET_ADMIN`、`CAP_SYS_MODULE`、`CAP_SYS_NICE`、`CAP_SYS_RESOURCE`、`CAP_IPC_LOCK`；`NoNewPrivileges`。
-  - `ProtectSystem=full`（`/usr`、`/boot`、`/efi`、`/etc` 只读，`/etc/kiln` 除外）、`ProtectHostname`、`ProtectKernelLogs`、`ProtectControlGroups`、`RestrictNamespaces`、`RestrictSUIDSGID`、`LockPersonality`；套接字只能用 `AF_UNIX`、`AF_NETLINK`、`AF_INET`、`AF_INET6`；系统调用只许本机架构，`@clock`、`@cpu-emulation`、`@mount`、`@obsolete`、`@reboot`、`@swap` 返回 EPERM。
+  - 能力只留 `CAP_CHOWN`、`CAP_DAC_OVERRIDE`、`CAP_DAC_READ_SEARCH`、`CAP_FOWNER`、`CAP_KILL`、`CAP_SETUID`、`CAP_SETGID`、`CAP_NET_ADMIN`、`CAP_SYS_ADMIN`（只用来让插件在没有网络的命名空间里运行）、`CAP_SYS_MODULE`、`CAP_SYS_NICE`、`CAP_SYS_PTRACE`（只用来看哪些程序打开着要直通的设备）、`CAP_SYS_RESOURCE`、`CAP_IPC_LOCK`；`NoNewPrivileges`。
+  - `ProtectSystem=full`（`/usr`、`/boot`、`/efi`、`/etc` 只读，`/etc/kiln` 除外）、`ProtectHostname`、`ProtectKernelLogs`、`ProtectControlGroups`、`RestrictNamespaces=net`（只许建网络命名空间）、`RestrictSUIDSGID`、`LockPersonality`；套接字只能用 `AF_UNIX`、`AF_NETLINK`、`AF_INET`、`AF_INET6`；系统调用只许本机架构，`@clock`、`@cpu-emulation`、`@mount`、`@obsolete`、`@reboot`、`@swap` 返回 EPERM。
   - 这些限制 QEMU、swtpm 和插件也继承（它们是 kilnd 的子进程）。所以文件系统保持可见可写（磁盘镜像可以在任何地方），会让虚拟机出问题的选项不开：`ProtectHome`、`PrivateTmp`、`PrivateDevices`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectClock`、`MemoryDenyWriteExecute`、`RestrictRealtime`，单元文件里逐项写了原因。按机器调整用 drop-in（`systemctl edit kilnd`）。
-  - `systemd-analyze security` 离线评分：原来 9.4（UNSAFE），现在 5.1（MEDIUM）。
+
 ### 守护进程参数
 
 - **子命令**：`kilnd openapi` 打印 OpenAPI 文档。
@@ -204,8 +204,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 
 ## 5. kiln-gateway
 
-- **监听**：默认 `127.0.0.1:8730`。非回环地址需要 `--allow-remote`，以 root 运行需要 `--allow-root`，否则拒绝启动。
-- **令牌**：32 字节随机数（URL 安全的 base64），存于 `$XDG_CONFIG_HOME/kiln/gateway-token`（默认 `~/.config/kiln/gateway-token`），文件权限 600。文件对其他用户可读时拒绝启动。令牌比较采用常量时间。
+- **监听**：默认 `127.0.0.1:8730`，用 `--listen`（`KILN_GATEWAY_LISTEN`）改。非回环地址需要 `--allow-remote`，以 root 运行需要 `--allow-root`，否则拒绝启动。
+- **令牌**：32 字节随机数（URL 安全的 base64），存于 `$XDG_CONFIG_HOME/kiln/gateway-token`（默认 `~/.config/kiln/gateway-token`，用 `--token-file` 或 `KILN_GATEWAY_TOKEN_FILE` 改），文件权限 600。文件对其他用户可读时拒绝启动。令牌比较采用常量时间。
 - **子命令**：
   - `serve`：默认子命令，提供网页和 API；
   - `login-url`：打印 `http://<地址>/#token=<令牌>` 形式的登录链接；
@@ -220,7 +220,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - 会改状态（非 GET/HEAD/OPTIONS）或要求协议升级、并且依赖 Cookie 认证的请求，必须带同源 `Origin`。
   - 带 `Sec-Fetch-Site: cross-site` 的 `/api/`、`/auth/` 请求一律拒绝。
 - **远程画面**：`/api/v1/vms/{name}/vnc`（`?control=true` 接管键鼠）是 WebSocket（子协议 `binary`）。网关先向 kilnd 的同名接口发起 `Upgrade: kiln-vnc`，kilnd 拒绝时把它的错误原样返回；成功后只在两边搬字节，过滤全在 kilnd。
-- **转发**：`/api/<路径>` 转发为 kilnd 的 `/<路径>`。转发时去掉逐跳头以及 `Cookie`、`Authorization`，`Host` 改为 `kilnd`，`kiln-client` 设为 `gateway <浏览器的地址和端口>`（浏览器自己带的被替换，远程画面也一样），请求体上限 1 MiB。kilnd 不可达时返回 502（`daemon_unavailable`）。
+- **转发**：`/api/<路径>` 转发为 kilnd 的 `/<路径>`，kilnd 的 socket 用 `--daemon-socket`（`KILN_SOCKET`）指定。转发时去掉逐跳头以及 `Cookie`、`Authorization`，`Host` 改为 `kilnd`，`kiln-client` 设为 `gateway <浏览器的地址和端口>`（浏览器自己带的被替换，远程画面也一样），请求体上限 1 MiB。kilnd 不可达时返回 502（`daemon_unavailable`）。
 - **网页**：
   - 编译时嵌入 `web/dist`；该目录不存在时，使用自带的临时页面（`builtin/`），可以登录并查看守护进程状态。
   - 没有扩展名的路径回退到 `index.html`。
@@ -409,7 +409,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - **CPU 选项**：`host` 型号加 `migratable=off`；`invtsc` 仅在宿主机有恒定 TSC 时开启；AMD 且客户机有超线程时开启 `topoext`。
   - **ACPI 表**：每个 `[[acpi_table]]` 生成一个 `-acpitable file=…`（ID `acpitable<序号>`）。
   - **直通检查**：设备不存在、IOMMU 未开启、同组设备没有全部列出、桥设备，都报错；启动显卡给出警告；宿主机正在用的设备报错（`pci.host_in_use`），写了 `force = true` 或 `[lifecycle] services` 时改为警告；驱动不是 vfio-pci 的设备列为 `vfio_bind` 改动。
-  - **宿主机服务**：`[lifecycle] services` 的每一项列为 `service` 改动，排在最前；宿主机上没有这个单元时报错（`service.not_found`，由 kilnd 检查）。
+  - **宿主机服务**：`[lifecycle] services` 的每一项列为 `service` 改动，排在最前；宿主机上没有这个单元时警告（`service.not_found`，由 kilnd 检查），启动时跳过它。
   - **参数组**：带 `with` 的 `[[qemu.arg]]` 只在启动时要求了这一组才进计划（`qemu.arg_sets`），没带的提示一句（`qemu.arg_sets_left_out`）。
   - **宿主机调优**：即使 `halt_poll_ns` 或调频策略已经是目标值，计划仍列出这些需求，便于多台虚拟机共享改动并在最后一台退出后还原。
   - **身份**：每个值由 SHA-256(种子 ‖ `kiln-identity-v1:` ‖ 标签) 派生，配置里写明的值优先。
@@ -443,8 +443,9 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 | `~/.config/kiln/gateway-token` | 网关令牌（600） |
 | `packaging/systemd/kilnd.socket` / `kilnd.service` | 系统单元，由 socket 激活，启用 `kilnd.service` 后开机即启动（开机自启要它，在 `network-online.target` 之后）；`Restart=on-failure`；`KillMode=process`、`TimeoutStopSec=10min`；建 `/etc/kiln`（`ConfigurationDirectory`）、`/var/lib/kiln`（0711）、`/var/log/kiln`（0700）；带 systemd 沙箱（§4） |
 | `packaging/systemd/kiln-gateway.service` | 用户单元 |
+| `packaging/gpu-handoff/` | 显卡切换脚本 `kiln-gpu-handoff`（装到 `/usr/bin`）和它的服务 `kiln-gpu-handoff.service`，虚拟机配置里写了才会运行，见 [GPU_HANDOFF.md](GPU_HANDOFF.md) |
 | `packaging/sysusers.d/kiln.conf` | 创建 `kiln` 组、插件专用用户 `kiln-plugin`、QEMU 专用用户 `kiln-qemu`（加入 `kvm` 组） |
-| `packaging/arch/PKGBUILD` | Arch Linux 包：从发布标签取源码，先构建网页（`npm ci --ignore-scripts`，关掉 Carbon 的遥测）再构建三个程序，`check()` 跑全部测试；装 `kilnd`、`kiln`、`kiln-gateway`、系统和用户单元、sysusers 文件、空的插件目录 `/usr/lib/kiln/plugins` 和文档。依赖 `qemu-system-x86`、`qemu-img`、`swtpm`、`iproute2`、`kmod`、`systemd`，可选 `edk2-ovmf`。采用 `Apache-2.0` 许可证 |
+| `packaging/arch/PKGBUILD` | Arch Linux 包：从发布标签取源码，先构建网页（`npm ci --ignore-scripts`，关掉 Carbon 的遥测）再构建三个程序，`check()` 跑全部测试；装 `kilnd`、`kiln`、`kiln-gateway`、显卡切换脚本、系统和用户单元、sysusers 文件、空的插件目录 `/usr/lib/kiln/plugins` 和文档。依赖 `qemu-system-x86`、`qemu-img`、`swtpm`、`iproute2`、`kmod`、`systemd`，可选 `edk2-ovmf`。采用 `Apache-2.0` 许可证 |
 
 ## 10. 验证
 
@@ -466,7 +467,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - 宿主机探测：在假目录树上验证 CPU 拓扑、KVM、IOMMU、PCI、USB、固件描述文件的读取与覆盖规则；
   - 计划：Win11、最小 Linux 两份配置在本机宿主机快照上的计划快照，Win11 在小型 Intel 宿主机上的错误清单，Win11 基准启动参数对照，计划可重复性；
   - 插件规则：按差异标注来源、受保护参数、禁止的选项、`-set`、JSON 形式、资源路径越界、不可修改的计划部分、未知的宿主机改动种类；
-  - 插件运行：清单校验、文件信任检查（可写、符号链接）、环境变量、断网（只剩回环接口）、失败与超时、输出超限、残留子进程被清理、资源路径规范化（`..`、符号链接）；
+  - 插件运行：清单校验、文件信任检查（可写、符号链接）、环境变量、断网（只剩回环接口）、失败与超时、输出超限、残留子进程被清理、资源路径规范化（`..`、符号链接）；自带的 `kilnd.service` 放行插件的隔离；
   - 仓库内插件：`plugins/` 下每个插件的全部测试用例，以及安装后按 kilnd 的方式运行；
   - 示例插件：Rust 版由自己的测试运行，Go 版在测试中现场构建，jq 版直接运行，三者结果一致；CI 中设置 `KILN_REQUIRE_EXAMPLES=1`，缺少 python3、jq 或 go 时失败而不是跳过；不确定的插件会被测试识别；`docs/PLUGINS.md` 附录里的代码与仓库文件逐字一致，§8.1 维护索引里的文件和符号都存在；
   - QMP 客户端：假服务端上的乱序回复、错误回复、事件、断开连接、非 QMP 对端；真实 QEMU（`-S` 启动）上的状态、vCPU 线程、继续、暂停、重置、命令被拒、退出，以及第一个客户端离开后新客户端能接管；CI 安装 QEMU 和 swtpm 并设置 `KILN_REQUIRE_QEMU=1`，缺少时失败而不是跳过；
@@ -479,9 +480,10 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - CPU 分配：默认保留（两个 L3 域各留一个核）、独占虚拟机整核分配且互不重叠、共享池、核不够时报错并列出占用者、CPU 列表冲突与用到保留核、手动保留；旧版本文件迁移时保留注释；
   - 启动与电源操作（无客户机系统的 QEMU）：按 `placement` 把每个 vCPU 线程绑到指定 CPU、其他线程绑到 emulator CPU；两台虚拟机的计划分到同一批 CPU 时后启动的被拒绝；独占虚拟机启动、停止时共享虚拟机被挪到新的共享池；暂停、继续、重置；强制停止后进程被回收、可以再次启动；没有系统响应电源键时超时后强制停止；拒绝有错误的计划；QEMU 拒绝参数时报出它自己的错误信息且不留下进程；swtpm 先就绪、随 QEMU 一起退出；
   - 真实客户机（需设置 `KILN_TEST_IMAGE`，CI 不运行）：用 Debian 13 官方云镜像，按配置生成计划、启动、等到登录提示、按电源键，客户机自行关机；带 `-no-shutdown` 时（客户机关机后 QEMU 只暂停、不退出），kilnd 收到 QMP 的 `SHUTDOWN` 事件后让 QEMU 退出，仍算正常关机；
-  - 宿主机改动（`kiln-exec`，假的 sysfs 目录树 + 假内核 + 假 systemd）：执行和还原；每个写入位置分别注入失败和中途被杀，之后还原到逐字节相同；别人改过的值保留并警告；宿主机重启后的日志作废；VFIO 换驱动和换回、设备被宿主机进程打开时拒绝；中断移不动时跳过；单元的 `AllowedCPUs`；换驱动前发现宿主机还在用设备；服务的打开、关闭、失败和中途被杀；用户级 systemd 上真实建 scope、真实启停服务；
+  - 宿主机改动（`kiln-exec`，假的 sysfs 目录树 + 假内核 + 假 systemd）：执行和还原；每个写入位置分别注入失败和中途被杀，之后还原到逐字节相同；别人改过的值保留并警告；宿主机重启后的日志作废；VFIO 换驱动和换回、设备被宿主机进程打开时拒绝；中断移不动时跳过；单元的 `AllowedCPUs`；换驱动前发现宿主机还在用设备；看不到其他用户的进程时警告；服务的打开、关闭、失败和中途被杀；用户级 systemd 上真实建 scope、真实启停服务；
+  - 显卡切换脚本（假的显卡和命令）：放开再还给桌面、动手前拒绝、中途失败时还原并说出最初的原因；
   - 高危设备：探测正在显示的显卡、挂载和交换区所在的存储、默认路由的网卡（这台电脑上与实际一致）；直通它们报错，`force = true` 时警告；
-  - 多台虚拟机（真实 QEMU + 假宿主机）：共享改动合并、KVM 参数冲突被拒、一台停止后保留另一台需要的、kilnd 重启后保留、全部停止后还原；启动失败（改动做不成、QEMU 出错）时全部还原；服务先开后关、多台共用、kilnd 重启后不重开、关得慢时不误报没关机；
+  - 多台虚拟机（真实 QEMU + 假宿主机）：共享改动合并、KVM 参数冲突被拒、一台停止后保留另一台需要的、kilnd 重启后保留、全部停止后还原；启动失败（改动做不成、QEMU 出错）时全部还原；服务先开后关、打不开时照常启动、多台共用、kilnd 重启后不重开、关得慢时不误报没关机；
   - 运行中调整（真实 QEMU + 假宿主机）：移动 vCPU、改优先级、开关宿主机调优、运行记录随之更新、要重启的改动被拒、占用别的虚拟机的核被拒；API 上的 `restart_needed`、保存后配置保留其余内容、非法值 422；`Tune` 写回配置时保留注释；独占虚拟机调整时保留现在的核；
   - 内核参数与 BIOS 建议：`nohz_full`、`rcu_nocbs`、`iommu=pt`、Intel 的 `intel_iommu=on`、已设置时不再建议、`isolcpus` 只说明或警告、内核不支持 `nohz_full`、没开硬件虚拟化；
   - 配置格式 schema 2：拆分 `[tuning]`、开关写成 on/off、`pin = "auto"` 等于默认；
