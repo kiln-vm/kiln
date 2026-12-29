@@ -41,7 +41,7 @@ the VM stops.
 > firmware, add [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) for a coherent OEM hardware
 > identity, and check the result inside Windows with [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check). Each
 > part also works on its own with stock QEMU and OVMF, but only together does one identity reach
-> SMBIOS, ACPI, PCI and the firmware: kiln-qemu patches 0002–0004 add the QEMU options
+> SMBIOS, ACPI, PCI and the firmware: kiln-qemu patch 0002 adds the QEMU options
 > kiln-hardware-profile writes, and kiln-ovmf applies the identity to the tables the firmware
 > builds itself.
 
@@ -760,7 +760,7 @@ described in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#7-api) (in Chinese) and
 | Repository | Role | Latest | Language |
 | :--- | :--- | :--- | :--- |
 | [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.9.3 | Rust |
-| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + patches by subsystem | v1.2.0 | C |
+| [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + patches by category | v1.2.1 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.4.0 | Python |
 | [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows guest identity & consistency inspector | v1.2.0 | Go |
