@@ -55,7 +55,7 @@ a planner you can dry-run, and a daemon that cleans up after itself.
 
 | At a glance | |
 | :--- | :--- |
-| Version | v0.11.0 ([changelog](docs/CHANGELOG.md), in Chinese) |
+| Version | v0.11.1 ([changelog](docs/CHANGELOG.md), in Chinese) |
 | Components | `kilnd` (root daemon), `kiln` (CLI); HTTP + JSON API v1 on a Unix socket |
 | Hypervisor | QEMU with KVM, controlled over QMP; recommended: [kiln-qemu](https://github.com/kiln-vm/kiln-qemu), any other build can be selected per host or per VM |
 | Language | Rust 2024 edition, minimum Rust 1.88 |
@@ -497,11 +497,11 @@ Each [release](https://github.com/kiln-vm/kiln/releases) has a Linux x86_64 arch
 `kiln` and `kilnd` binaries and `packaging/` for the service setup, and a `SHA256SUMS.txt`:
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/kiln-v0.11.0-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.1/kiln-v0.11.1-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.1/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.11.0-linux-x86_64.tar.gz
-cd kiln-v0.11.0-linux-x86_64
+tar -xzf kiln-v0.11.1-linux-x86_64.tar.gz
+cd kiln-v0.11.1-linux-x86_64
 sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
@@ -520,7 +520,7 @@ cd packaging/arch && makepkg -si
 ### From source
 
 ```bash
-git clone --branch v0.11.0 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.11.1 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -770,7 +770,7 @@ All commands accept `--socket <path>` (env `KILN_SOCKET`, default `/run/kiln/kil
 | :--- | :--- |
 | `--socket` (env `KILN_SOCKET`) · `--socket-group` · `--socket-mode` · `--allow-uid` | `/run/kiln/kilnd.sock` · `kiln` · `660` · none |
 | `--config-dir` (env `KILN_CONFIG_DIR`) · `--plugins-dir` (env `KILN_PLUGINS_DIR`) | `/etc/kiln` · `/usr/lib/kiln/plugins` |
-| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` |
+| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` (empty: journal only) |
 | `--qemu` (env `KILN_QEMU`) · `--swtpm` · `--qemu-img` | `/usr/bin/qemu-system-x86_64` · `/usr/bin/swtpm` · `/usr/bin/qemu-img` |
 | `--qemu-user` · `--plugin-user` | `kiln-qemu` · `kiln-plugin` |
 | `kilnd openapi` | print the OpenAPI document and exit |
@@ -789,7 +789,7 @@ described in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#7-api) (in Chinese) and
 
 | Repository | Role | Latest | Language |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.11.0 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.11.1 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + patches by category | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.5.0 | Python |

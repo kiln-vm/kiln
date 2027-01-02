@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use kilnd::listener::{self, PeerListener, SocketOrigin};
 use kilnd::policy::AccessPolicy;
@@ -68,7 +69,12 @@ struct Args {
 
     /// Audit log: one JSON line per request that changes something.
     /// An empty value keeps records only in kilnd's own log (the journal).
-    #[arg(long, default_value = "/var/log/kiln/audit.log")]
+    // clap's parser for paths refuses an empty value.
+    #[arg(
+        long,
+        default_value = "/var/log/kiln/audit.log",
+        value_parser = OsStringValueParser::new().map(PathBuf::from)
+    )]
     audit_log: PathBuf,
 
     /// Probe this directory instead of `/` (for testing).
@@ -251,4 +257,18 @@ async fn shutdown_signal() {
         _ = int.recv() => {}
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_audit_log_can_be_turned_off() {
+        let audit_log = |args: &[&str]| Args::try_parse_from(args).unwrap().audit_log;
+        let default = PathBuf::from("/var/log/kiln/audit.log");
+        assert_eq!(audit_log(&["kilnd"]), default);
+        assert_eq!(audit_log(&["kilnd", "--audit-log", ""]), PathBuf::new());
+        assert_eq!(audit_log(&["kilnd", "--audit-log="]), PathBuf::new());
+    }
 }

@@ -2,7 +2,7 @@
 
 [文档导航](INDEX.md) · [架构](ARCHITECTURE.md) · [配置](CONFIG.md) · [插件](PLUGINS.md) · [验收与遗留项](ROADMAP.md#3-验收与遗留项)
 
-本页说明 v0.11.0 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
+本页说明 v0.11.1 的行为。接口字段以[生成的 OpenAPI](../api/openapi.json) 为准，历史版本差异见[更新日志](CHANGELOG.md)。
 
 [守护进程](#4-kilnd) · [失联与重连](#接管与失联) · [网关](#5-kiln-gateway) · [命令行](#6-kiln命令行) · [API](#7-api) · [配置与计划](#8-配置与计划) · [文件位置](#9-文件与路径) · [验证](#10-验证)
 
@@ -134,7 +134,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
 - **审计日志**：
   - 记录：所有会改东西的请求（GET、HEAD、OPTIONS 以外），所有远程画面连接（`/vnc`，含 `?control=true`），以及被拒绝的调用者的所有请求。
   - 每条（`AuditEntry`）：时间、调用者 uid（来自 socket，不来自请求）、用户名、pid、调用者自称的身份（`kiln-client` 请求头，原样照抄、不核实；网关写 `gateway <浏览器地址>`）、是否放行、方法、路径和查询参数、路径里的虚拟机、返回码、耗时、出错时的错误码和说明、请求体大小，请求体是 JSON 且不超过 4 KiB 时连同内容。
-  - 写到 `--audit-log`（默认 `/var/log/kiln/audit.log`，0600，一行一个 JSON），同时写进 kilnd 自己的日志（systemd 下即 journal，target `kiln::audit`）。文件超过 8 MiB 时轮转，保留 4 个旧文件（`audit.log.1` … `.4`）。写不进文件时只记错误，kilnd 照常服务。
+  - 写到 `--audit-log`（默认 `/var/log/kiln/audit.log`，0600，一行一个 JSON），同时写进 kilnd 自己的日志（systemd 下即 journal，target `kiln::audit`）。文件超过 8 MiB 时轮转，保留 4 个旧文件（`audit.log.1` … `.4`）。写不进文件时只记错误，kilnd 照常服务。`--audit-log ''` 只写 kilnd 自己的日志。
   - 要被记录的请求，kilnd 先读完请求体（上限 4 MiB，超过 413 `body_too_large`）。
 - **systemd 沙箱**（`kilnd.service`）：
   - 能力只留 `CAP_CHOWN`、`CAP_DAC_OVERRIDE`、`CAP_DAC_READ_SEARCH`、`CAP_FOWNER`、`CAP_KILL`、`CAP_SETUID`、`CAP_SETGID`、`CAP_NET_ADMIN`、`CAP_SYS_ADMIN`（只用来让插件在没有网络的命名空间里运行）、`CAP_SYS_MODULE`、`CAP_SYS_NICE`、`CAP_SYS_PTRACE`（只用来看哪些程序打开着要直通的设备）、`CAP_SYS_RESOURCE`、`CAP_IPC_LOCK`；`NoNewPrivileges`。
@@ -157,7 +157,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   | `--qemu-img` | `/usr/bin/qemu-img` | 建磁盘镜像用 |
   | `--plugin-user` | `kiln-plugin` | 插件以这个专用用户运行（kilnd 为 root 时）；用户不存在时插件不运行 |
   | `--qemu-user` | `kiln-qemu` | QEMU 和 swtpm 以这个专用用户运行（kilnd 为 root 时）；用户不存在时虚拟机不能启动（422 `not_startable`，说明怎么建）；写 `root` 才以 root 运行 |
-  | `--audit-log` | `/var/log/kiln/audit.log` | 审计日志 |
+  | `--audit-log` | `/var/log/kiln/audit.log` | 审计日志；空值表示只写 kilnd 自己的日志 |
 
 ### 存储与迁移
 
@@ -254,6 +254,7 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - `plan <名称>` / `plan --file <文件>`：显示启动计划，`--argv` 只输出 QEMU 命令行；`plan <名称>` 接受和 `vm start` 一样的 `--with`、`--edit`、`--skip-plugin`；插件新增或修改的参数和宿主机改动单独标出；计划有错误时退出码为 2；
   - `plugin list` / `plugin install <目录>` / `plugin test <目录> [--fixture <用例>] [--bless]` / `plugin input <目录> --fixture <用例>`：直接操作插件目录，不经过 kilnd；默认安装位置需要 root；`test` 把每个用例运行两次，结果不同即失败；`input` 打印插件在该用例下读到的完整输入。
 - 通用参数：`--socket`（或环境变量 `KILN_SOCKET`）、`--json`。
+- 读输出的命令提前退出时（`kiln … | head`），`kiln` 安静结束，退出码 141；输出写不出去时报一行原因，退出码 1。
 - 连接失败时给出原因提示：socket 不存在、没有权限（需要加入 `kiln` 组）、socket 已失效。
 
 ## 7. API
@@ -497,7 +498,8 @@ kiln（普通用户）──Unix socket──▶ kilnd（root）
   - 内核参数与 BIOS 建议：`nohz_full`、`rcu_nocbs`、`iommu=pt`、Intel 的 `intel_iommu=on`、已设置时不再建议、`isolcpus` 只说明或警告、内核不支持 `nohz_full`、没开硬件虚拟化；
   - 配置格式 schema 2：拆分 `[tuning]`、开关写成 on/off、`pin = "auto"` 等于默认；
   - 守护进程：真实 socket 上的配置保存、校验失败 422、计划与预览、宿主机信息。
-  - 审计日志：改东西的请求和被拒绝的调用者都有记录、读请求和查审计本身不记、按虚拟机筛选、新的在前跨轮转文件、文件权限 0600、超过上限轮转；
+  - 审计日志：改东西的请求和被拒绝的调用者都有记录、读请求和查审计本身不记、按虚拟机筛选、新的在前跨轮转文件、文件权限 0600、超过上限轮转、命令行可以留空；
+  - `kiln` 的输出：没人读时安静结束，写不出去时说明原因；
   - 计划 v2：资源 ID 和引用的写法、`@@{` 转义、设备资源不能写进参数、每个 IOMMU 组一个资源、底层盘链、插件只能加 `file` 资源；QEMU 选项规范化（`--qmp` 即 `-qmp`）、`extra_args` 和插件里的禁止选项；
   - 资源执行器：每种资源的交付和释放，失败时按相反顺序释放，socket 路径长度，运行目录被占用时拒绝；
   - 存储与生命周期：ID 自动写入、保留、不能改、不能重复；旧布局迁移（中途中断后接着搬、新旧两边都有时报错）；快照只回滚客户机状态；事件写进 `events.jsonl`；每次运行的日志保留最近 10 次、按实际文件查找；新开机只自启 `autostart` 的并按顺序；同一次开机里发现停掉的；崩溃重启次数上限；

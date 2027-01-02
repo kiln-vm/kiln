@@ -5,6 +5,9 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use kiln_client::Client;
 
+#[macro_use]
+mod output;
+
 mod edit;
 mod plugin;
 mod show;

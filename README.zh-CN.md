@@ -44,7 +44,7 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 
 | 一览 | |
 | :--- | :--- |
-| 版本 | v0.11.0（[更新日志](docs/CHANGELOG.md)） |
+| 版本 | v0.11.1（[更新日志](docs/CHANGELOG.md)） |
 | 组成 | `kilnd`（root 守护进程）、`kiln`（命令行）；Unix socket 上的 HTTP + JSON API v1 |
 | 虚拟化 | QEMU + KVM，通过 QMP 控制；推荐 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu)，也可按宿主机或按虚拟机指定其他构建 |
 | 语言 | Rust 2024 edition，最低 Rust 1.88 |
@@ -416,11 +416,11 @@ Debian/Ubuntu 上 CI 安装的是 `qemu-system-x86 qemu-utils swtpm`。Arch Linu
 `packaging/`）和 `SHA256SUMS.txt`：
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/kiln-v0.11.0-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.1/kiln-v0.11.1-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.1/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.11.0-linux-x86_64.tar.gz
-cd kiln-v0.11.0-linux-x86_64
+tar -xzf kiln-v0.11.1-linux-x86_64.tar.gz
+cd kiln-v0.11.1-linux-x86_64
 sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
@@ -438,7 +438,7 @@ cd packaging/arch && makepkg -si
 ### 从源码构建
 
 ```bash
-git clone --branch v0.11.0 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.11.1 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -683,7 +683,7 @@ restart_limit = "3/10m"
 | :--- | :--- |
 | `--socket`（`KILN_SOCKET`）· `--socket-group` · `--socket-mode` · `--allow-uid` | `/run/kiln/kilnd.sock` · `kiln` · `660` · 无 |
 | `--config-dir`（`KILN_CONFIG_DIR`）· `--plugins-dir`（`KILN_PLUGINS_DIR`） | `/etc/kiln` · `/usr/lib/kiln/plugins` |
-| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` |
+| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log`（留空：只写 journal） |
 | `--qemu`（`KILN_QEMU`）· `--swtpm` · `--qemu-img` | `/usr/bin/qemu-system-x86_64` · `/usr/bin/swtpm` · `/usr/bin/qemu-img` |
 | `--qemu-user` · `--plugin-user` | `kiln-qemu` · `kiln-plugin` |
 | `kilnd openapi` | 打印 OpenAPI 文档后退出 |
@@ -701,7 +701,7 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
 
 | 仓库 | 作用 | 最新版本 | 语言 |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.11.0 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.11.1 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 按类别划分的补丁 | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python |
 | [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.5.0 | Python |
