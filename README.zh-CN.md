@@ -44,7 +44,7 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
 
 | 一览 | |
 | :--- | :--- |
-| 版本 | v0.10.0（[更新日志](docs/CHANGELOG.md)） |
+| 版本 | v0.11.0（[更新日志](docs/CHANGELOG.md)） |
 | 组成 | `kilnd`（root 守护进程）、`kiln`（命令行）；Unix socket 上的 HTTP + JSON API v1 |
 | 虚拟化 | QEMU + KVM，通过 QMP 控制；推荐 [kiln-qemu](https://github.com/kiln-vm/kiln-qemu)，也可按宿主机或按虚拟机指定其他构建 |
 | 语言 | Rust 2024 edition，最低 Rust 1.88 |
@@ -172,6 +172,9 @@ Kiln 面向把一台机器交给一两台虚拟机、并且在意每个线程跑
   MAC 地址（本地管理的单播地址）由 SHA-256(种子 ‖ `kiln-identity-v1:` ‖ 标签) 派生：每次启动相同，不同虚拟机
   之间互不相关，也不复制宿主机的值。手写的值优先。完整的 OEM 身份由
   [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) 插件负责。
+- **更换整套身份。** `kiln vm identity list|show|create|use` 查看客户机看到的是哪台电脑、
+  生成一套新的（`create --brand dell`，品牌由虚拟机的插件提供）、换回以前的任何一套。每套身份的序号一直不变。
+  先检查再保存，下次启动生效，磁盘和 TPM 状态不动。
 - **配置历史与安全编辑。** 每次保存都留下被替换的旧文件（每台保留最新 50 份），用
   `kiln vm history list|show|revert` 查看和回滚。保存时带 `revision`，文件在此期间被改过就以 `config_changed`
   拒绝。修改经 `toml_edit` 完成，注释和排版不变。
@@ -310,7 +313,8 @@ stateDiagram-v2
 
 ## 运行效果
 
-以下是 `kiln` 0.9.3 对一个演示守护进程的真实输出。宿主机是一台 Ryzen 9 7945HX 笔记本，上面有三台虚拟机：
+以下是 `kiln` 对一个演示守护进程的真实输出，预演、身份和插件三张来自 0.11.0，其余来自 0.9.3。
+宿主机是一台 Ryzen 9 7945HX 笔记本，上面有三台虚拟机：
 `debian-dev`（运行中，绑在 CPU 4-7）、`win11`（已停止，启用 [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile)
 插件）和 `ci-runner`（已停止，无磁盘）。标 `…` 处有删减；临时路径换成了正式安装后的路径。
 
@@ -364,6 +368,14 @@ stateDiagram-v2
   <img alt="终端：有错误的计划以退出码 2 结束" src="docs/images/term-plan-errors-light.svg">
 </picture>
 
+**给客户机换一台电脑**：每套身份都有固定的序号，一条命令就能换回去。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/term-identity-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/term-identity-light.svg">
+  <img alt="终端：kiln vm identity create、list、show 和 use" src="docs/images/term-identity-light.svg">
+</picture>
+
 **从宿主机侧监控**与**插件**：
 
 <picture>
@@ -404,11 +416,11 @@ Debian/Ubuntu 上 CI 安装的是 `qemu-system-x86 qemu-utils swtpm`。Arch Linu
 `packaging/`）和 `SHA256SUMS.txt`：
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/kiln-v0.11.0-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
-cd kiln-v0.10.0-linux-x86_64
+tar -xzf kiln-v0.11.0-linux-x86_64.tar.gz
+cd kiln-v0.11.0-linux-x86_64
 sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
@@ -426,7 +438,7 @@ cd packaging/arch && makepkg -si
 ### 从源码构建
 
 ```bash
-git clone --branch v0.10.0 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.11.0 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -551,6 +563,7 @@ kiln vm shutdown debian
 | 预览改动 | `kiln plan <虚拟机> --edit '<行内 [[qemu.arg]]>'`、`kiln plan --file new.toml`、`kiln plan <虚拟机> --argv` |
 | 带参数启动 | `kiln vm start <虚拟机> --with <参数组>`：带上配置里 `with` 相同的几条 `[[qemu.arg]]` |
 | 安全编辑 | `kiln vm edit <虚拟机>`（在 `$VISUAL`/`$EDITOR` 中编辑，按 revision 校验）、`kiln vm history list <虚拟机>`、`kiln vm history revert <虚拟机> <id>` |
+| 换客户机的电脑品牌和序列号 | `kiln vm identity list <虚拟机>`、`kiln vm identity create <虚拟机> --brand <品牌>`、`kiln vm identity use <虚拟机> <序号>` |
 | 运行中调优 | `kiln vm adjust <虚拟机> --pin 8-15 --nice -10 --performance on`，加 `--save` 保留 |
 | 插拔 USB | `kiln usb attach <虚拟机> 258a:01b6`、`kiln usb attach <虚拟机> --bus 3 --addr 4`、`kiln usb list <虚拟机>`、`kiln usb detach <虚拟机> <id>` |
 | 快照 | `kiln vm snapshot create <虚拟机> --label before-update`、`kiln vm snapshot revert <虚拟机> <id>` |
@@ -621,7 +634,7 @@ restart_limit = "3/10m"
 | `[[pci]]` · `[[usb]]` | `address`、`rom`、`force`；`vendor`、`product`、`port`、`optional` |
 | `[display]` · `[controllers]` | `type`（"vnc"，走 Unix socket · "none"）、`vga`、`resolution`、`tablet`（true）、`input`（false）；`usb`（true） |
 | `[kvm]` | `halt_poll_ns` |
-| `[identity]` | `seed`（保存时写入）、`uuid`、`serial`、`board_serial` |
+| `[identity]` | `seed`（保存时写入）、`uuid`、`serial`、`board_serial`、`brand`（由插件提供） |
 | `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | 插件 `name` + `config`；`binary`、`machine`、`extra_args`；按 ID 修改参数，`with` 归入参数组 |
 | `[[acpi_table]]` | `file`：额外的已编译 ACPI 表 |
 
@@ -650,6 +663,7 @@ restart_limit = "3/10m"
 | `kiln host qemu [<程序>]` · `host config show\|apply\|edit` | 检查 QEMU 程序；查看或修改 `host.toml` |
 | `kiln vm list` · `show` · `apply <文件>` · `edit` · `delete` | 已保存的配置；`delete` 保留历史、磁盘和固件状态 |
 | `kiln vm history list\|show\|revert <虚拟机> [<id>]` | 配置的历史版本 |
+| `kiln vm identity list\|show\|create\|use <虚拟机> [<序号>] [--brand <品牌>]` | 客户机看到的是哪台电脑：列出用过的、新建、换回 |
 | `kiln vm start <虚拟机>` | 生成计划并启动；`--with <参数组>`、`--edit`、`--skip-plugin` 只对这次启动生效 |
 | `kiln vm shutdown <虚拟机> [--timeout <秒>]` · `stop` · `reset` · `pause` · `resume` | 电源操作（`shutdown` 按电源键，超时后强制停止） |
 | `kiln vm status [<虚拟机>]` | 状态、PID、运行时长、CPU、上次退出原因 |
@@ -669,7 +683,7 @@ restart_limit = "3/10m"
 | :--- | :--- |
 | `--socket`（`KILN_SOCKET`）· `--socket-group` · `--socket-mode` · `--allow-uid` | `/run/kiln/kilnd.sock` · `kiln` · `660` · 无 |
 | `--config-dir`（`KILN_CONFIG_DIR`）· `--plugins-dir`（`KILN_PLUGINS_DIR`） | `/etc/kiln` · `/usr/lib/kiln/plugins` |
-| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log`（留空：只写 journal） |
+| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` |
 | `--qemu`（`KILN_QEMU`）· `--swtpm` · `--qemu-img` | `/usr/bin/qemu-system-x86_64` · `/usr/bin/swtpm` · `/usr/bin/qemu-img` |
 | `--qemu-user` · `--plugin-user` | `kiln-qemu` · `kiln-plugin` |
 | `kilnd openapi` | 打印 OpenAPI 文档后退出 |
@@ -687,10 +701,10 @@ HTTP API（路径以及 `vm_lost`、`cpu_clash`、`restart_needed` 等错误码�
 
 | 仓库 | 作用 | 最新版本 | 语言 |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.10.0 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | 编排器：`kilnd` 守护进程 + `kiln` 命令行 | v0.11.0 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + 按类别划分的补丁 | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | 动态 OEM UEFI 固件（edk2-stable202611） | v1.1.1 | EDK II / Python |
-| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.4.0 | Python |
+| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | 计划 v2 插件：一致的 OEM 硬件身份 | v1.5.0 | Python |
 | [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows 客户机身份与一致性检查工具 | v1.2.0 | Go |
 
 推荐让 Kiln 搭配 kiln-qemu 和 kiln-ovmf 使用；客户机需要一致的 OEM 身份时再加上 kiln-hardware-profile（见[推荐配套组件](#推荐配套组件)）。Kiln 也能用原版 QEMU 和 OVMF 运行。

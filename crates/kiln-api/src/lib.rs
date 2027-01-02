@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use kiln_hostinfo::{HostInfo, HostStatus};
-pub use kiln_plan::{HostAdvice, Level, Plan};
+pub use kiln_plan::{GuestIdentity, GuestPart, HostAdvice, Level, Plan};
 pub use kiln_spec::{Issue, KeyPart, TextEdit, VmSpec, valid_name as valid_vm_name};
 use utoipa::ToSchema;
 
@@ -649,6 +649,61 @@ pub struct Snapshot {
 pub struct NewSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// Every identity a VM has had, and what a new one can be.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmIdentities {
+    /// Oldest first.
+    pub identities: Vec<VmIdentity>,
+    /// The brands the VM's plugins offer.
+    pub brands: Vec<String>,
+}
+
+/// One identity of a VM: the computer its guest sees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VmIdentity {
+    /// Counted from 1 in the order they came; never changes.
+    pub number: u32,
+    /// When the configuration first had it, in milliseconds since the Unix
+    /// epoch. For one from before they were numbered, the earliest time it
+    /// is known from.
+    pub since: u64,
+    /// The configuration has it: the VM starts with it.
+    pub current: bool,
+    /// The VM is running with it.
+    pub running: bool,
+    /// The computer the guest sees with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<GuestIdentity>,
+    /// Why `guest` is not known: what went wrong with a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// Body of `POST /v1/vms/{name}/identities`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct NewIdentity {
+    /// One of the brands the VM's plugins offer; left out, the brand stays
+    /// as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+}
+
+/// The configuration has another identity now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct IdentityChange {
+    pub identity: VmIdentity,
+    /// The number of the one it had before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<u32>,
+    /// What plugins warn about now and did not before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Numbers that are the same as before, such as a MAC set in
+    /// `[[network]]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
 }
 
 /// Header a caller may set to say what it is, e.g. the web gateway sends

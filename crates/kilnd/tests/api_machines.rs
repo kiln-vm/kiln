@@ -158,6 +158,18 @@ async fn runs_a_vm_through_the_api() {
     let mut late = client.events().await.unwrap();
     assert_eq!(next(&mut late).await, VmState::Running);
 
+    // A new identity is for the next start; this run keeps the one it has.
+    let made = client.create_identity("api", None).await.unwrap();
+    assert!(made.identity.current && !made.identity.running);
+    let all = client.identities("api").await.unwrap().identities;
+    let all: Vec<_> = all
+        .iter()
+        .map(|i| (i.number, i.current, i.running))
+        .collect();
+    assert_eq!(all, [(1, false, true), (2, true, false)]);
+    let back = client.use_identity("api", 1).await.unwrap().identity;
+    assert!(back.current && back.running);
+
     assert_eq!(client.pause_vm("api").await.unwrap().state, VmState::Paused);
     assert_eq!(next(&mut events).await, VmState::Paused);
     assert_eq!(

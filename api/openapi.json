@@ -3,7 +3,7 @@
   "info": {
     "title": "Kiln daemon API",
     "description": "Served by kilnd on its Unix socket; the web gateway exposes it under /api.",
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "paths": {
     "/v1/audit": {
@@ -1633,6 +1633,272 @@
           },
           "404": {
             "description": "No such version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/identities": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Every identity the VM has had, each with the computer the guest sees,\nand the brands a new one can have. None is ever dropped.",
+        "operationId": "list_identities",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Its identities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmIdentities"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Gives the VM a new identity: new numbers, and another brand when one is\nasked for. Saved in the configuration, so a running VM has it from its\nnext start. Disks and TPM state are not touched.",
+        "operationId": "create_identity",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "May be left out",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewIdentity"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Made and saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The configuration changed meanwhile; nothing saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body has the wrong Content-Type (`unsupported_media_type`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration or the brand is not valid, or a plugin failed; nothing saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vms/{name}/identities/{number}/use": {
+      "post": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Gives the VM one of its identities again, its brand included. Saved in\nthe configuration, so a running VM has it from its next start.",
+        "operationId": "use_identity",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "The identity's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path segment, query parameter or body that cannot be read (`bad_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such VM or identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The configuration changed meanwhile; nothing saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration is not valid, or a plugin failed; nothing saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -4299,6 +4565,7 @@
           "io_error",
           "host_config_invalid",
           "save_failed",
+          "identity_not_found",
           "snapshot_not_found",
           "vm_busy",
           "snapshot_unsupported",
@@ -4543,6 +4810,69 @@
         },
         "additionalProperties": false
       },
+      "GuestIdentity": {
+        "type": "object",
+        "description": "The computer the guest sees: its brand, models and numbers.",
+        "required": [
+          "system",
+          "board",
+          "chassis",
+          "bios",
+          "memory",
+          "disks",
+          "macs"
+        ],
+        "properties": {
+          "bios": {
+            "$ref": "#/components/schemas/GuestPart"
+          },
+          "board": {
+            "$ref": "#/components/schemas/GuestPart"
+          },
+          "chassis": {
+            "$ref": "#/components/schemas/GuestPart"
+          },
+          "disks": {
+            "type": "object",
+            "description": "Device ID → drive with a serial number.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GuestPart"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "family": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The product family the system belongs to."
+          },
+          "macs": {
+            "type": "object",
+            "description": "Network adapter ID → MAC.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "memory": {
+            "$ref": "#/components/schemas/GuestPart"
+          },
+          "system": {
+            "$ref": "#/components/schemas/GuestPart"
+          },
+          "uuid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "GuestOs": {
         "type": "string",
         "enum": [
@@ -4550,6 +4880,37 @@
           "linux",
           "other"
         ]
+      },
+      "GuestPart": {
+        "type": "object",
+        "description": "One part of the computer. What no argument sets is left out; the guest\nthen sees QEMU's default.",
+        "properties": {
+          "manufacturer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Product name, or the model of a disk or memory module."
+          },
+          "serial": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "Health": {
         "type": "object",
@@ -5344,6 +5705,13 @@
               "null"
             ]
           },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Brand of the computer the guest sees, one of those the VM's plugins\noffer, e.g. `dell`. Left out, the plugins' own settings decide."
+          },
           "seed": {
             "type": [
               "string",
@@ -5366,6 +5734,41 @@
           }
         },
         "additionalProperties": false
+      },
+      "IdentityChange": {
+        "type": "object",
+        "description": "The configuration has another identity now.",
+        "required": [
+          "identity"
+        ],
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/VmIdentity"
+          },
+          "previous": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the one it had before.",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Numbers that are the same as before, such as a MAC set in\n`[[network]]`."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What plugins warn about now and did not before."
+          }
+        }
       },
       "ImageFormat": {
         "type": "string",
@@ -5944,6 +6347,19 @@
           }
         }
       },
+      "NewIdentity": {
+        "type": "object",
+        "description": "Body of `POST /v1/vms/{name}/identities`.",
+        "properties": {
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One of the brands the VM's plugins offer; left out, the brand stays\nas it is."
+          }
+        }
+      },
       "NewSnapshot": {
         "type": "object",
         "description": "Body of `POST /v1/vms/{name}/snapshots`.",
@@ -6462,7 +6878,7 @@
       },
       "ResolvedIdentity": {
         "type": "object",
-        "description": "The identity the guest sees.",
+        "description": "The identity Kiln worked out from the configuration. Edits and plugins\nmay give the guest another: what it sees is [`Plan::guest_identity`].",
         "required": [
           "uuid",
           "serial",
@@ -6474,6 +6890,13 @@
         "properties": {
           "board_serial": {
             "type": "string"
+          },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The brand asked for, one a plugin of this VM offers; that plugin\nmakes the guest's computer one of this brand."
           },
           "disk_serials": {
             "type": "object",
@@ -7374,6 +7797,80 @@
       "VmId": {
         "type": "string",
         "description": "Kiln's own ID of a VM: a UUID in lower case. It names the VM's storage\nand runs, and stays when the VM is renamed. It has nothing to do with\n`identity.uuid`, which the guest sees."
+      },
+      "VmIdentities": {
+        "type": "object",
+        "description": "Every identity a VM has had, and what a new one can be.",
+        "required": [
+          "identities",
+          "brands"
+        ],
+        "properties": {
+          "brands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The brands the VM's plugins offer."
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VmIdentity"
+            },
+            "description": "Oldest first."
+          }
+        }
+      },
+      "VmIdentity": {
+        "type": "object",
+        "description": "One identity of a VM: the computer its guest sees.",
+        "required": [
+          "number",
+          "since",
+          "current",
+          "running"
+        ],
+        "properties": {
+          "current": {
+            "type": "boolean",
+            "description": "The configuration has it: the VM starts with it."
+          },
+          "guest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GuestIdentity",
+                "description": "The computer the guest sees with it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Counted from 1 in the order they came; never changes.",
+            "minimum": 0
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `guest` is not known: what went wrong with a plugin."
+          },
+          "running": {
+            "type": "boolean",
+            "description": "The VM is running with it."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the configuration first had it, in milliseconds since the Unix\nepoch. For one from before they were numbered, the earliest time it\nis known from.",
+            "minimum": 0
+          }
+        }
       },
       "VmSample": {
         "type": "object",

@@ -16,6 +16,7 @@ mod advice;
 mod build;
 mod clock;
 mod edits;
+mod guest;
 mod identity;
 mod placement;
 mod plugin;
@@ -30,6 +31,7 @@ use utoipa::ToSchema;
 
 pub use advice::{HostAdvice, advise};
 pub use edits::{SOURCE_CONFIG, SOURCE_ONCE, apply_arg_edits, note_arg_sets, skip_plugins};
+pub use guest::{GuestIdentity, GuestPart};
 pub use placement::{PinMode, Placement, host_reserved};
 pub use plugin::{
     FORBIDDEN_FLAGS, PROTECTED_ARGS, PluginInfo, PluginInput, PluginOutput, SchemaSide,
@@ -247,7 +249,8 @@ pub enum HostChange {
     },
 }
 
-/// The identity the guest sees.
+/// The identity Kiln worked out from the configuration. Edits and plugins
+/// may give the guest another: what it sees is [`Plan::guest_identity`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedIdentity {
@@ -258,6 +261,10 @@ pub struct ResolvedIdentity {
     pub macs: BTreeMap<String, String>,
     /// Disk ID → serial number.
     pub disk_serials: BTreeMap<String, String>,
+    /// The brand asked for, one a plugin of this VM offers; that plugin
+    /// makes the guest's computer one of this brand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
     /// The seed was missing, so these values are temporary.
     pub temporary: bool,
 }

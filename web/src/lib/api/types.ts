@@ -479,7 +479,7 @@ export type EntryKind = 'dir' | 'file' | 'block' | 'broken' | 'other';
  * ([`ErrorCode::status`]); clients branch on the code, never on the
  * message.
  */
-export type ErrorCode = 'bad_request' | 'unsupported_media_type' | 'invalid_body' | 'body_too_large' | 'method_not_allowed' | 'not_found' | 'forbidden' | 'internal' | 'vm_not_found' | 'invalid_config' | 'vm_exists' | 'config_changed' | 'vm_running' | 'io_error' | 'host_config_invalid' | 'save_failed' | 'snapshot_not_found' | 'vm_busy' | 'snapshot_unsupported' | 'snapshot_failed' | 'not_a_directory' | 'unreadable' | 'bad_disk' | 'disk_exists' | 'disk_create_failed' | 'invalid_start_options' | 'already_running' | 'cpu_clash' | 'not_startable' | 'plan_stale' | 'vm_lost' | 'vm_degraded' | 'host_change_clash' | 'start_failed' | 'vm_not_running' | 'qmp_error' | 'state_timeout' | 'restart_needed' | 'adjust_failed' | 'stop_failed' | 'bad_usb_request' | 'usb_not_found' | 'usb_ambiguous' | 'usb_attached' | 'no_usb_controller' | 'usb_failed' | 'upgrade_required' | 'no_display' | 'input_disabled' | 'vnc_unavailable' | 'invalid_bench' | 'bench_running' | 'audit_unreadable' | 'unauthorized' | 'invalid_token' | 'host_missing' | 'host_not_allowed' | 'cross_site' | 'origin_not_allowed' | 'bad_path' | 'bad_name' | 'daemon_unavailable' | 'unknown';
+export type ErrorCode = 'bad_request' | 'unsupported_media_type' | 'invalid_body' | 'body_too_large' | 'method_not_allowed' | 'not_found' | 'forbidden' | 'internal' | 'vm_not_found' | 'invalid_config' | 'vm_exists' | 'config_changed' | 'vm_running' | 'io_error' | 'host_config_invalid' | 'save_failed' | 'identity_not_found' | 'snapshot_not_found' | 'vm_busy' | 'snapshot_unsupported' | 'snapshot_failed' | 'not_a_directory' | 'unreadable' | 'bad_disk' | 'disk_exists' | 'disk_create_failed' | 'invalid_start_options' | 'already_running' | 'cpu_clash' | 'not_startable' | 'plan_stale' | 'vm_lost' | 'vm_degraded' | 'host_change_clash' | 'start_failed' | 'vm_not_running' | 'qmp_error' | 'state_timeout' | 'restart_needed' | 'adjust_failed' | 'stop_failed' | 'bad_usb_request' | 'usb_not_found' | 'usb_ambiguous' | 'usb_attached' | 'no_usb_controller' | 'usb_failed' | 'upgrade_required' | 'no_display' | 'input_disabled' | 'vnc_unavailable' | 'invalid_bench' | 'bench_running' | 'audit_unreadable' | 'unauthorized' | 'invalid_token' | 'host_missing' | 'host_not_allowed' | 'cross_site' | 'origin_not_allowed' | 'bad_path' | 'bad_name' | 'daemon_unavailable' | 'unknown';
 
 /** How a run of a VM ended. */
 export type ExitInfo = {
@@ -558,7 +558,35 @@ export type Guest = {
   os?: GuestOs;
 };
 
+/** The computer the guest sees: its brand, models and numbers. */
+export type GuestIdentity = {
+  bios: GuestPart;
+  board: GuestPart;
+  chassis: GuestPart;
+  /** Device ID → drive with a serial number. */
+  disks: Record<string, GuestPart>;
+  /** The product family the system belongs to. */
+  family?: string | null;
+  /** Network adapter ID → MAC. */
+  macs: Record<string, string>;
+  memory: GuestPart;
+  system: GuestPart;
+  uuid?: string | null;
+};
+
 export type GuestOs = 'windows' | 'linux' | 'other';
+
+/**
+ * One part of the computer. What no argument sets is left out; the guest
+ * then sees QEMU's default.
+ */
+export type GuestPart = {
+  manufacturer?: string | null;
+  /** Product name, or the model of a disk or memory module. */
+  product?: string | null;
+  serial?: string | null;
+  version?: string | null;
+};
 
 /** Answer of `GET /v1/health`. */
 export type Health = {
@@ -850,11 +878,30 @@ export type HyperV = {
  */
 export type Identity = {
   board_serial?: string | null;
+  /**
+   * Brand of the computer the guest sees, one of those the VM's plugins
+   * offer, e.g. `dell`. Left out, the plugins' own settings decide.
+   */
+  brand?: string | null;
   /** 64 hexadecimal digits. Kiln fills it in when the file is saved. */
   seed?: string | null;
   /** System and chassis serial number. */
   serial?: string | null;
   uuid?: string | null;
+};
+
+/** The configuration has another identity now. */
+export type IdentityChange = {
+  identity: VmIdentity;
+  /** The number of the one it had before. */
+  previous?: number | null;
+  /**
+   * Numbers that are the same as before, such as a MAC set in
+   * `[[network]]`.
+   */
+  unchanged?: string[];
+  /** What plugins warn about now and did not before. */
+  warnings?: string[];
 };
 
 export type ImageFormat = 'raw' | 'qcow2';
@@ -1065,6 +1112,15 @@ export type NewDisk = {
   size: string;
 };
 
+/** Body of `POST /v1/vms/{name}/identities`. */
+export type NewIdentity = {
+  /**
+   * One of the brands the VM's plugins offer; left out, the brand stays
+   * as it is.
+   */
+  brand?: string | null;
+};
+
 /** Body of `POST /v1/vms/{name}/snapshots`. */
 export type NewSnapshot = {
   label?: string | null;
@@ -1250,9 +1306,17 @@ export type QemuOptions = {
   machine?: string | null;
 };
 
-/** The identity the guest sees. */
+/**
+ * The identity Kiln worked out from the configuration. Edits and plugins
+ * may give the guest another: what it sees is [`Plan::guest_identity`].
+ */
 export type ResolvedIdentity = {
   board_serial: string;
+  /**
+   * The brand asked for, one a plugin of this VM offers; that plugin
+   * makes the guest's computer one of this brand.
+   */
+  brand?: string | null;
   /** Disk ID → serial number. */
   disk_serials: Record<string, string>;
   /** Network adapter ID → MAC. */
@@ -1559,6 +1623,34 @@ export type VmDocument = {
  */
 export type VmId = string;
 
+/** Every identity a VM has had, and what a new one can be. */
+export type VmIdentities = {
+  /** The brands the VM's plugins offer. */
+  brands: string[];
+  /** Oldest first. */
+  identities: VmIdentity[];
+};
+
+/** One identity of a VM: the computer its guest sees. */
+export type VmIdentity = {
+  /** The configuration has it: the VM starts with it. */
+  current: boolean;
+  /** The computer the guest sees with it. */
+  guest?: GuestIdentity | null;
+  /** Counted from 1 in the order they came; never changes. */
+  number: number;
+  /** Why `guest` is not known: what went wrong with a plugin. */
+  problem?: string | null;
+  /** The VM is running with it. */
+  running: boolean;
+  /**
+   * When the configuration first had it, in milliseconds since the Unix
+   * epoch. For one from before they were numbered, the earliest time it
+   * is known from.
+   */
+  since: number;
+};
+
 export type VmSample = {
   /** VM exits per second, all vCPUs together; none when QEMU cannot say. */
   exits?: ExitRates | null;
@@ -1663,6 +1755,9 @@ export const operations = {
   adjust_vm: { method: 'POST', path: '/v1/vms/{name}/adjust', body: 'application/json' },
   vm_history: { method: 'GET', path: '/v1/vms/{name}/history' },
   vm_history_version: { method: 'GET', path: '/v1/vms/{name}/history/{id}' },
+  list_identities: { method: 'GET', path: '/v1/vms/{name}/identities' },
+  create_identity: { method: 'POST', path: '/v1/vms/{name}/identities', body: 'application/json' },
+  use_identity: { method: 'POST', path: '/v1/vms/{name}/identities/{number}/use' },
   list_logs: { method: 'GET', path: '/v1/vms/{name}/logs' },
   read_log: { method: 'GET', path: '/v1/vms/{name}/logs/{run}/{process}' },
   pause_vm: { method: 'POST', path: '/v1/vms/{name}/pause' },
@@ -1971,6 +2066,37 @@ export interface Operations {
     query: never;
     body: never;
     ok: ConfigVersionText;
+  };
+  /**
+   * Every identity the VM has had, each with the computer the guest sees,
+   * and the brands a new one can have. None is ever dropped.
+   */
+  list_identities: {
+    path: { name: string; };
+    query: never;
+    body: never;
+    ok: VmIdentities;
+  };
+  /**
+   * Gives the VM a new identity: new numbers, and another brand when one is
+   * asked for. Saved in the configuration, so a running VM has it from its
+   * next start. Disks and TPM state are not touched.
+   */
+  create_identity: {
+    path: { name: string; };
+    query: never;
+    body: NewIdentity;
+    ok: IdentityChange;
+  };
+  /**
+   * Gives the VM one of its identities again, its brand included. Saved in
+   * the configuration, so a running VM has it from its next start.
+   */
+  use_identity: {
+    path: { name: string; number: number; };
+    query: never;
+    body: never;
+    ok: IdentityChange;
   };
   /**
    * The process logs of the VM's recent runs (the newest ten), newest

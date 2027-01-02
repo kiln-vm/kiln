@@ -14,6 +14,7 @@
 | 偶尔带几条额外的 QEMU 参数启动 | [带参数启动](CONFIG.md#带参数启动参数组) |
 | 启动虚拟机时自动切换显卡，不注销桌面 | [显卡切换](GPU_HANDOFF.md) · [自己写服务](CONFIG.md#lifecycle) |
 | 设置自启、排查崩溃重启 | [lifecycle 配置](CONFIG.md#lifecycle) · [期望状态与退出原因](PROJECT_SPEC.md#生命周期) |
+| 看客户机的电脑型号和序列号、换一整套、换回以前的 | [身份](CONFIG.md#身份) |
 | 理解 ID、迁移和同名重建 | [虚拟机 ID](CONFIG.md#虚拟机-id) · [存储与迁移](PROJECT_SPEC.md#存储与迁移) |
 | 使用命令行或直接调用 API | [命令行](PROJECT_SPEC.md#6-kiln命令行) · [接口分组](PROJECT_SPEC.md#7-api) · [OpenAPI](../api/openapi.json) |
 

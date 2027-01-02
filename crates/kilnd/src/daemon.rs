@@ -83,6 +83,11 @@ impl FileStamp {
             Err(e) => Err(e),
         }
     }
+
+    /// When the content last changed; now, where the filesystem does not say.
+    pub(crate) fn modified(&self) -> SystemTime {
+        self.modified.unwrap_or_else(SystemTime::now)
+    }
 }
 
 impl Default for Daemon {

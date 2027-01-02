@@ -1,13 +1,10 @@
 //! Reading and saving `host.toml`.
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-
 use kiln_api::HostConfigDocument;
 use kiln_spec::Issue;
 
 use crate::daemon::Daemon;
-use crate::vms::{StoreError, revision};
+use crate::vms::{StoreError, replace_file, revision};
 
 /// What a new host.toml starts as.
 const EMPTY: &str = "schema = 1\n";
@@ -52,19 +49,7 @@ pub fn write(d: &Daemon, text: &str, want: Option<&str>) -> Result<HostConfigDoc
     {
         return Err(StoreError::Changed);
     }
-    std::fs::create_dir_all(&d.config_dir)?;
-    let tmp = d.config_dir.join(".host.toml.tmp");
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o644)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, &path)?;
+    replace_file(&path, text.as_bytes())?;
     drop(_guard);
     d.machines.log().info(None, "设置：已保存 host.toml");
     read(d)

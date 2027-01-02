@@ -45,6 +45,10 @@ pub enum ErrorCode {
     /// Running-VM changes took effect but could not be written back.
     SaveFailed,
 
+    // --- identities ---
+    /// The VM has no identity of this number.
+    IdentityNotFound,
+
     // --- snapshots ---
     SnapshotNotFound,
     /// The VM runs, starts, or another snapshot operation holds it.
@@ -139,7 +143,7 @@ impl ErrorCode {
             BadRequest | BadUsbRequest | UpgradeRequired | HostMissing | BadPath | BadName => 400,
             Unauthorized | InvalidToken => 401,
             Forbidden | InputDisabled | HostNotAllowed | CrossSite | OriginNotAllowed => 403,
-            NotFound | VmNotFound | SnapshotNotFound | UsbNotFound => 404,
+            NotFound | VmNotFound | IdentityNotFound | SnapshotNotFound | UsbNotFound => 404,
             MethodNotAllowed => 405,
             VmExists | ConfigChanged | VmRunning | VmBusy | DiskExists | AlreadyRunning
             | CpuClash | HostChangeClash | VmNotRunning | RestartNeeded | UsbAmbiguous

@@ -55,7 +55,7 @@ a planner you can dry-run, and a daemon that cleans up after itself.
 
 | At a glance | |
 | :--- | :--- |
-| Version | v0.10.0 ([changelog](docs/CHANGELOG.md), in Chinese) |
+| Version | v0.11.0 ([changelog](docs/CHANGELOG.md), in Chinese) |
 | Components | `kilnd` (root daemon), `kiln` (CLI); HTTP + JSON API v1 on a Unix socket |
 | Hypervisor | QEMU with KVM, controlled over QMP; recommended: [kiln-qemu](https://github.com/kiln-vm/kiln-qemu), any other build can be selected per host or per VM |
 | Language | Rust 2024 edition, minimum Rust 1.88 |
@@ -232,6 +232,10 @@ English; some plan notes and host advice are still printed in Chinese.
   unrelated across VMs, never copied from the host. Explicit values win. A full OEM
   identity is the job of the [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile)
   plugin.
+- **Change the whole identity.** `kiln vm identity list|show|create|use` shows the computer
+  the guest sees, makes a new one (`create --brand dell`, from the brands the VM's plugins
+  offer) and goes back to any earlier one. Every identity keeps its number for good. A change
+  is checked first and applies from the next start; disks and TPM state stay as they are.
 - **Config history and safe edits.** Every save keeps the replaced file (latest 50 per VM);
   `kiln vm history list|show|revert`. Saves carry a `revision` and fail with
   `config_changed` if the file changed meanwhile. Edits go through `toml_edit`, so comments
@@ -388,7 +392,8 @@ stateDiagram-v2
 
 ## In action
 
-Real output of `kiln` 0.9.3 against a demo daemon on a Ryzen 9 7945HX laptop with three VMs:
+Real output of `kiln` against a demo daemon on a Ryzen 9 7945HX laptop: the dry run, the
+identities and the plugins from 0.11.0, the rest from 0.9.3. It has three VMs:
 `debian-dev` (running, pinned to CPUs 4-7), `win11` (stopped, with the
 [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) plugin) and
 `ci-runner` (stopped, diskless). Lines are trimmed where marked with `…`; scratch paths are
@@ -446,6 +451,14 @@ audio function is missing from its IOMMU group.
   <img alt="Terminal: a plan with errors exits with status 2" src="docs/images/term-plan-errors-light.svg">
 </picture>
 
+**Another computer for the guest**: every identity keeps its number, and one command goes back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/term-identity-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/term-identity-light.svg">
+  <img alt="Terminal: kiln vm identity create, list, show and use" src="docs/images/term-identity-light.svg">
+</picture>
+
 **Monitoring from the host side** and **plugins**:
 
 <picture>
@@ -484,11 +497,11 @@ Each [release](https://github.com/kiln-vm/kiln/releases) has a Linux x86_64 arch
 `kiln` and `kilnd` binaries and `packaging/` for the service setup, and a `SHA256SUMS.txt`:
 
 ```bash
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/kiln-v0.10.0-linux-x86_64.tar.gz
-curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.10.0/SHA256SUMS.txt
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/kiln-v0.11.0-linux-x86_64.tar.gz
+curl -LO https://github.com/kiln-vm/kiln/releases/download/v0.11.0/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar -xzf kiln-v0.10.0-linux-x86_64.tar.gz
-cd kiln-v0.10.0-linux-x86_64
+tar -xzf kiln-v0.11.0-linux-x86_64.tar.gz
+cd kiln-v0.11.0-linux-x86_64
 sudo install -Dm755 -t /usr/bin kilnd kiln
 ```
 
@@ -507,7 +520,7 @@ cd packaging/arch && makepkg -si
 ### From source
 
 ```bash
-git clone --branch v0.10.0 https://github.com/kiln-vm/kiln.git
+git clone --branch v0.11.0 https://github.com/kiln-vm/kiln.git
 cd kiln
 cargo build --release --locked -p kilnd -p kiln-cli
 sudo install -Dm755 -t /usr/bin target/release/kilnd target/release/kiln
@@ -635,6 +648,7 @@ kiln vm shutdown debian
 | Preview a change | `kiln plan <vm> --edit '<inline [[qemu.arg]]>'`, `kiln plan --file new.toml`, `kiln plan <vm> --argv` |
 | Start with extra arguments | `kiln vm start <vm> --with <set>`: adds the `[[qemu.arg]]` entries of the configuration whose `with` names that set |
 | Edit safely | `kiln vm edit <vm>` (in `$VISUAL`/`$EDITOR`, checked against the revision), `kiln vm history list <vm>`, `kiln vm history revert <vm> <id>` |
+| Change the guest's brand and serial numbers | `kiln vm identity list <vm>`, `kiln vm identity create <vm> --brand <brand>`, `kiln vm identity use <vm> <number>` |
 | Retune a running VM | `kiln vm adjust <vm> --pin 8-15 --nice -10 --performance on`, add `--save` to keep it |
 | Plug USB in and out | `kiln usb attach <vm> 258a:01b6`, `kiln usb attach <vm> --bus 3 --addr 4`, `kiln usb list <vm>`, `kiln usb detach <vm> <id>` |
 | Snapshots | `kiln vm snapshot create <vm> --label before-update`, `kiln vm snapshot revert <vm> <id>` |
@@ -705,7 +719,7 @@ restart_limit = "3/10m"
 | `[[pci]]` · `[[usb]]` | `address`, `rom`, `force`; `vendor`, `product`, `port`, `optional` |
 | `[display]` · `[controllers]` | `type` ("vnc" over a Unix socket · "none"), `vga`, `resolution`, `tablet` (true), `input` (false); `usb` (true) |
 | `[kvm]` | `halt_poll_ns` |
-| `[identity]` | `seed` (written on save), `uuid`, `serial`, `board_serial` |
+| `[identity]` | `seed` (written on save), `uuid`, `serial`, `board_serial`, `brand` (one a plugin offers) |
 | `[[plugin]]` · `[qemu]` · `[[qemu.arg]]` | plugin `name` + `config`; `binary`, `machine`, `extra_args`; argument edits by ID, grouped into sets by `with` |
 | `[[acpi_table]]` | `file`: extra compiled ACPI tables |
 
@@ -736,6 +750,7 @@ All commands accept `--socket <path>` (env `KILN_SOCKET`, default `/run/kiln/kil
 | `kiln host qemu [<binary>]` · `host config show\|apply\|edit` | check a QEMU binary; view or update `host.toml` |
 | `kiln vm list` · `show` · `apply <file>` · `edit` · `delete` | stored configurations; `delete` keeps history, disks and firmware state |
 | `kiln vm history list\|show\|revert <vm> [<id>]` | earlier versions of a configuration |
+| `kiln vm identity list\|show\|create\|use <vm> [<number>] [--brand <brand>]` | the computer the guest sees: list all it has had, make a new one, go back |
 | `kiln vm start <vm>` | plan and start; `--with <set>`, `--edit`, `--skip-plugin` for this start only |
 | `kiln vm shutdown <vm> [--timeout <s>]` · `stop` · `reset` · `pause` · `resume` | power control (`shutdown` presses the power button, then stops after the timeout) |
 | `kiln vm status [<vm>]` | state, PID, uptime, CPUs, last exit |
@@ -755,7 +770,7 @@ All commands accept `--socket <path>` (env `KILN_SOCKET`, default `/run/kiln/kil
 | :--- | :--- |
 | `--socket` (env `KILN_SOCKET`) · `--socket-group` · `--socket-mode` · `--allow-uid` | `/run/kiln/kilnd.sock` · `kiln` · `660` · none |
 | `--config-dir` (env `KILN_CONFIG_DIR`) · `--plugins-dir` (env `KILN_PLUGINS_DIR`) | `/etc/kiln` · `/usr/lib/kiln/plugins` |
-| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` (empty: journal only) |
+| `--state-dir` · `--run-dir` · `--audit-log` | `/var/lib/kiln` · `/run/kiln` · `/var/log/kiln/audit.log` |
 | `--qemu` (env `KILN_QEMU`) · `--swtpm` · `--qemu-img` | `/usr/bin/qemu-system-x86_64` · `/usr/bin/swtpm` · `/usr/bin/qemu-img` |
 | `--qemu-user` · `--plugin-user` | `kiln-qemu` · `kiln-plugin` |
 | `kilnd openapi` | print the OpenAPI document and exit |
@@ -774,10 +789,10 @@ described in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#7-api) (in Chinese) and
 
 | Repository | Role | Latest | Language |
 | :--- | :--- | :--- | :--- |
-| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.10.0 | Rust |
+| [kiln](https://github.com/kiln-vm/kiln) | Orchestrator: `kilnd` daemon + `kiln` CLI | v0.11.0 | Rust |
 | [kiln-qemu](https://github.com/kiln-vm/kiln-qemu) | QEMU 11.1.4 + patches by category | v1.2.2 | C |
 | [kiln-ovmf](https://github.com/kiln-vm/kiln-ovmf) | Dynamic OEM UEFI firmware (edk2-stable202611) | v1.1.1 | EDK II / Python |
-| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.4.0 | Python |
+| [kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) | Plan v2 plugin: coherent OEM hardware identity | v1.5.0 | Python |
 | [kiln-vm-check](https://github.com/kiln-vm/kiln-vm-check) | Windows guest identity & consistency inspector | v1.2.0 | Go |
 
 Recommended: run Kiln with kiln-qemu and kiln-ovmf, and add kiln-hardware-profile when the guest

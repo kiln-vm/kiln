@@ -6,6 +6,24 @@
 
 ---
 
+## [v0.11.0] - 2027-01-02（用命令查看和更换虚拟机的整套身份）
+
+客户机看到的那台电脑，品牌、型号和各种编号，可以用命令查看和更换。用过的每个身份都留着，有固定的序号，随时能换回去。品牌由插件提供，[kiln-hardware-profile](https://github.com/kiln-vm/kiln-hardware-profile) v1.5.0 起支持。现有配置不用改。
+
+### 新增
+- `kiln vm identity list|show|create|use`：列出、查看、新建和换回身份，`create --brand <品牌>` 指定品牌。先检查再保存，下次启动生效，磁盘和 TPM 不动。升级前用过的身份从配置历史里找回来。用法见 [身份](CONFIG.md#身份)。
+- 配置新增 `[identity] brand`，插件清单新增 `brands`，计划的 `identity` 新增可选字段 `brand`。计划格式仍是 2，已有插件不用改；写了 `brand` 的配置，更早的版本打不开。做法见 [提供品牌](PLUGINS.md#148-提供品牌)。
+- API 新增 `GET`、`POST /v1/vms/{name}/identities` 和 `POST /v1/vms/{name}/identities/{number}/use`，错误码 `identity_not_found`。
+
+### 修改
+- `kiln plan` 的 `identity` 一节显示客户机实际看到的品牌、型号和编号。以前显示的是插件修改之前的值。
+- 文档：[显卡切换服务](GPU_HANDOFF.md)已在真机上验收。去掉 `--audit-log` 可以留空的说法，命令行并不接受空值。
+
+### 修复
+- 网页和 `POST /v1/edit` 改一项配置时，写在这一项上面的注释会丢。
+
+---
+
 ## [v0.10.0] - 2026-12-29（按名称带参数启动，启动前后自动开关宿主机服务）
 
 偶尔才用的 QEMU 参数可以写进配置、起个名字，启动时用 `--with <参数组>` 带上。虚拟机可以列出运行期间要打开的宿主机服务，自带一个切换显卡的：启动前让桌面放开显卡，关机后再还给它。现有配置不用改。

@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use kiln_api::VmIdentity;
 use kiln_hostinfo::HostInfo;
-use kiln_plan::{HostChange, Level, Plan, Resource};
+use kiln_plan::{GuestIdentity, GuestPart, HostChange, Level, Plan, Resource};
 
 /// Quotes one shell word when needed.
 fn quote(s: &str) -> String {
@@ -298,27 +299,16 @@ pub fn plan(p: &Plan) -> String {
         }
     }
 
-    let id = &p.identity;
     let _ = writeln!(
         o,
         "\nidentity{}",
-        if id.temporary {
+        if p.identity.temporary {
             " (temporary: no seed yet)"
         } else {
             ""
         }
     );
-    let _ = writeln!(
-        o,
-        "  uuid {}  serial {}  board {}",
-        id.uuid, id.serial, id.board_serial
-    );
-    for (nic, mac) in &id.macs {
-        let _ = writeln!(o, "  {nic} mac {mac}");
-    }
-    for (disk, serial) in &id.disk_serials {
-        let _ = writeln!(o, "  {disk} serial {serial}");
-    }
+    o.push_str(&parts(&p.guest_identity()));
 
     if !p.plugins.is_empty() {
         let _ = writeln!(o, "\nplugins (in order): {}", p.plugins.join(", "));
@@ -340,6 +330,120 @@ pub fn plan(p: &Plan) -> String {
                 format!(" [{}]", n.source)
             };
             let _ = writeln!(o, "  {level} {}{src}", n.message);
+        }
+    }
+    o
+}
+
+/// Every part of the computer a guest sees, one a line.
+fn parts(g: &GuestIdentity) -> String {
+    let named = |part: &GuestPart, name: String| {
+        let serial = part.serial.as_ref().map(|s| format!("serial {s}"));
+        [Some(name).filter(|n| !n.is_empty()), serial]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
+    let part = |p: &GuestPart| named(p, words(&[&p.manufacturer, &p.product]));
+    let mut rows = vec![
+        ("uuid", g.uuid.clone().unwrap_or_default()),
+        ("system", named(&g.system, computer(g))),
+        ("board", part(&g.board)),
+        ("chassis", part(&g.chassis)),
+        ("bios", words(&[&g.bios.manufacturer, &g.bios.version])),
+        ("memory", part(&g.memory)),
+    ];
+    rows.extend(g.disks.iter().map(|(id, d)| (id.as_str(), part(d))));
+    rows.extend(
+        g.macs
+            .iter()
+            .map(|(id, m)| (id.as_str(), format!("mac {m}"))),
+    );
+    rows.retain(|(_, text)| !text.is_empty());
+    let width = rows.iter().map(|(what, _)| what.len()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(what, text)| format!("  {what:<width$}  {text}\n"))
+        .collect()
+}
+
+fn words(list: &[&Option<String>]) -> String {
+    let set: Vec<&str> = list.iter().filter_map(|w| w.as_deref()).collect();
+    set.join(" ")
+}
+
+/// The computer's model, with its product family when the name does not
+/// say it.
+fn model(g: &GuestIdentity) -> String {
+    let product = g.system.product.as_deref().unwrap_or_default();
+    match &g.family {
+        Some(family) if product.is_empty() => family.clone(),
+        Some(family) if !product.contains(family.as_str()) => format!("{product} ({family})"),
+        _ => product.to_string(),
+    }
+}
+
+/// Brand and model in one: `LENOVO 82WM (Legion R9000P ARX8)`.
+pub fn computer(g: &GuestIdentity) -> String {
+    let model = model(g);
+    match &g.system.manufacturer {
+        Some(brand) if !model.starts_with(brand.as_str()) => {
+            format!("{brand} {model}").trim_end().to_string()
+        }
+        _ => model,
+    }
+}
+
+/// When a VM runs with another identity than its configuration has: what
+/// that means for `id`, one of the two.
+fn waiting(id: &VmIdentity, all: &[VmIdentity]) -> Option<&'static str> {
+    match (id.current, id.running) {
+        (false, true) => Some("running now"),
+        (true, false) if all.iter().any(|i| i.running) => Some("from the next start"),
+        _ => None,
+    }
+}
+
+/// A VM's identities as a table, `*` at the one its configuration has.
+pub fn identities(all: &[VmIdentity], time: fn(u64) -> String) -> String {
+    let mut rows = vec![["", "#", "SINCE", "BRAND", "MODEL"].map(str::to_string)];
+    for i in all {
+        let (brand, mut model) = match (&i.guest, &i.problem) {
+            (Some(g), _) => (g.system.manufacturer.clone(), model(g)),
+            (None, problem) => (None, problem.clone().unwrap_or_default()),
+        };
+        if let Some(note) = waiting(i, all) {
+            model = format!("{model}  ({note})").trim_start().to_string();
+        }
+        rows.push([
+            if i.current { "*" } else { "" }.to_string(),
+            i.number.to_string(),
+            time(i.since),
+            brand.unwrap_or_else(|| "-".into()),
+            model,
+        ]);
+    }
+    let width = |n: usize| rows.iter().map(|r| r[n].chars().count()).max().unwrap_or(0);
+    let (number, since, brand) = (width(1), width(2), width(3));
+    rows.iter()
+        .map(|[mark, n, t, b, m]| {
+            let row = format!("{mark:<1}  {n:>number$}  {t:<since$}  {b:<brand$}  {m}");
+            format!("{}\n", row.trim_end())
+        })
+        .collect()
+}
+
+/// `id`, one of a VM's identities, with everything the guest sees.
+pub fn identity(id: &VmIdentity, all: &[VmIdentity], since: &str) -> String {
+    let note = waiting(id, all)
+        .or(id.current.then_some("in use"))
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    let mut o = format!("identity {}, since {since}{note}\n", id.number);
+    match (&id.guest, &id.problem) {
+        (Some(g), _) => o.push_str(&parts(g)),
+        (None, problem) => {
+            let _ = writeln!(o, "  {}", problem.as_deref().unwrap_or("not known"));
         }
     }
     o
@@ -781,5 +885,94 @@ mod tests {
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(2048), "2.0 KiB");
         assert_eq!(human_bytes(1024 * 1024 * 1024), "1.0 GiB");
+    }
+
+    /// Identity `number` of a VM, with this computer.
+    fn vm_identity(number: u32, system: [&str; 2], family: &str) -> VmIdentity {
+        let text = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+        VmIdentity {
+            number,
+            since: u64::from(number) * 100,
+            current: false,
+            running: false,
+            guest: Some(GuestIdentity {
+                uuid: text("u-1"),
+                system: GuestPart {
+                    manufacturer: text(system[0]),
+                    product: text(system[1]),
+                    version: None,
+                    serial: text("S1"),
+                },
+                family: text(family),
+                disks: [(
+                    "disk0".to_string(),
+                    GuestPart {
+                        product: text("Disk One"),
+                        serial: text("D1"),
+                        ..GuestPart::default()
+                    },
+                )]
+                .into(),
+                macs: [("net0".to_string(), "02:00:00:00:00:01".to_string())].into(),
+                ..GuestIdentity::default()
+            }),
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn identities_as_text() {
+        let time = |t: u64| format!("t{t}");
+        let mut all = vec![
+            vm_identity(1, ["Acme", "A1"], "Rocket"),
+            vm_identity(2, ["Globex", "Globex G2"], "Globex"),
+            vm_identity(3, ["", ""], ""),
+            VmIdentity {
+                guest: None,
+                problem: Some("out of ink".into()),
+                ..vm_identity(4, ["", ""], "")
+            },
+        ];
+        all[1].current = true;
+        all[1].running = true;
+        let table = "   #  SINCE  BRAND   MODEL
+   1  t100   Acme    A1 (Rocket)
+*  2  t200   Globex  Globex G2
+   3  t300   -
+   4  t400   -       out of ink
+";
+        assert_eq!(identities(&all, time), table);
+        assert_eq!(
+            identity(&all[1], &all, "t200"),
+            "identity 2, since t200 (in use)
+  uuid    u-1
+  system  Globex G2  serial S1
+  disk0   Disk One  serial D1
+  net0    mac 02:00:00:00:00:01
+"
+        );
+        assert_eq!(
+            identity(&all[2], &all, "t300").lines().nth(2).unwrap(),
+            "  system  serial S1"
+        );
+        assert_eq!(
+            identity(&all[3], &all, "t400"),
+            "identity 4, since t400\n  out of ink\n"
+        );
+
+        // Changed while the VM runs.
+        all[1].current = false;
+        all[2].current = true;
+        let table = identities(&all, time);
+        assert!(
+            table.contains("Globex  Globex G2  (running now)\n"),
+            "{table}"
+        );
+        assert!(
+            table.contains("*  3  t300   -       (from the next start)\n"),
+            "{table}"
+        );
+        let shown = identity(&all[2], &all, "t300");
+        assert!(shown.starts_with("identity 3, since t300 (from the next start)\n"));
     }
 }

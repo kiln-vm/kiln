@@ -11,6 +11,7 @@ pub mod browse;
 pub mod daemon;
 pub mod disks;
 pub mod hostconf;
+pub mod identities;
 pub mod lifecycle;
 pub mod listener;
 pub mod machines;

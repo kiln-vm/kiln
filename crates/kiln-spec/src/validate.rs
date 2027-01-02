@@ -545,6 +545,14 @@ pub(crate) fn validate(spec: &VmSpec) -> Vec<Issue> {
             ));
         }
     }
+    if let Some(brand) = &id.brand
+        && !valid_name(brand)
+    {
+        v.push(Issue::new(
+            "identity.brand",
+            "品牌只能用小写字母、数字、- 和 _",
+        ));
+    }
 
     // Plugins
     let mut plugins = HashSet::new();

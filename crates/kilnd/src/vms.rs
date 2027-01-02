@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kiln_api::{ConfigVersion, ConfigVersionText, VmDocument, VmSummary};
-use kiln_spec::{Issue, Seed, SpecError, VmId, VmName};
+use kiln_spec::{Identity, Issue, Seed, SpecError, VmId, VmName};
 
 use crate::daemon::Daemon;
+use crate::identities::Register;
 
 /// Old versions kept per VM.
 pub const HISTORY_KEPT: usize = 50;
@@ -330,6 +331,8 @@ pub fn write_checked(
     {
         return Err(StoreError::Changed);
     }
+    // Read before the history may drop its oldest version.
+    let identities = known_identities(d, &id, idx.files.get(name));
     if let Some(old) = &old
         && *old != stored
     {
@@ -349,6 +352,7 @@ pub fn write_checked(
             "配置：已保存"
         },
     );
+    keep_identities(d, &id, name, identities, &idx.files[name]);
     idx.document(name)
 }
 
@@ -376,8 +380,11 @@ pub fn stored_id_of(d: &Daemon, name: &str) -> Result<Option<VmId>, StoreError> 
 }
 
 pub fn id_of(d: &Daemon, name: &str) -> Result<VmId, StoreError> {
-    stored_id_of(d, name)?
-        .ok_or_else(|| StoreError::Invalid(vec![Issue::new("id", "配置还没有 ID，请先保存一次")]))
+    stored_id_of(d, name)?.ok_or_else(no_id)
+}
+
+fn no_id() -> StoreError {
+    StoreError::Invalid(vec![Issue::new("id", "配置还没有 ID，请先保存一次")])
 }
 
 /// Only migration and an explicit start may upgrade a file in place.
@@ -411,9 +418,17 @@ fn duplicate(first: &str) -> Issue {
 
 /// Writes a VM file in place, atomically.
 fn store(d: &Daemon, name: &str, text: &str) -> Result<(), StoreError> {
-    let dir = d.vms_dir();
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{name}.toml.tmp"));
+    Ok(replace_file(&d.vm_path(name), text.as_bytes())?)
+}
+
+/// Replaces the file at `path` in one step, and makes its directory when
+/// there is none: even after a crash it holds the old or the new content.
+pub(crate) fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
     {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -421,11 +436,10 @@ fn store(d: &Daemon, name: &str, text: &str) -> Result<(), StoreError> {
             .truncate(true)
             .mode(0o644)
             .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
+        f.write_all(content)?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, d.vm_path(name))?;
-    Ok(())
+    std::fs::rename(&tmp, path)
 }
 
 fn history_dir(d: &Daemon, id: &VmId) -> PathBuf {
@@ -433,8 +447,11 @@ fn history_dir(d: &Daemon, id: &VmId) -> PathBuf {
 }
 
 pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    epoch_ms(std::time::SystemTime::now())
+}
+
+fn epoch_ms(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH)
         .map(|t| t.as_millis() as u64)
         .unwrap_or(0)
 }
@@ -506,6 +523,72 @@ pub fn history_version(d: &Daemon, name: &str, id: &str) -> Result<ConfigVersion
     }
 }
 
+/// VM `id`'s identities up to `file`, its current one. They are kept in a
+/// register of their own; before there is one, they come from the history.
+fn known_identities(d: &Daemon, id: &VmId, file: Option<&Entry>) -> Result<Register, StoreError> {
+    let mut known = match Register::load(&d.machines.layout().vm_state(id))? {
+        Some(r) => r,
+        None => from_history(&history_dir(d, id))?,
+    };
+    if let Some(f) = file {
+        known.add(stored_identity(&f.text), epoch_ms(f.stamp.modified()));
+    }
+    Ok(known)
+}
+
+fn from_history(dir: &Path) -> Result<Register, StoreError> {
+    let mut known = Register::default();
+    // A version is named after the time it was replaced, and the next one
+    // came then. Of the oldest that time is all there is to know.
+    let mut since = None;
+    for v in versions(dir)?.iter().rev() {
+        let text = std::fs::read_to_string(dir.join(format!("{}.toml", v.id)))?;
+        known.add(stored_identity(&text), since.unwrap_or(v.time));
+        since = Some(v.time);
+    }
+    Ok(known)
+}
+
+/// Adds the identity in `file` to the `known` ones and writes them down.
+/// Without that the VM runs all the same, so a failure is only logged.
+fn keep_identities(
+    d: &Daemon,
+    id: &VmId,
+    name: &str,
+    known: Result<Register, StoreError>,
+    file: &Entry,
+) {
+    let kept = known.and_then(|mut known| {
+        known.add(stored_identity(&file.text), epoch_ms(file.stamp.modified()));
+        Ok(known.save(&d.machines.layout().vm_state(id))?)
+    });
+    if let Err(e) = kept {
+        d.machines.log().warn(
+            Some((id, name)),
+            format!("身份：没能记下现在这一套，以后可能换不回来：{e}"),
+        );
+    }
+}
+
+/// A VM's configuration and every identity it has had, the one in the file
+/// included.
+pub(crate) fn identities(d: &Daemon, name: &str) -> Result<(VmDocument, Register), StoreError> {
+    let idx = index(d)?;
+    let id = idx.lookup(name)?.ok_or_else(no_id)?;
+    let known = known_identities(d, &id, idx.files.get(name))?;
+    Ok((idx.document(name)?, known))
+}
+
+/// Writes down the identity VM `id` is about to start with: its file may
+/// have been edited by hand.
+pub(crate) fn keep_identity(d: &Daemon, id: &VmId, name: &str) -> Result<(), StoreError> {
+    let idx = index(d)?;
+    if let Some(file) = idx.files.get(name) {
+        keep_identities(d, id, name, known_identities(d, id, None), file);
+    }
+    Ok(())
+}
+
 fn stored_id(text: &str) -> Option<VmId> {
     let doc: toml::Table = text.parse().ok()?;
     doc.get("id")?.as_str()?.parse().ok()
@@ -517,12 +600,19 @@ pub(crate) fn new_id() -> Result<VmId, StoreError> {
     Ok(VmId::from_random(b))
 }
 
-/// The identity seed a stored file sets, if any.
-fn stored_seed(text: &str) -> Option<Seed> {
-    kiln_spec::parse(text).ok()?.identity.seed?.parse().ok()
+/// The identity a stored file sets, also when something else in the file is
+/// not valid (any more).
+fn stored_identity(text: &str) -> Option<Identity> {
+    let doc: toml::Table = text.parse().ok()?;
+    doc.get("identity")?.clone().try_into().ok()
 }
 
-fn new_seed() -> Result<Seed, StoreError> {
+/// The identity seed a stored file sets, if any.
+fn stored_seed(text: &str) -> Option<Seed> {
+    stored_identity(text)?.seed?.parse().ok()
+}
+
+pub(crate) fn new_seed() -> Result<Seed, StoreError> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
     Ok(Seed::from_bytes(b))

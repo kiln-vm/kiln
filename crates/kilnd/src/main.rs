@@ -38,7 +38,7 @@ struct Args {
     #[arg(long, env = "KILN_PLUGINS_DIR", default_value = kiln_plugin::DEFAULT_PLUGINS_DIR)]
     plugins_dir: PathBuf,
 
-    /// Persistent state: UEFI variables, TPM state, history, snapshots.
+    /// Persistent state: UEFI variables, TPM state, history, identities, snapshots.
     #[arg(long, default_value = "/var/lib/kiln")]
     state_dir: PathBuf,
 

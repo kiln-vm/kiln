@@ -268,6 +268,7 @@ async fn launch(
         }
         let spec = spec.with_arg_sets(&with).map_err(Error::Options)?;
         crate::migrate::vm(&dd, &name, &key)?;
+        vms::keep_identity(&dd, &key, &name)?;
         Ok::<_, Error>(spec)
     })
     .await?;

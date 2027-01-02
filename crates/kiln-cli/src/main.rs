@@ -256,6 +256,10 @@ enum VmCommand {
     Resume { name: String },
     /// State of one VM, or of all of them.
     Status { name: Option<String> },
+    /// The computer the guest sees: brand, model and serial numbers. Every
+    /// identity a VM has had is kept, and it can go back to any of them.
+    #[command(subcommand)]
+    Identity(IdentityCommand),
     /// Snapshots of a stopped VM's disks and firmware state.
     #[command(subcommand)]
     Snapshot(SnapshotCommand),
@@ -312,6 +316,30 @@ enum HistoryCommand {
     Show { name: String, id: String },
     /// Replace the current configuration with an earlier version.
     Revert { name: String, id: String },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommand {
+    /// List every identity a VM has had; `*` marks the one it starts with.
+    List { name: String },
+    /// Show the brand, models and numbers of an identity.
+    Show {
+        name: String,
+        /// Its number in the list; by default the one the VM starts with.
+        number: Option<u32>,
+    },
+    /// Make a new identity and switch to it; the VM has it from its next
+    /// start.
+    Create {
+        name: String,
+        /// The brand, one of those `list` shows; by default it stays as it
+        /// is.
+        #[arg(long)]
+        brand: Option<String>,
+    },
+    /// Switch to an identity in the list, its brand included; the VM has it
+    /// from its next start.
+    Use { name: String, number: u32 },
 }
 
 #[derive(Subcommand)]
@@ -840,6 +868,44 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
                 }
             }
         }
+        Command::Vm(VmCommand::Identity(cmd)) => match cmd {
+            IdentityCommand::List { name } => {
+                let all = client.identities(name).await?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&all)?);
+                } else {
+                    print!("{}", show::identities(&all.identities, local_time));
+                    if !all.brands.is_empty() {
+                        println!("\nbrands for `create --brand`: {}", all.brands.join(", "));
+                    }
+                }
+            }
+            IdentityCommand::Show { name, number } => {
+                let all = client.identities(name).await?.identities;
+                let id = match number {
+                    Some(n) => all.iter().find(|i| i.number == *n).with_context(|| {
+                        format!("{name} has no identity {n}; see `kiln vm identity list {name}`")
+                    })?,
+                    None => all
+                        .iter()
+                        .find(|i| i.current)
+                        .context("the configuration has no identity yet; store it once")?,
+                };
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(id)?);
+                } else {
+                    print!("{}", show::identity(id, &all, &local_time(id.since)));
+                }
+            }
+            IdentityCommand::Create { name, brand } => {
+                let done = client.create_identity(name, brand.clone()).await?;
+                print_identity_change(args.json, name, "created", &done)?;
+            }
+            IdentityCommand::Use { name, number } => {
+                let done = client.use_identity(name, *number).await?;
+                print_identity_change(args.json, name, "switched to", &done)?;
+            }
+        },
         Command::Vm(VmCommand::Snapshot(cmd)) => match cmd {
             SnapshotCommand::List { name } => {
                 let all = client.snapshots(name).await?;
@@ -1133,6 +1199,36 @@ async fn run(client: &Client, args: &Args) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn print_identity_change(
+    json: bool,
+    vm: &str,
+    done: &str,
+    change: &kiln_api::IdentityChange,
+) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(change)?);
+        return Ok(());
+    }
+    let id = &change.identity;
+    let computer = id.guest.as_ref().map(show::computer).unwrap_or_default();
+    if change.previous == Some(id.number) {
+        println!("identity {} is in use already: {computer}", id.number);
+        return Ok(());
+    }
+    println!("{done} identity {}: {computer}", id.number);
+    for w in &change.warnings {
+        println!("warning: {w}");
+    }
+    if !change.unchanged.is_empty() {
+        println!("the same as before: {}", change.unchanged.join(", "));
+    }
+    let back = change.previous.map_or(String::new(), |p| {
+        format!("; `kiln vm identity use {vm} {p}` goes back")
+    });
+    println!("{vm} has it from its next start{back}");
+    Ok(())
+}
+
 fn state_name(s: kiln_api::VmState) -> &'static str {
     use kiln_api::VmState::*;
     match s {
@@ -1309,6 +1405,14 @@ mod tests {
             vec!["kiln", "vm", "history", "list", "win11"],
             vec!["kiln", "vm", "history", "show", "win11", "1700000000000"],
             vec!["kiln", "vm", "history", "revert", "win11", "1700000000000"],
+            vec!["kiln", "vm", "identity", "list", "win11"],
+            vec!["kiln", "vm", "identity", "show", "win11"],
+            vec!["kiln", "vm", "identity", "show", "win11", "1"],
+            vec!["kiln", "vm", "identity", "create", "win11"],
+            vec![
+                "kiln", "vm", "identity", "create", "win11", "--brand", "dell",
+            ],
+            vec!["kiln", "vm", "identity", "use", "win11", "1"],
             vec!["kiln", "vm", "vnc", "win11"],
             vec![
                 "kiln",

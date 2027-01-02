@@ -2,6 +2,7 @@
 //! After an intended change, review and accept with
 //! `INSTA_UPDATE=always cargo test -p kiln-plan` (or `cargo insta review`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use kiln_hostinfo::{CpuInfo, CpuVendor, HostInfo, KvmInfo, LogicalCpu, MemoryInfo};
@@ -168,6 +169,64 @@ fn linux_minimal_on_ryzen() {
     assert!(p.ok, "{:#?}", p.notes);
     assert!(p.identity.temporary);
     insta::assert_json_snapshot!(p);
+}
+
+#[test]
+fn the_guest_identity_is_what_the_arguments_say() {
+    let mut s = spec("win11");
+    s.identity.brand = Some("dell".into());
+    let mut p = plan(&s, &ryzen(), &PlanContext::default());
+    // Kiln's own values, as long as nothing changes them. The brand is for
+    // the plugins to act on.
+    let guest = p.guest_identity();
+    assert_eq!(p.identity.brand.as_deref(), Some("dell"));
+    assert_eq!(guest.uuid.as_deref(), Some(p.identity.uuid.as_str()));
+    assert_eq!(guest.system.serial, Some(p.identity.serial.clone()));
+    assert_eq!(guest.board.serial, Some(p.identity.board_serial.clone()));
+    // net1 is switched off: the guest does not see it.
+    assert_eq!(guest.macs.len(), 1);
+    assert_eq!(guest.macs["net0"], p.identity.macs["net0"]);
+    let serials = |g: &kiln_plan::GuestIdentity| -> BTreeMap<String, String> {
+        let serial = |d: &kiln_plan::GuestPart| d.serial.clone().unwrap();
+        g.disks
+            .iter()
+            .map(|(id, d)| (id.clone(), serial(d)))
+            .collect()
+    };
+    assert_eq!(serials(&guest), p.identity.disk_serials);
+    assert_eq!(guest.system.manufacturer, None);
+
+    let (nic, disk) = (
+        p.identity.macs.keys().next().unwrap().clone(),
+        p.identity.disk_serials.keys().next().unwrap().clone(),
+    );
+    let edits: Vec<kiln_spec::ArgEdit> = serde_json::from_value(serde_json::json!([
+        {"id": "uuid", "value": "00000000-0000-4000-8000-000000000001"},
+        {"id": "smbios-type1", "set": {"manufacturer": "Acme, Inc.", "product": "A1", "family": "Rocket", "serial": "S1"}},
+        {"flag": "-smbios", "value": "type=17,manufacturer=Initech,part=M1,serial=R1"},
+        {"id": nic, "set": {"mac": "02:00:00:00:00:01"}},
+        {"id": disk, "set": {"serial": "D1", "model": "Disk One"}},
+    ]))
+    .unwrap();
+    kiln_plan::apply_arg_edits(&mut p, &edits, kiln_plan::SOURCE_CONFIG);
+    let changed = p.guest_identity();
+    assert_eq!(changed.system.manufacturer.as_deref(), Some("Acme, Inc."));
+    assert_eq!(changed.family.as_deref(), Some("Rocket"));
+    assert_eq!(changed.memory.product.as_deref(), Some("M1"));
+    assert_eq!(changed.disks[&disk].product.as_deref(), Some("Disk One"));
+    let numbers = changed.numbers();
+    for (what, number) in [
+        ("uuid".to_string(), "00000000-0000-4000-8000-000000000001"),
+        ("serial".to_string(), "S1"),
+        ("board serial".to_string(), p.identity.board_serial.as_str()),
+        ("memory serial".to_string(), "R1"),
+        (format!("{disk} serial"), "D1"),
+        (format!("{nic} mac"), "02:00:00:00:00:01"),
+    ] {
+        assert!(numbers.contains(&(what, number)), "{number}: {numbers:?}");
+    }
+    // What Kiln worked out is as before.
+    assert_eq!(p.identity.uuid, guest.uuid.unwrap());
 }
 
 #[test]

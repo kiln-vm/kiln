@@ -42,6 +42,7 @@ impl Builder<'_> {
                 .unwrap_or_else(|| d.serial("board-serial", 12)),
             macs,
             disk_serials,
+            brand: id.brand.clone(),
             temporary,
         }
     }

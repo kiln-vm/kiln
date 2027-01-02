@@ -89,6 +89,6 @@ journalctl -u kiln-gpu-handoff
 
 代价：外接屏的画面由核显画好再搬过去，全屏视频、快速拖动窗口可能不如以前顺。笔记本自己的屏幕和虚拟机里的性能不受影响。
 
-这些步骤在 Plasma 6.8.4、内核 7.3.8、NVIDIA 驱动 620.85.02 上用过。由 Kiln 自动运行还待真机验收，见[路线图](ROADMAP.md#3-验收与遗留项)。
+2026-12-29 在真机上验收过（Plasma 6.8.4、内核 7.3.8、NVIDIA 驱动 620.85.02）：Kiln 启动 Win11 时，桌面 1.5 秒放开显卡；在 Windows 里关机后，外接屏 7 秒回到桌面。连续多次来回切换还没有测。
 
 参考：[KDE Bug 521814](https://bugs.kde.org/show_bug.cgi?id=521814)、[VFIO Dynamic Unbinding for KDE / KWin](https://www.whizanth.com/blog/dynamic-unbinding/)、[dynamic_unbind](https://github.com/ProgrammedInsanity/dynamic_unbind)。

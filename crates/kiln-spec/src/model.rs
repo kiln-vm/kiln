@@ -718,6 +718,10 @@ pub struct Identity {
     pub serial: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_serial: Option<String>,
+    /// Brand of the computer the guest sees, one of those the VM's plugins
+    /// offer, e.g. `dell`. Left out, the plugins' own settings decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
 }
 
 /// A plan plugin to run after Kiln builds the plan.

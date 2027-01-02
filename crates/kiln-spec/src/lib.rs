@@ -136,6 +136,18 @@ size = "2G"
     }
 
     #[test]
+    fn a_brand_is_a_plain_name() {
+        let with = |brand: &str| parse(&format!("{MINIMAL}\n[identity]\nbrand = \"{brand}\"\n"));
+        assert_eq!(
+            with("dell").unwrap().identity.brand.as_deref(),
+            Some("dell")
+        );
+        for bad in ["", "Dell", "dell inc"] {
+            assert_eq!(with(bad).unwrap_err().issues[0].path, "identity.brand");
+        }
+    }
+
+    #[test]
     fn clock_section() {
         let spec = parse(&format!(
             "{}\n[clock]\nsource = \"tsc\"\nhpet = \"off\"\ntsc_frequency = \"2.5GHz\"\nrtc_base = \"utc\"\n",

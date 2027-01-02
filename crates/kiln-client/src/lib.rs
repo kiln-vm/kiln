@@ -534,6 +534,40 @@ impl Client {
             .await
     }
 
+    /// Every identity a VM has had, and the brands a new one can have.
+    pub async fn identities(&self, name: &str) -> Result<kiln_api::VmIdentities, Error> {
+        self.get_json(&format!("/v1/vms/{}/identities", checked(name)?))
+            .await
+    }
+
+    /// Gives a VM a new identity, of another brand when one is given.
+    pub async fn create_identity(
+        &self,
+        name: &str,
+        brand: Option<String>,
+    ) -> Result<kiln_api::IdentityChange, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/identities", checked(name)?),
+            Some(&kiln_api::NewIdentity { brand }),
+        )
+        .await
+    }
+
+    /// Gives a VM identity `number` again.
+    pub async fn use_identity(
+        &self,
+        name: &str,
+        number: u32,
+    ) -> Result<kiln_api::IdentityChange, Error> {
+        self.send_json(
+            hyper::Method::POST,
+            &format!("/v1/vms/{}/identities/{number}/use", checked(name)?),
+            None::<&()>,
+        )
+        .await
+    }
+
     /// A VM's snapshots, newest first.
     pub async fn snapshots(&self, name: &str) -> Result<Vec<kiln_api::Snapshot>, Error> {
         self.get_json(&format!("/v1/vms/{}/snapshots", checked(name)?))

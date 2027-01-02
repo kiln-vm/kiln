@@ -21,7 +21,7 @@
 <circle cx="60" cy="19" r="6" fill="#28c840"/>
 <text x="531" y="23.5" class="mono t-muted" font-size="12.5" font-weight="500" text-anchor="middle" xml:space="preserve">plugins: list installed, test in the sandbox</text>
 <text x="20" y="69.5" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#1a7f37">$</tspan><tspan fill="#1f2328"> kiln plugin list</tspan></text>
-<text x="20" y="90.425" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#8250df">hardware-profile</tspan><tspan fill="#1f2328">     1.2.1      Applies coherent OEM SMBIOS, ACPI, PCI/NVMe/SATA/NIC identity and optional CPU/audit rules</tspan></text>
+<text x="20" y="90.425" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#8250df">hardware-profile</tspan><tspan fill="#1f2328">     1.5.0      Applies coherent OEM SMBIOS, ACPI, PCI/NVMe/SATA/NIC identity and optional CPU/audit rules</tspan></text>
 <text x="20" y="111.35" class="mono" font-size="13.5" xml:space="preserve"></text>
 <text x="20" y="132.275" class="mono" font-size="13.5" xml:space="preserve"><tspan font-weight="700" fill="#1a7f37">$</tspan><tspan fill="#1f2328"> kiln plugin test plugins/asset-tag</tspan></text>
 <text x="20" y="153.2" class="mono" font-size="13.5" xml:space="preserve"><tspan fill="#1a7f37">ok</tspan><tspan fill="#1f2328">    chassis</tspan></text>

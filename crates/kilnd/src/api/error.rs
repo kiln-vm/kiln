@@ -9,6 +9,7 @@ use kiln_api::{ApiError, ErrorCode, Issue};
 use crate::browse::BrowseError;
 use crate::daemon::HostConfigError;
 use crate::disks::DiskError;
+use crate::identities::IdentityError;
 use crate::machines::{AdjustError, DeliveryError, MachineError, StartError, UsbError};
 use crate::snapshots::SnapshotError;
 use crate::vms::StoreError;
@@ -89,6 +90,20 @@ impl From<crate::migrate::MigrateError> for Failure {
             MigrateError::Both { .. } | MigrateError::Move { .. } => {
                 Failure::internal(ErrorCode::StartFailed, &e)
             }
+        }
+    }
+}
+
+impl From<IdentityError> for Failure {
+    fn from(e: IdentityError) -> Self {
+        let message = e.to_string();
+        match e {
+            IdentityError::NotFound(_) => Failure::new(ErrorCode::IdentityNotFound, message),
+            IdentityError::UnknownBrand(why) => {
+                StoreError::Invalid(vec![Issue::new("identity.brand", why)]).into()
+            }
+            IdentityError::Plugin(_) => Failure::new(ErrorCode::NotStartable, message),
+            IdentityError::Config(e) => e.into(),
         }
     }
 }

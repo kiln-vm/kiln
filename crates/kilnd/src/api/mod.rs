@@ -19,6 +19,7 @@ use crate::listener::PeerInfo;
 mod error;
 mod files;
 mod host;
+mod identities;
 mod logs;
 mod machines;
 mod plan;
@@ -50,6 +51,7 @@ pub use error::{Answer, Failure};
         vnc::vm_vnc, host::host_cpus,
         snapshots::list_snapshots, snapshots::take_snapshot, snapshots::revert_snapshot,
         snapshots::delete_snapshot,
+        identities::list_identities, identities::create_identity, identities::use_identity,
         plan::vm_plan, plan::preview_start, plan::plan_text,
         machines::vm_status, machines::start_vm, machines::shutdown_vm, machines::stop_vm,
         machines::reset_vm, machines::pause_vm, machines::resume_vm, machines::adjust_vm,
@@ -186,6 +188,14 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/v1/vms/{name}/logs/{run}/{process}", get(logs::read_log))
         .route("/v1/vms/{name}/history/{id}", get(vms::vm_history_version))
         .route("/v1/edit", post(vms::edit_text))
+        .route(
+            "/v1/vms/{name}/identities",
+            get(identities::list_identities).post(identities::create_identity),
+        )
+        .route(
+            "/v1/vms/{name}/identities/{number}/use",
+            post(identities::use_identity),
+        )
         .route(
             "/v1/vms/{name}/snapshots",
             get(snapshots::list_snapshots).post(snapshots::take_snapshot),

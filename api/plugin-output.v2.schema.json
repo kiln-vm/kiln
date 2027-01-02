@@ -1301,10 +1301,17 @@
     },
     "ResolvedIdentity": {
       "additionalProperties": false,
-      "description": "The identity the guest sees.",
+      "description": "The identity Kiln worked out from the configuration. Edits and plugins\nmay give the guest another: what it sees is [`Plan::guest_identity`].",
       "properties": {
         "board_serial": {
           "type": "string"
+        },
+        "brand": {
+          "description": "The brand asked for, one a plugin of this VM offers; that plugin\nmakes the guest's computer one of this brand.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "disk_serials": {
           "additionalProperties": {

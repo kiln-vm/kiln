@@ -85,6 +85,7 @@ plan_version = 2            # 插件读写的计划格式版本，见 §5
 entry = "asset-tag.py"      # 入口程序，插件目录内的相对路径
 timeout_ms = 5000           # 超时，100–60000，默认 10000
 description = "…"           # 可选
+brands = ["dell", "lenovo"] # 可选：能给客户机的电脑品牌，见 §14.8
 ```
 
 - **未知字段**：一律报错。
@@ -218,7 +219,7 @@ notes
 | `host_changes` | **能** | 宿主机改动，见下文 |
 | `helpers` | 否 | 辅助进程（swtpm），参数同样用 `@{id}` 引用资源 |
 | `placement` | 否 | 绑核 |
-| `identity` | 否 | 解析后的硬件身份 |
+| `identity` | 否 | Kiln 算出的硬件身份；`identity.brand` 是配置里选的品牌，没选时不出现，见 §14.8 |
 | `plugins` | 否 | 这台虚拟机配置的插件列表 |
 | `notes` | 无需修改 | 提示；插件的改动会被忽略，要提示用户请用 `warnings` |
 | `ok` | 无需修改 | 由 `notes` 重新计算 |
@@ -360,7 +361,7 @@ args.append({"id": "demo:table", "flag": "-acpitable", "value": "file=@{demo:tab
 | :--- | :--- | :--- | :--- |
 | 1 可信 | 安装目录和插件目录：属于 root（或开发时的当前用户），组和其他用户不可写，没有符号链接 | `crates/kiln-plugin/src/trust.rs` | `check_owner()`、`check_tree()` |
 | 1 可信 | 打开插件时调用上面的检查；入口必须在插件目录内 | `crates/kiln-plugin/src/lib.rs` | `Plugin::open()`、`Runner::open()` |
-| 1 可信 | 清单：插件名、`plan_version` 与 Kiln 一致、`entry`、`timeout_ms` 在 100 到 `MAX_TIMEOUT_MS` 之间 | `crates/kiln-plugin/src/manifest.rs` | `check()`、`MAX_TIMEOUT_MS` |
+| 1 可信 | 清单：插件名、`plan_version` 与 Kiln 一致、`entry`、`timeout_ms` 在 100 到 `MAX_TIMEOUT_MS` 之间、`brands` 的写法 | `crates/kiln-plugin/src/manifest.rs` | `check()`、`MAX_TIMEOUT_MS` |
 | 2 隔离 | 独立进程组、断网、切换到插件用户、清空附加组、禁止提权 | `crates/kiln-plugin/src/run.rs` | `confine()`、`setsid`、`CLONE_NEWNET`、`CLONE_NEWUSER`、`setgroups`、`setgid`、`setuid`、`set_no_new_privs` |
 | 2 隔离 | 清空环境变量；超时后杀掉整个进程组；限制输出大小 | `crates/kiln-plugin/src/run.rs` | `run()`、`env_clear`、`killpg`、`MAX_STDOUT`、`MAX_STDERR` |
 | 2 隔离 | 普通用户运行时能否用用户命名空间断网 | `crates/kiln-plugin/src/run.rs` | `userns_available()` |
@@ -375,6 +376,7 @@ args.append({"id": "demo:table", "flag": "-acpitable", "value": "file=@{demo:tab
 | 5 来源 | 与插件运行前的计划比对，新增标 `plugin:<名称>`，修改标 `kiln+plugin:<名称>`；删除记为 `plugin.removed` | `crates/kiln-plan/src/plugin.rs` | `merge_plugin_output()`、`merge_args()`、`merge_host_changes()`、`normalized()` |
 | 5 来源 | 有序来源集合（枚举表示，wire 格式以 `+` 连接） | `crates/kiln-plan/src/source.rs` | `ArgSource`、`Sources`、`add()` |
 | — | 按配置顺序逐个运行插件，任何一个失败都使计划出错 | `crates/kiln-plugin/src/lib.rs` | `Runner::apply_all()`、`Plugin::apply()` |
+| — | 配置要的品牌得有插件提供，否则都不运行 | `crates/kiln-plugin/src/lib.rs` | `check_brand()`、`UNKNOWN_BRAND` |
 <!-- code-refs:end -->
 
 - **规则的具体内容和原因**：见 §12；如何放开某条限制，见 §12「如何修改」。
@@ -757,6 +759,24 @@ error 插件 asset-tag 失败：退出码 1：缺少 config.tag，例如 config 
 
 错误信息要写给使用者看：说清楚哪里不对、该怎么改。只保留 stderr 的最后 16 KiB。
 
+### 14.8 提供品牌
+
+插件能把客户机变成哪些品牌的电脑，写在清单的 `brands` 里。用户用 `kiln vm identity create <名称> --brand <品牌>` 选，Kiln 检查这个品牌在列表里，再通过 `plan.identity.brand` 告诉插件：
+
+```python
+BRANDS = {"dell": "Dell Inc.", "lenovo": "LENOVO"}   # 和清单里的 brands 一致
+
+brand = plan["identity"].get("brand")                # 没选时没有这一项
+if brand in BRANDS:
+    set_option(find_arg(plan["qemu"]["args"], "smbios-type1"), "manufacturer", BRANDS[brand])
+```
+
+- **没选时**：按插件自己的配置来。选了时，品牌优先于配置里的预设。
+- **不认识的品牌**：可能是同一台虚拟机的另一个插件提供的，不要报错。
+- **名称**：小写字母、数字、`-` 和 `_`。
+- **编号从身份来**：用 `plan.identity.uuid` 这类值派生，换身份时才会一起变。
+- **以后的版本也要给出同一台电脑**：`kiln vm identity use` 换回旧身份，靠的是同样的种子和品牌得到同样的结果。从列表里挑型号的插件，增减列表项会改变已有虚拟机的身份，按 §17 提高主版本号。
+
 ## 15. 多语言最小插件
 
 ### 15.1 四个示例
@@ -961,7 +981,7 @@ kiln --json plugin test my-plugin
 | `entry … 不是可执行文件` | 入口没有可执行权限，或者不存在 | `chmod +x`；编译型语言先构建再安装 |
 | `插件目录名必须与 name（x）相同` | 目录名和清单里的 `name` 不一致 | 改成一致 |
 | `插件使用计划格式 v1，这个版本的 Kiln 使用 v2` | 清单的 `plan_version` 与 Kiln 不符 | 见 §17 |
-| `plugin.toml 格式错误：unknown field …` | 清单里有拼错或不支持的字段 | 对照 §3 |
+| `plugin.toml 格式错误：unknown field …` | 清单里有拼错或不支持的字段。写了 `brands` 的插件需要 Kiln 0.11.0 以上 | 对照 §3；先升级 Kiln |
 | `无法启动 …：No such file or directory` | 脚本的解释器不存在，或不在 `/usr/local/bin:/usr/bin:/bin` 里 | 见 §15.2 |
 | `无法启动 …：Operation not permitted` | `kilnd.service` 没有放行插件的断网隔离：v0.10.0 之前的服务文件都是这样，或者自己的 drop-in 去掉了 | 换成新的 `kilnd.service`；drop-in 里保留 `CAP_SYS_ADMIN` 和 `RestrictNamespaces=net` |
 | `没有可用的插件用户（kilnd 的 --plugin-user）` | 系统里没有 `kiln-plugin` 用户 | `sudo systemd-sysusers`，安装 `packaging/sysusers.d/kiln.conf` |
@@ -1004,6 +1024,7 @@ kiln --json plugin test my-plugin
 
 | 现象 | 原因 |
 | :--- | :--- |
+| `kiln plan` 报错 `没有「x」这个品牌…` 或 `…这台虚拟机没有提供品牌的插件` | `identity.brand` 不在这台虚拟机各个插件的 `brands` 里：换一个提示里列出的，或者启用提供它的插件 |
 | `kiln plan` 有警告 `plugin.sandbox` | 普通用户运行 kilnd，系统不允许创建用户命名空间，插件这次没有断网（§8）。正式安装（root）不会出现 |
 | `kiln plugin test` 报「同样的输入两次得到不同结果」 | 插件不是确定的，见 §17 |
 | 计划里多了提示 `plugin.removed` | 插件删除了参数或宿主机改动，属于正常提示 |

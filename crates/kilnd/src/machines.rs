@@ -213,7 +213,7 @@ pub enum StartError {
 /// Where kilnd keeps the files of VMs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// Kept across reboots: each VM's state, history, snapshots.
+    /// Kept across reboots: each VM's state, history, identities, snapshots.
     pub state: PathBuf,
     /// Gone after a reboot: each running VM's instance directory.
     pub run: PathBuf,
@@ -229,8 +229,8 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// What VM `id` keeps: UEFI variables, TPM state, history, snapshots,
-    /// logs.
+    /// What VM `id` keeps: UEFI variables, TPM state, history, identities,
+    /// snapshots, logs.
     pub fn vm_state(&self, id: &VmId) -> PathBuf {
         self.state.join("vms").join(id.as_str())
     }

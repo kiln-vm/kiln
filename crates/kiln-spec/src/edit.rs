@@ -163,17 +163,17 @@ fn apply(
                     None => {
                         table.remove(key);
                     }
-                    Some(v) => {
-                        let mut new = to_item(v)?;
-                        // Keep the comments and spacing around a plain value.
-                        if let (Some(old), Some(nv)) = (
-                            table.get(key).and_then(|i| i.as_value()),
-                            new.as_value_mut(),
-                        ) {
-                            *nv.decor_mut() = old.decor().clone();
+                    Some(v) => match (table.get_mut(key), to_item(v)?) {
+                        // A plain value is replaced in place: that keeps the
+                        // comments above it and the spacing around it.
+                        (Some(toml_edit::Item::Value(old)), toml_edit::Item::Value(mut new)) => {
+                            *new.decor_mut() = old.decor().clone();
+                            *old = new;
                         }
-                        table.insert(key, new);
-                    }
+                        (_, new) => {
+                            table.insert(key, new);
+                        }
+                    },
                 }
                 return Ok(());
             }
@@ -367,7 +367,7 @@ mod tests {
         }
     }
 
-    const VM: &str = "# my vm\nschema = 2\nname = \"a\" # short\n\n[cpu]\ncores = 2 # two\n\n[memory]\nsize = \"1G\"\n\n[[disk]]\npath = \"/a.qcow2\" # system\n\n[[disk]]\npath = \"/b.iso\"\nmedia = \"cdrom\"\n";
+    const VM: &str = "# my vm\nschema = 2\nname = \"a\" # short\n\n[cpu]\n# as many as the game uses\ncores = 2 # two\n\n[memory]\nsize = \"1G\"\n\n[[disk]]\npath = \"/a.qcow2\" # system\n\n[[disk]]\npath = \"/b.iso\"\nmedia = \"cdrom\"\n";
 
     #[test]
     fn edits_keep_comments() {
@@ -398,7 +398,10 @@ mod tests {
             out.starts_with("# my vm\nschema = 2\nname = \"a\" # short\n"),
             "{out}"
         );
-        assert!(out.contains("cores = 4 # two\n"), "{out}");
+        assert!(
+            out.contains("[cpu]\n# as many as the game uses\ncores = 4 # two\n"),
+            "{out}"
+        );
         assert!(out.contains("size = \"1G\"\nhugepages = true\n"), "{out}");
         assert!(out.contains("path = \"/c.qcow2\" # system\n"), "{out}");
         assert!(out.contains("[tpm]\nenable = \"on\"\n"), "{out}");

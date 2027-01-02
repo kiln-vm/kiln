@@ -23,6 +23,10 @@ pub struct Manifest {
     pub timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The brands it can give the guest's computer: what `[identity] brand`
+    /// may say in VMs that use this plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brands: Vec<String>,
 }
 
 fn default_timeout() -> u64 {
@@ -67,6 +71,16 @@ impl Manifest {
         if !(100..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err(format!("timeout_ms 必须在 100 到 {MAX_TIMEOUT_MS} 之间"));
         }
+        for (i, brand) in self.brands.iter().enumerate() {
+            if !kiln_spec::valid_name(brand) {
+                return Err(format!(
+                    "brands 里的「{brand}」无效：只能用小写字母、数字、- 和 _"
+                ));
+            }
+            if self.brands[..i].contains(brand) {
+                return Err(format!("brands 里的「{brand}」重复"));
+            }
+        }
         Ok(())
     }
 }
@@ -82,6 +96,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.timeout_ms, DEFAULT_TIMEOUT_MS);
+        assert!(m.brands.is_empty());
+        let m = Manifest::parse(
+            "name = \"oem\"\nversion = \"1\"\nplan_version = 2\nentry = \"oem\"\nbrands = [\"dell\", \"lenovo\"]\n",
+        )
+        .unwrap();
+        assert_eq!(m.brands, ["dell", "lenovo"]);
         for (text, expect) in [
             (
                 "name = \"A\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"",
@@ -106,6 +126,14 @@ mod tests {
             (
                 "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"\nnet = true",
                 "格式错误",
+            ),
+            (
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"\nbrands = [\"Dell\"]",
+                "「Dell」无效",
+            ),
+            (
+                "name = \"a\"\nversion = \"1\"\nplan_version = 2\nentry = \"x\"\nbrands = [\"dell\", \"dell\"]",
+                "「dell」重复",
             ),
         ] {
             let e = Manifest::parse(text).unwrap_err();

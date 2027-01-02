@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use kiln_hostinfo::HostInfo;
 use kiln_plan::PlanContext;
-use kiln_plugin::{Plugin, Runner, Sandbox, Trust, run_fixture};
+use kiln_plugin::{PLUGIN_FAILED, Plugin, Runner, Sandbox, Trust, UNKNOWN_BRAND, run_fixture};
 
 fn plugins_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
@@ -195,6 +195,71 @@ fn installed_plugins_run_like_kilnd_runs_them() {
     let mut plan = kiln_plan::plan(&spec2, &host, &PlanContext::default());
     runner.apply_all(&spec2, &host, &mut plan);
     assert!(plan.notes.last().unwrap().message.contains("没有安装"));
+}
+
+#[test]
+fn the_brand_must_be_one_a_plugin_offers() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Runner {
+        plugins_dir: dir.path().join("plugins"),
+        sandbox: Sandbox::default(),
+    };
+    // Hands the plan back as it is.
+    let install = |name: &str, more: &str| {
+        let src = dir.path().join("src").join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!(
+                "name = \"{name}\"\nversion = \"1\"\nplan_version = 2\nentry = \"run\"\n{more}"
+            ),
+        )
+        .unwrap();
+        let entry = src.join("run");
+        std::fs::write(
+            &entry,
+            "#!/usr/bin/env python3\nimport json, sys\njson.dump({\"plan\": json.load(sys.stdin)[\"plan\"]}, sys.stdout)\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+        runner.install(&src).unwrap();
+    };
+    install("oem", "brands = [\"acme\", \"globex\"]\n");
+    install("plain", "");
+
+    let run = |brand: &str, plugins: &[&str], skip: &[&str]| {
+        let mut text = format!(
+            "schema = 2\nname = \"b\"\n[cpu]\ncores = 1\n[memory]\nsize = \"1G\"\n[identity]\nbrand = \"{brand}\"\n"
+        );
+        for p in plugins {
+            text += &format!("[[plugin]]\nname = \"{p}\"\n");
+        }
+        let spec = kiln_spec::parse(&text).unwrap();
+        let host = HostInfo::default();
+        let mut plan = kiln_plan::plan(&spec, &host, &PlanContext::default());
+        let skip: Vec<String> = skip.iter().map(|s| s.to_string()).collect();
+        kiln_plan::skip_plugins(&mut plan, &skip);
+        runner.apply_all(&spec, &host, &mut plan);
+        let about = |code: &str| {
+            let mut found = plan.notes.iter().filter(|n| n.code == code);
+            found.next().map(|n| n.message.clone())
+        };
+        (about(UNKNOWN_BRAND), about(PLUGIN_FAILED))
+    };
+    assert_eq!(run("globex", &["plain", "oem"], &[]), (None, None));
+    // The answer names the brands there are.
+    let (unknown, failed) = run("hp", &["plain", "oem"], &[]);
+    assert!(unknown.unwrap().contains("acme、globex"));
+    assert_eq!(failed, None);
+    let (unknown, _) = run("acme", &["plain"], &[]);
+    assert!(unknown.unwrap().contains("没有提供品牌的插件"));
+    // Leaving the plugin out must still start the VM.
+    assert_eq!(run("acme", &["oem"], &["oem"]), (None, None));
+    // A plugin that cannot be opened is what is wrong, not the brand.
+    let (unknown, failed) = run("acme", &["oem", "missing"], &[]);
+    assert_eq!(unknown, None);
+    assert!(failed.unwrap().contains("没有安装"));
 }
 
 #[test]

@@ -36,6 +36,11 @@ pub use run::{MAX_STDERR, MAX_STDOUT, Sandbox};
 pub const DEFAULT_PLUGINS_DIR: &str = "/usr/lib/kiln/plugins";
 pub const ASSETS_DIR: &str = "assets";
 
+/// Error notes of a plan whose plugins did not all do their part.
+pub const PLUGIN_FAILED: &str = "plugin.failed";
+/// No plugin of the VM offers the brand in `[identity] brand`.
+pub const UNKNOWN_BRAND: &str = "identity.brand_unknown";
+
 /// How much to trust a plugin directory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Trust {
@@ -187,8 +192,13 @@ pub struct Runner {
 impl Runner {
     /// Applies every plugin the plan lists. The first failure adds an
     /// error note (`plugin.failed`) and stops; the plan keeps what the
-    /// earlier plugins did.
+    /// earlier plugins did. None runs when the configuration asks for a
+    /// brand they do not offer ([`UNKNOWN_BRAND`]).
     pub fn apply_all(&self, spec: &VmSpec, host: &HostInfo, plan: &mut Plan) {
+        if let Err(message) = self.check_brand(spec, plan) {
+            plan.reject(UNKNOWN_BRAND, message);
+            return;
+        }
         for name in plan.plugins.clone() {
             let config = spec
                 .plugins
@@ -203,7 +213,7 @@ impl Runner {
                 Err(e) => {
                     plan.notes.push(Note {
                         level: Level::Error,
-                        code: "plugin.failed".into(),
+                        code: PLUGIN_FAILED.into(),
                         message: format!("插件 {name} 失败：{e}"),
                         source: format!("plugin:{name}"),
                     });
@@ -211,6 +221,47 @@ impl Runner {
                     return;
                 }
             }
+        }
+    }
+
+    /// The brands the VM's plugins offer; `Err` when one of them cannot be
+    /// opened.
+    pub fn brands(&self, spec: &VmSpec) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for p in &spec.plugins {
+            for brand in self.open(&p.name)?.manifest.brands {
+                if !out.contains(&brand) {
+                    out.push(brand);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether one of the VM's plugins offers the brand asked for. A plugin
+    /// left out of this start, or one that cannot be opened (the plan says
+    /// so when its turn comes), may be the one that does.
+    fn check_brand(&self, spec: &VmSpec, plan: &Plan) -> Result<(), String> {
+        let Some(brand) = &plan.identity.brand else {
+            return Ok(());
+        };
+        if spec.plugins.iter().any(|p| !plan.plugins.contains(&p.name)) {
+            return Ok(());
+        }
+        let Ok(offered) = self.brands(spec) else {
+            return Ok(());
+        };
+        if offered.contains(brand) {
+            Ok(())
+        } else if offered.is_empty() {
+            Err(format!(
+                "不能把品牌设成「{brand}」：这台虚拟机没有提供品牌的插件"
+            ))
+        } else {
+            Err(format!(
+                "没有「{brand}」这个品牌，可以选：{}",
+                offered.join("、")
+            ))
         }
     }
 
